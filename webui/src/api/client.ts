@@ -551,6 +551,20 @@ export interface DetectionEvent {
   match_type?: MatchType
   matched_id?: string
   matched_name?: string
+  // Описание кадра зрячей моделью. Приходит с задержкой: считается уже
+  // после события, поэтому пустое поле — нормальное состояние.
+  caption?: string
+}
+
+/** Состояние очереди описаний кадров (приходит со списком событий). */
+export interface CaptionQueueStatus {
+  queued: number
+  dropped: number
+  stale: number
+  /** Сколько заняла последняя удачная подпись, мс. */
+  last_ms: number
+  /** Модель на паузе после серии неудач. */
+  cooling: boolean
 }
 
 export interface Recording {

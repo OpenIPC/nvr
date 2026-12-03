@@ -15,8 +15,15 @@ export function useAsync<T>(
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const execute = useCallback(async () => {
-    setLoading(true)
+  /**
+   * Перечитать данные.
+   *
+   * silent — не показывать индикатор загрузки. Нужен фоновому обновлению
+   * (живой поток событий): подменять уже показанный список спиннером
+   * нельзя, оператор как раз читает его.
+   */
+  const execute = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true)
     setError(null)
     try {
       const res = await fn()
@@ -24,13 +31,18 @@ export function useAsync<T>(
     } catch (err: any) {
       setError(err.response?.data?.error || err.message)
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, deps)
 
   useEffect(() => { execute() }, [execute])
 
-  return { data, loading, error, refetch: execute }
+  // Обёртки мемоизированы: на refetch завязаны useEffect'ы в страницах,
+  // и новая функция на каждый рендер зацикливала бы их.
+  const refetch = useCallback(() => execute(false), [execute])
+  const refetchSilent = useCallback(() => execute(true), [execute])
+
+  return { data, loading, error, refetch, refetchSilent }
 }
 
 export function useAuth() {

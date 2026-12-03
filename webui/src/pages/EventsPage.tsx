@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { camerasAPI, eventsAPI, DetectionEvent, TriggerType } from '../api/client'
 import { useAsync } from '../hooks/useApi'
+import { useLiveEvents } from '../hooks/useLiveEvents'
 import { AlertTriangle, Car, User, Dog, Package, Eye, X, Download } from 'lucide-react'
 import { authToken } from '../host/hostBridge'
 
@@ -105,7 +106,7 @@ export default function EventsPage() {
     ? new Date(Date.now() - periodHours * 3600 * 1000).toISOString()
     : undefined
 
-  const { data, loading, refetch } = useAsync<any>(
+  const { data, loading, refetch, refetchSilent } = useAsync<any>(
     () => eventsAPI.list({
       page,
       page_size: 20,
@@ -117,7 +118,50 @@ export default function EventsPage() {
     [page, objectClass, cameraId, periodHours, searchQuery],
   )
 
+  /**
+   * Живое обновление ленты.
+   *
+   * Подпись к кадру считается зрячей моделью уже после события, поэтому
+   * в загруженном списке её нет: без обновления оператор видел описания
+   * только после перезагрузки приложения. Поток событий служит сигналом —
+   * перечитываем список тихо, без спиннера и без потери места на странице.
+   *
+   * Задержка нужна, потому что события идут пачками (движение, звук, лица),
+   * и запрос на каждое — лишняя работа серверу.
+   */
+  const refreshTimer = useRef<number | null>(null)
+  const { connected: liveConnected } = useLiveEvents((event) => {
+    if (event.type !== 'detection' && event.type !== 'caption'
+        && event.type !== 'audio' && event.type !== 'access') {
+      return
+    }
+    if (refreshTimer.current !== null) return
+    refreshTimer.current = window.setTimeout(() => {
+      refreshTimer.current = null
+      void refetchSilent()
+    }, 1500)
+  })
+
+  // Таймер снимаем при уходе со страницы: иначе он дёрнет запрос после
+  // размонтирования.
+  useEffect(() => () => {
+    if (refreshTimer.current !== null) {
+      window.clearTimeout(refreshTimer.current)
+      refreshTimer.current = null
+    }
+  }, [])
+
   const allEvents: DetectionEvent[] = data?.events || []
+  // Состояние очереди описаний: когда зрячая модель занята детекцией,
+  // описания приходят с задержкой в десятки секунд, а часть кадров
+  // остаётся без них. Без этой строки оператор считает, что подписи
+  // сломались.
+  const captions = data?.captions as
+    | { queued: number; dropped: number; stale: number; last_ms: number; cooling: boolean }
+    | undefined
+  const captionLag = captions && (
+    captions.cooling || captions.last_ms > 20000 || captions.queued > 5
+  )
   // Фильтр «со снимками» применяем на клиенте: снимок хранится в самом событии,
   // а отдельный фильтр в API не нужен ради одного чекбокса.
   const events = onlySnapshots ? allEvents.filter(hasSnapshot) : allEvents
@@ -133,9 +177,22 @@ export default function EventsPage() {
           <h1>{t('eventsPage.title')}</h1>
           <p>{t('eventsPage.subtitle', { count: total })}</p>
         </div>
-        <button className="btn btn-outline btn-sm" onClick={refetch}>
-          {t('eventsPage.refresh')}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {/* Лента обновляется сама по живому потоку. Индикатор нужен,
+              чтобы «список не меняется» не путали с «событий нет». */}
+          <span
+            title={liveConnected
+              ? t('eventsPage.liveOn')
+              : t('eventsPage.liveOff')}
+            style={{
+              width: 8, height: 8, borderRadius: 4,
+              background: liveConnected ? 'var(--success, #34c759)' : 'var(--text-muted, #8a8f98)',
+            }}
+          />
+          <button className="btn btn-outline btn-sm" onClick={refetch}>
+            {t('eventsPage.refresh')}
+          </button>
+        </div>
       </div>
 
       {/* Фильтры: снимки сохраняются не для каждого события, поэтому
@@ -208,6 +265,20 @@ export default function EventsPage() {
         )}
       </div>
 
+      {captionLag && (
+        <div className="card" style={{
+          marginBottom: 12, padding: '10px 12px', fontSize: 12,
+          color: 'var(--text-secondary)', borderColor: 'var(--warning, #f59e0b)',
+        }}>
+          {captions?.cooling
+            ? t('eventsPage.captionCooling')
+            : t('eventsPage.captionSlow', {
+              sec: Math.round((captions?.last_ms ?? 0) / 1000),
+              queued: captions?.queued ?? 0,
+            })}
+        </div>
+      )}
+
       {events.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: 60, color: 'var(--text-secondary)' }}>
           <AlertTriangle size={48} style={{ marginBottom: 16, opacity: 0.3 }} />
@@ -223,6 +294,7 @@ export default function EventsPage() {
                   <th>{t('eventsPage.thObject')}</th>
                   <th>{t('eventsPage.thConfidence')}</th>
                   <th>{t('eventsPage.thCamera')}</th>
+                  <th>{t('eventsPage.thCaption')}</th>
                   <th>{t('eventsPage.thSnapshot')}</th>
                 </tr>
               </thead>              <tbody>
@@ -289,6 +361,17 @@ export default function EventsPage() {
                       </td>
                       <td style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
                         {ev.camera_name || ev.camera_id.slice(0, 8)}
+                      </td>
+                      {/* Описание кадра зрячей моделью. Появляется через
+                          секунды-десятки секунд после события, поэтому в
+                          таблице оно может быть пустым: это нормальное
+                          состояние, а не ошибка. */}
+                      <td style={{ maxWidth: 320, fontSize: 12, color: 'var(--text-secondary)' }}>
+                        {ev.caption ? (
+                          <span title={ev.caption} style={{ fontStyle: 'italic' }}>
+                            {ev.caption}
+                          </span>
+                        ) : '—'}
                       </td>
                       <td>
                         {/* Снимок отдаётся отдельным эндпоинтом: <img> не может

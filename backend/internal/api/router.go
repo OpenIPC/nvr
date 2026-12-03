@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nvr/backend/internal/api/handlers"
 	mw "github.com/nvr/backend/internal/api/middleware"
+	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/hostagent"
 	"github.com/nvr/backend/internal/live"
 	"github.com/nvr/backend/internal/llm"
@@ -26,7 +27,10 @@ import (
 type RouterConfig struct {
 	CameraSvc *service.CameraService
 	EventSvc  *service.EventService
-	ACSSvc    *service.ACSService
+	// CaptionStats — состояние очереди описаний кадров. nil означает
+	// «подписи выключены», и список событий не отдаёт это поле.
+	CaptionStats func() domain.CaptionQueueStatus
+	ACSSvc       *service.ACSService
 	// CameraRepo — доступ к камерам для настроек приёма событий.
 	//
 	// Отдельно от CameraSvc: обработчику нужна только запись одного ключа
@@ -229,6 +233,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	ptzH := handlers.NewPTZHandler(cfg.CameraSvc)
 	docsH := handlers.NewAPIDocHandler()
 	eventH := handlers.NewEventHandler(cfg.EventSvc)
+	if cfg.CaptionStats != nil {
+		eventH.WithCaptions(cfg.CaptionStats)
+	}
 
 	// Подсистема доступа: владельцы карт, группы и двери.
 	// Отдельный обработчик, потому что это другая предметная область —

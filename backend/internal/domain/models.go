@@ -1415,6 +1415,25 @@ type PaginatedEvents struct {
 	Total    int64            `json:"total"`
 	Page     int              `json:"page"`
 	PageSize int              `json:"page_size"`
+	// Captions — состояние очереди описаний кадров. Подпись считается уже
+	// после события, и когда модель занята, её нет: интерфейс по этим
+	// числам объясняет оператору, что описания появятся позже, а не что
+	// поиск сломался.
+	Captions *CaptionQueueStatus `json:"captions,omitempty"`
+}
+
+// CaptionQueueStatus — состояние очереди подписей событий.
+type CaptionQueueStatus struct {
+	// Queued — сколько заданий ждёт обработки.
+	Queued int `json:"queued"`
+	// Dropped — отброшено из-за переполнения очереди.
+	Dropped int64 `json:"dropped"`
+	// Stale — пропущено как устаревшие (модель не успевала).
+	Stale int64 `json:"stale"`
+	// LastMs — сколько заняла последняя удачная подпись, мс.
+	LastMs int64 `json:"last_ms"`
+	// Cooling — модель на паузе после серии неудач.
+	Cooling bool `json:"cooling"`
 }
 
 type PaginatedRecordings struct {

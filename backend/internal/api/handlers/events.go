@@ -17,6 +17,15 @@ type EventHandler struct {
 	// guard — что видно тому, кто пришёл: события показываются только по
 	// разрешённым камерам.
 	guard *AccessGuard
+	// captions — состояние очереди подписей, если подписи включены.
+	// nil означает «подписи выключены» — поле в ответе не появится.
+	captions func() domain.CaptionQueueStatus
+}
+
+// WithCaptions подключает источник состояния очереди подписей.
+func (h *EventHandler) WithCaptions(fn func() domain.CaptionQueueStatus) *EventHandler {
+	h.captions = fn
+	return h
 }
 
 func NewEventHandler(svc *service.EventService) *EventHandler {
@@ -57,12 +66,17 @@ func (h *EventHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, domain.PaginatedEvents{
+	resp := domain.PaginatedEvents{
 		Events:   events,
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
-	})
+	}
+	if h.captions != nil {
+		status := h.captions()
+		resp.Captions = &status
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // parseTimeParam читает время из параметра запроса.

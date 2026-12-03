@@ -721,8 +721,25 @@ func main() {
 	}
 
 	// Инициализация роутера
+	// Состояние очереди подписей отдаём в списке событий: когда модель
+	// занята, описаний нет, и оператор должен видеть причину.
+	var captionStats func() domain.CaptionQueueStatus
+	if captionClient != nil {
+		captionStats = func() domain.CaptionQueueStatus {
+			st := captionClient.Stats()
+			return domain.CaptionQueueStatus{
+				Queued:  st.Queued,
+				Dropped: st.Dropped,
+				Stale:   st.Stale,
+				LastMs:  st.LastMs,
+				Cooling: st.Cooling,
+			}
+		}
+	}
+
 	router := api.NewRouter(api.RouterConfig{
-		CameraSvc:  cameraSvc,
+		CameraSvc:    cameraSvc,
+		CaptionStats: captionStats,
 		CameraRepo: cameraRepo,
 		EventSvc:   eventSvc,
 		// Разграничение прав: кому какие камеры и контроллеры СКУД видно,

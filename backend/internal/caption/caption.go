@@ -14,6 +14,7 @@ package caption
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +23,25 @@ import (
 	"github.com/nvr/backend/internal/live"
 	"github.com/nvr/backend/internal/llm"
 	"github.com/rs/zerolog/log"
+)
+
+// Пределы работы очереди подписей.
+//
+// Подпись — украшение, а не условие работы: описание кадра нужно, чтобы
+// оператор понял событие, но само событие и снимок живут без него. Поэтому
+// очередь не копит долги: старое задание выбрасывается, а замолчавшая
+// модель не держит обработчик по таймауту на каждом кадре.
+const (
+	// captionTimeout — предел на одну подпись. На видеокарте это секунды,
+	// на процессоре — десятки; полторы минуты с запасом.
+	captionTimeout = 90 * time.Second
+	// maxQueueAge — задание старше этого возраста не считается вовсе.
+	// Описание события пятиминутной давности оператору уже не нужно,
+	// а очередь из таких заданий занимает место живых.
+	maxQueueAge = 5 * time.Minute
+	// failureCooldown — пауза после трёх неудач подряд: модель, которая
+	// не отвечает, всё равно не ответит следующему кадру.
+	failureCooldown = 2 * time.Minute
 )
 
 // Config — настройки подписей.
@@ -55,12 +75,25 @@ type Client struct {
 	// dropped считает отброшенные задания: по нему видно в журнале, что
 	// очередь мала, а не что модель молчит.
 	dropped atomic.Int64
+	// stale — задания, пропущенные из-за возраста: пока модель считала
+	// предыдущий кадр, оператор уже посмотрел событие.
+	stale atomic.Int64
+	// lastDuration — сколько заняла последняя удачная подпись. По нему
+	// видно, что модель отвечает в десятки раз дольше обычного.
+	lastDuration atomic.Int64
+	// failures — сколько подписей подряд не удались.
+	failures atomic.Int64
+	// cooledUntil — до какого времени задания отбрасываются: модель не
+	// отвечает, и ждать её по минуте на кадр бессмысленно.
+	coolMu      sync.Mutex
+	cooledUntil time.Time
 }
 
 type job struct {
 	eventID  uuid.UUID
 	cameraID string
 	jpeg     []byte
+	queuedAt time.Time
 }
 
 // New собирает клиент подписей. nil llm означает «подписи выключены» —
@@ -109,8 +142,13 @@ func (c *Client) Submit(eventID uuid.UUID, cameraID string, jpeg []byte) {
 	if c == nil || len(jpeg) == 0 {
 		return
 	}
+	if c.cooling() {
+		// Модель недавно не ответила: задание только займёт очередь.
+		c.dropped.Add(1)
+		return
+	}
 	select {
-	case c.queue <- job{eventID: eventID, cameraID: cameraID, jpeg: jpeg}:
+	case c.queue <- job{eventID: eventID, cameraID: cameraID, jpeg: jpeg, queuedAt: time.Now()}:
 	default:
 		if dropped := c.dropped.Add(1); dropped%50 == 1 {
 			log.Warn().Int64("dropped", dropped).
@@ -122,23 +160,88 @@ func (c *Client) Submit(eventID uuid.UUID, cameraID string, jpeg []byte) {
 // worker по очереди описывает кадры и сохраняет результат.
 func (c *Client) worker() {
 	for item := range c.queue {
+		// Пока модель считала предыдущий кадр, событие успело устареть:
+		// описание к нему уже никто не читает, а место в очереди оно
+		// занимает. Такие задания выбрасываем, а не считаем.
+		if !item.queuedAt.IsZero() && time.Since(item.queuedAt) > maxQueueAge {
+			c.stale.Add(1)
+			continue
+		}
+
 		// Отдельный таймаут на одну подпись: модель может быть занята,
 		// и одно зависшее задание не должно останавливать очередь.
-		//
-		// С запасом к таймауту самого запроса: на процессоре описание
-		// кадра идёт десятки секунд, и обрывать его раньше модели
-		// бессмысленно — время уже потрачено.
-		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+		started := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), captionTimeout)
 		text, err := c.llm.CaptionImage(ctx, item.jpeg, c.model)
 		cancel()
 		if err != nil {
-			// Модель недоступна или вернула ошибку — событие обойдётся
-			// без подписи, это не поломка.
-			log.Debug().Err(err).Str("event_id", item.eventID.String()[:8]).
-				Msg("не удалось посчитать подпись события")
+			// Модель недоступна, занята или вернула ошибку — событие
+			// обойдётся без подписи. Но если так повторяется, очередь
+			// перестаёт двигаться: помечаем модель «остывающей» и на время
+			// перестаём ставить задания, чтобы не тратить по минуте на
+			// каждый кадр впустую.
+			failed := c.failures.Add(1)
+			if failed < 3 {
+				log.Warn().Err(err).Str("event_id", item.eventID.String()[:8]).
+					Int64("подряд", failed).Msg("не удалось посчитать подпись события")
+			} else if failed == 3 {
+				log.Warn().Err(err).
+					Msg("подписи событий: модель не отвечает, очередь на паузе")
+				c.cooldown(failureCooldown)
+			}
 			continue
 		}
+		c.failures.Store(0)
+		c.lastDuration.Store(time.Since(started).Milliseconds())
 		c.save(item.eventID, item.cameraID, text)
+	}
+}
+
+// cooling сообщает, действует ли пауза после серии неудач.
+func (c *Client) cooling() bool {
+	c.coolMu.Lock()
+	defer c.coolMu.Unlock()
+	return time.Now().Before(c.cooledUntil)
+}
+
+// cooldown ставит очередь на паузу: задания в это время отбрасываются.
+func (c *Client) cooldown(d time.Duration) {
+	c.coolMu.Lock()
+	defer c.coolMu.Unlock()
+	c.cooledUntil = time.Now().Add(d)
+}
+
+// Stats — состояние очереди подписей.
+//
+// Нужно, чтобы ответить на вопрос «почему у событий нет описаний»: очередь
+// переполнена (модель медленная), задания устарели или модель не отвечает.
+type Stats struct {
+	// Queued — сколько заданий ждёт.
+	Queued int
+	// Dropped — сколько отброшено из-за переполнения очереди.
+	Dropped int64
+	// Stale — сколько пропущено как устаревшие.
+	Stale int64
+	// LastMs — сколько заняла последняя удачная подпись.
+	LastMs int64
+	// Failures — неудач подряд.
+	Failures int64
+	// Cooling — модель на паузе после серии неудач.
+	Cooling bool
+}
+
+// Stats возвращает текущее состояние очереди.
+func (c *Client) Stats() Stats {
+	if c == nil {
+		return Stats{}
+	}
+	return Stats{
+		Queued:   len(c.queue),
+		Dropped:  c.dropped.Load(),
+		Stale:    c.stale.Load(),
+		LastMs:   c.lastDuration.Load(),
+		Failures: c.failures.Load(),
+		Cooling:  c.cooling(),
 	}
 }
 
