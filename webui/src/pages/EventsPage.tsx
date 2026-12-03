@@ -159,9 +159,11 @@ export default function EventsPage() {
   const captions = data?.captions as
     | { queued: number; dropped: number; stale: number; last_ms: number; cooling: boolean }
     | undefined
-  const captionLag = captions && (
-    captions.cooling || captions.last_ms > 20000 || captions.queued > 5
-  )
+  // Предупреждение показываем только когда описания действительно
+  // задерживаются: модель на паузе или за заданиями выросла очередь.
+  // Медленная подпись без очереди — обычная работа на слабой карте,
+  // и напоминать о ней каждый раз незачем.
+  const captionLag = captions && (captions.cooling || captions.queued > 0)
   // Фильтр «со снимками» применяем на клиенте: снимок хранится в самом событии,
   // а отдельный фильтр в API не нужен ради одного чекбокса.
   const events = onlySnapshots ? allEvents.filter(hasSnapshot) : allEvents
