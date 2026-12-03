@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
@@ -20,6 +22,19 @@ type CameraHandler struct {
 	// access — что видно тому, кто пришёл. Список камер и карточка камеры
 	// отдают только разрешённое: сейчас любой вошедший видит весь парк.
 	access *service.CameraAccessService
+	// streams — внешние RTSP-адреса для нативных клиентов. nil означает
+	// «внешний доступ не настроен»: тогда `?streams=1` ничего не добавляет.
+	streams *service.ExternalRTSPService
+}
+
+// WithStreams подключает источник внешних RTSP-адресов.
+//
+// Нужен запросу `GET /api/v1/cameras?streams=1`: клиент вроде OpenIPC Viewer
+// получает готовые адреса main/sub сразу со списком камер, а не собирает
+// порт, номер канала и учётные данные сам.
+func (h *CameraHandler) WithStreams(s *service.ExternalRTSPService) *CameraHandler {
+	h.streams = s
+	return h
 }
 
 func NewCameraHandler(svc *service.CameraService) *CameraHandler {
@@ -46,7 +61,62 @@ func (h *CameraHandler) List(w http.ResponseWriter, r *http.Request) {
 	for i := range cameras {
 		sanitizeCamera(&cameras[i])
 	}
+
+	// ?streams=1 — добавить готовые внешние RTSP-адреса. По умолчанию их нет:
+	// в адресах лежит пароль внешнего доступа, и в обычном списке камер ему
+	// не место.
+	if wantsStreams(r) {
+		h.attachStreams(r, cameras)
+	}
 	writeJSON(w, http.StatusOK, cameras)
+}
+
+// wantsStreams сообщает, просили ли внешние адреса потоков.
+//
+// Принимаем и `1`, и `true`: клиенты пишут по-разному, а ошибку в этом
+// месте замечают уже на своей стороне.
+func wantsStreams(r *http.Request) bool {
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("streams"))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// attachStreams добавляет камерам внешние RTSP-адреса.
+//
+// Адрес сервера берём из запроса (Host): у машины может быть несколько
+// адресов, и угадать тот, по которому клиент к ней пришёл, нельзя.
+func (h *CameraHandler) attachStreams(r *http.Request, cameras []domain.Camera) {
+	if h.streams == nil {
+		return
+	}
+	serverIP := r.Host
+	if idx := strings.LastIndex(serverIP, ":"); idx > 0 && !strings.Contains(serverIP[idx:], "]") {
+		serverIP = serverIP[:idx]
+	}
+	user, pass := h.streams.PublicUsername(), h.streams.PublicPassword()
+	for i := range cameras {
+		cam := &cameras[i]
+		if cam.ChannelNumber == nil {
+			// Камера не опубликована наружу: адреса не существует, и пустую
+			// ссылку отдавать нельзя — клиент решил бы, что поток сломан.
+			continue
+		}
+		channel := *cam.ChannelNumber
+		cam.Stream = &domain.CameraStreamInfo{
+			Port:     service.ExternalRTSPPort,
+			Channel:  channel,
+			Username: user,
+			Password: pass,
+			MainURL: service.EmbedCredentials(
+				fmt.Sprintf("rtsp://%s:%d%s", serverIP, service.ExternalRTSPPort,
+					h.streams.PublicationURL(channel, "main")), user, pass),
+			SubURL: service.EmbedCredentials(
+				fmt.Sprintf("rtsp://%s:%d%s", serverIP, service.ExternalRTSPPort,
+					h.streams.PublicationURL(channel, "sub")), user, pass),
+		}
+	}
 }
 
 // filter оставляет только разрешённые камеры.

@@ -127,6 +127,25 @@ func CameraOSDFromSettings(settings map[string]any) CameraOSD {
 }
 
 // Camera — модель камеры
+// CameraStreamInfo — готовый внешний RTSP-адрес камеры.
+//
+// Отдаётся только по запросу `GET /api/v1/cameras?streams=1`: в обычном
+// списке камер пароль внешнего RTSP не нужен, а нативные клиенты
+// (OpenIPC Viewer и подобные) не должны собирать адрес сами — порт,
+// смещение канала и учётные данные приходят готовыми.
+type CameraStreamInfo struct {
+	// Port — порт внешнего RTSP-прокси сервера.
+	Port int `json:"port"`
+	// Channel — номер канала, назначенный камере (как в карточке).
+	Channel int `json:"channel"`
+	// Username и Password — учётные данные внешнего доступа (одни на сервер).
+	Username string `json:"username"`
+	Password string `json:"password"`
+	// MainURL и SubURL — полные адреса с учётными данными внутри.
+	MainURL string `json:"main_url"`
+	SubURL  string `json:"sub_url"`
+}
+
 type Camera struct {
 	ID         uuid.UUID `json:"id"`
 	Name       string    `json:"name"`
@@ -164,8 +183,11 @@ type Camera struct {
 	// OSD — наложение на видео этой камеры: что показывать и где.
 	// Отдаётся клиентам готовым, чтобы каждому не разбирать settings.
 	OSD       CameraOSD `json:"osd"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// Stream — внешние RTSP-адреса. Только при `?streams=1`; nil означает
+	// «камере не назначен номер канала» либо ответ обычный.
+	Stream    *CameraStreamInfo `json:"stream,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
 }
 
 // Site — объект размещения камер

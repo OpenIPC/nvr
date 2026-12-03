@@ -3473,6 +3473,22 @@ export interface AppInvite {
   expires_at: string
 }
 
+/**
+ * Ключ доступа к API.
+ *
+ * Самого ключа в списке нет и быть не может: в базе лежит только хэш.
+ * Видно начало (prefix) — по нему оператор узнаёт ключ, не раскрывая его.
+ */
+export interface APIKey {
+  id: string
+  name: string
+  prefix: string
+  created_at: string
+  last_used_at?: string
+  expires_at?: string
+  revoked_at?: string
+}
+
 /** Справочник для формы прав: роли, заготовки и полный список прав. */
 export interface UsersSchema {
   roles: string[]
@@ -3539,6 +3555,26 @@ export const usersAPI = {
    */
   setSipNumber: (id: string, number: string) =>
     api.put<UserAccount>(`/users/${id}/sip-number`, { number }),
+  /**
+   * Ключи доступа к API от имени пользователя.
+   *
+   * Нужны нативным клиентам (OpenIPC Viewer и подобным): токен входа живёт
+   * сутки, а клиенту на десктопе пришлось бы хранить пароль и
+   * перелогиниваться каждый день. Ключ выдаётся один раз, дальше в базе
+   * лежит только его хэш — потерянный ключ не восстановить, только
+   * выпустить новый.
+   */
+  listAPIKeys: (id: string) => api.get<APIKey[]>(`/users/${id}/api-keys`),
+  createAPIKey: (id: string, data: { name?: string; days?: number }) =>
+    api.post<{
+      id: string
+      name: string
+      prefix: string
+      token: string
+      warning: string
+    }>(`/users/${id}/api-keys`, data),
+  revokeAPIKey: (id: string, keyId: string) =>
+    api.delete(`/users/${id}/api-keys/${keyId}`),
 }
 
 export const meAPI = {

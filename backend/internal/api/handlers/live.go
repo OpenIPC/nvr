@@ -40,6 +40,11 @@ type LiveHandler struct {
 	hub       *live.Hub
 	tokenAuth *jwtauth.JWTAuth
 	users     *service.UserService
+	// keys — проверка ключей доступа: поток событий для нативного
+	// клиента открывается тем же ключом, что и остальные запросы.
+	// Клиент на десктопе живёт неделями, токен входа за это время
+	// истечёт.
+	keys *service.APIKeyService
 	// guard решает, чьи события пользователь имеет право видеть.
 	//
 	// Права events.view мало: она разрешает смотреть журнал, но не отменяет
@@ -47,6 +52,12 @@ type LiveHandler struct {
 	// поток отдавал тревоги со ВСЕХ камер любому, кому разрешён журнал —
 	// и «скрытая» камера всплывала названием в событии.
 	guard *AccessGuard
+}
+
+// WithAPIKeys подключает проверку ключей доступа в потоке событий.
+func (h *LiveHandler) WithAPIKeys(keys *service.APIKeyService) *LiveHandler {
+	h.keys = keys
+	return h
 }
 
 func NewLiveHandler(hub *live.Hub, tokenAuth *jwtauth.JWTAuth, users *service.UserService) *LiveHandler {
@@ -182,7 +193,15 @@ func (h *LiveHandler) authorize(r *http.Request) (*domain.User, bool) {
 			tokenStr = strings.TrimPrefix(auth, "Bearer ")
 		}
 	}
-	if tokenStr == "" || h.tokenAuth == nil || h.users == nil {
+	if tokenStr == "" {
+		return nil, false
+	}
+	// Ключ доступа: владелец и права те же, что у токена сессии,
+	// поэтому отдельной ветки в правилах доступа не нужно.
+	if service.IsAPIKey(tokenStr) {
+		return h.keys.UserByToken(r.Context(), tokenStr)
+	}
+	if h.tokenAuth == nil || h.users == nil {
 		return nil, false
 	}
 

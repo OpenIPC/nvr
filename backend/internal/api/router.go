@@ -198,12 +198,23 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	// Пользователи и права: сервис один на всё приложение — по нему же
 	// middleware проверяет права на каждом запросе (и держит их в кеше).
 	userSvc := service.NewUserService(cfg.UserRepo, userLines)
+	// Сервис ключей доступа нужен и обработчику карточки пользователя,
+	// и middleware входа ниже — объявляем здесь.
+	var apiKeySvc *service.APIKeyService
 	// Коды подключения приложения: один сервис на две двери — выдача кода
 	// из карточки пользователя и обмен кода на токен при входе.
 	if cfg.DB != nil {
 		userSvc = userSvc.WithInvites(postgres.NewAppInviteRepo(cfg.DB))
 	}
 	authH = authH.WithAppInvites(userSvc)
+	// Ключи доступа: вход без пароля для нативных клиентов (OpenIPC Viewer
+	// и подобных). Токен входа живёт сутки, а клиенту на десктопе нужно
+	// хранить не пароль, а отзываемый ключ. Без базы ключей нет — тогда
+	// middleware пускает только по токену, как раньше.
+	if cfg.DB != nil {
+		apiKeySvc = service.NewAPIKeyService(postgres.NewAPIKeyRepo(cfg.DB), userSvc)
+	}
+	apiKeyH := handlers.NewAPIKeyHandler(apiKeySvc)
 	userH := handlers.NewUserHandler(userSvc).
 		// Признак «в сети» в списке людей: живая линия SIP или свежая
 		// активность в панели.
@@ -230,6 +241,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	schemaH := handlers.NewSchemaSettingsHandler(cfg.SchemaSettings)
 	imageProfileH := handlers.NewImageProfileHandler(cfg.ImageProfile)
 	extRTSPH := handlers.NewExternalRTSPHandler(cfg.ExternalRTSPSvc, cfg.CameraSvc)
+	// Список камер умеет отдавать готовые внешние RTSP-адреса (?streams=1) —
+	// это нужно нативным клиентам вроде OpenIPC Viewer.
+	if cfg.ExternalRTSPSvc != nil {
+		cameraH.WithStreams(cfg.ExternalRTSPSvc)
+	}
 	ptzH := handlers.NewPTZHandler(cfg.CameraSvc)
 	docsH := handlers.NewAPIDocHandler()
 	eventH := handlers.NewEventHandler(cfg.EventSvc)
@@ -250,6 +266,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	// Отдельный обработчик, а не метод событий: у него другой транспорт
 	// (долгоживущий HTTP-ответ) и своя проверка токена.
 	liveH := handlers.NewLiveHandler(cfg.LiveHub, tokenAuth, userSvc)
+	liveH = liveH.WithAPIKeys(apiKeySvc)
 	// Коммутаторы: питание портов и мониторинг.
 	switchH := handlers.NewSwitchHandler(cfg.SwitchSvc)
 	// Доступ к камерам по их собственным протоколам.
@@ -459,8 +476,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 
 		// Защищённые
 		r.Group(func(r chi.Router) {
-			r.Use(jwtauth.Verifier(tokenAuth))
-			r.Use(jwtauth.Authenticator(tokenAuth))
+			// Вход: токен сессии или ключ доступа. Свой middleware вместо
+			// пары Verifier+Authenticator, потому что ключ — не JWT, и
+			// стандартный Authenticator такой запрос отверг бы.
+			r.Use(mw.Auth(tokenAuth, apiKeySvc))
 			// Проверка прав по разделам: вход подтверждает, КТО пришёл,
 			// а это middleware — что ему МОЖНО. До этого права в базе лежали
 			// без применения: любая учётка могла открыть дверь или удалить камеру.
@@ -490,6 +509,13 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// номера ломает уже настроенный телефон, и сохранять её
 			// вместе с правкой роли нельзя.
 			r.Put("/users/{id}/sip-number", userH.SetSipNumber)
+
+			// Ключи доступа для нативных клиентов. Ключ показывается
+			// только в ответе на выдачу: в базе лежит хэш, восстановить
+			// нельзя. Вместо идентификатора допускается `me` — свои ключи.
+			r.Get("/users/{id}/api-keys", apiKeyH.List)
+			r.Post("/users/{id}/api-keys", apiKeyH.Create)
+			r.Delete("/users/{id}/api-keys/{keyId}", apiKeyH.Revoke)
 			// Права на объекты: какие камеры видны пользователю.
 			//
 			// Те же право `users.manage`, что и у самой карточки пользователя:

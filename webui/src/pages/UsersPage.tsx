@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import QRCode from 'react-qr-code'
-import { usersAPI, type UserAccount, type UsersSchema } from '../api/client'
+import {
+  usersAPI,
+  type APIKey,
+  type UserAccount,
+  type UsersSchema,
+} from '../api/client'
 import UserAccessEditor from '../components/UserAccessEditor'
 import { usePermissions } from '../context/PermissionsContext'
 import { useToast } from '../context/ToastContext'
@@ -101,6 +106,15 @@ export default function UsersPage() {
   // Какого пользователя сейчас разблокируем: кнопка в строке должна
   // показывать ожидание, а не молчать.
   const [unblocking, setUnblocking] = useState<string | null>(null)
+  // Ключи доступа к API открытой карточки. Показываются внутри карточки, а
+  // не отдельным окном: это ещё одно свойство учётной записи, как номер SIP.
+  const [keys, setKeys] = useState<APIKey[]>([])
+  const [keysLoading, setKeysLoading] = useState(false)
+  // Название нового ключа и сам ключ после выдачи: сервер показывает его
+  // единственный раз, и потерять этот момент — значит выпускать новый.
+  const [newKeyName, setNewKeyName] = useState('')
+  const [issuedKey, setIssuedKey] = useState<string | null>(null)
+  const [keyBusy, setKeyBusy] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -139,6 +153,88 @@ export default function UsersPage() {
     const timer = window.setInterval(() => void refreshPresence(), 30_000)
     return () => window.clearInterval(timer)
   }, [refreshPresence])
+
+  /**
+   * Загружает ключи доступа открытой карточки.
+   *
+   * Отдельно от основного списка: ключи нужны только в карточке, и тянуть
+   * их для всех пользователей списка было бы лишней работой на каждый
+   * показ страницы.
+   */
+  const loadKeys = useCallback(
+    async (id: string) => {
+      setKeysLoading(true)
+      try {
+        const res = await usersAPI.listAPIKeys(id)
+        setKeys(res.data)
+      } catch (err: any) {
+        toast.error(err.response?.data?.error || t('usersPage.keysFailed'))
+      } finally {
+        setKeysLoading(false)
+      }
+    },
+    [t, toast]
+  )
+
+  useEffect(() => {
+    if (!form?.id) {
+      setKeys([])
+      return
+    }
+    void loadKeys(form.id)
+    // Ключ показывается один раз — при переходе к другой карточке прошлый
+    // показ закрываем, чтобы его нельзя было перепутать с новым.
+    setIssuedKey(null)
+    setNewKeyName('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form?.id, loadKeys])
+
+  /** Выдаёт ключ и показывает его единственный раз. */
+  const issueKey = async () => {
+    if (!form?.id) return
+    setKeyBusy(true)
+    try {
+      const res = await usersAPI.createAPIKey(form.id, {
+        name: newKeyName.trim() || undefined,
+        days: 365,
+      })
+      setIssuedKey(res.data.token)
+      setNewKeyName('')
+      await loadKeys(form.id)
+    } catch (err: any) {
+      toast.error(err.response?.data?.error || t('usersPage.keyCreateFailed'))
+    } finally {
+      setKeyBusy(false)
+    }
+  }
+
+  /** Отзывает ключ. Клиент получит отказ со следующего же запроса. */
+  const revokeKey = async (key: APIKey) => {
+    if (!form?.id) return
+    if (!window.confirm(t('usersPage.confirmRevokeKey', { name: key.name })))
+      return
+    setKeyBusy(true)
+    try {
+      await usersAPI.revokeAPIKey(form.id, key.id)
+      await loadKeys(form.id)
+    } catch (err: any) {
+      toast.error(err.response?.data?.error || t('usersPage.keyRevokeFailed'))
+    } finally {
+      setKeyBusy(false)
+    }
+  }
+
+  /** Копирует выданный ключ в буфер обмена. */
+  const copyKey = async () => {
+    if (!issuedKey) return
+    try {
+      await navigator.clipboard.writeText(issuedKey)
+      toast.success(t('usersPage.keyCopied'))
+    } catch {
+      // Буфер обмена может быть закрыт браузером — ключ всё равно виден на
+      // экране, его можно выделить руками.
+    }
+  }
 
   /**
    * Права, сгруппированные по разделам.
@@ -644,6 +740,121 @@ export default function UsersPage() {
                 </div>
               )}
             </div>
+
+            {/* Ключи доступа к API: отдельный способ входа для нативных
+                клиентов (OpenIPC Viewer и подобных). Токен сессии живёт
+                сутки, а клиенту на компьютере пришлось бы хранить пароль —
+                ключ же отзывается одной кнопкой. */}
+            {form.id && (
+              <div style={{ marginTop: 20 }}>
+                <div style={{ marginBottom: 8, fontWeight: 600 }}>
+                  {t('usersPage.apiKeys')}
+                </div>
+                <p
+                  style={{
+                    color: 'var(--text-muted, #888)',
+                    fontSize: 12,
+                    margin: '0 0 8px',
+                  }}
+                >
+                  {t('usersPage.apiKeysHint')}
+                </p>
+
+                {keysLoading ? (
+                  <div style={{ padding: 8 }}>
+                    <span className="spinner" />
+                  </div>
+                ) : keys.length === 0 ? (
+                  <p style={{ color: 'var(--text-muted, #888)', margin: 0 }}>
+                    {t('usersPage.apiKeysEmpty')}
+                  </p>
+                ) : (
+                  <div style={{ display: 'grid', gap: 6 }}>
+                    {keys.map((key) => (
+                      <div
+                        key={key.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '6px 8px',
+                          border: '1px solid var(--border, #333)',
+                          borderRadius: 8,
+                          // Отозванный ключ виден, но приглушён: он больше не
+                          // работает, и путать его с действующим нельзя.
+                          opacity: key.revoked_at ? 0.5 : 1,
+                        }}
+                      >
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontWeight: 600 }}>{key.name}</div>
+                          <div
+                            style={{
+                              color: 'var(--text-muted, #888)',
+                              fontSize: 12,
+                            }}
+                          >
+                            {key.prefix}…{' · '}
+                            {key.last_used_at
+                              ? t('usersPage.keyLastUsed', {
+                                  time: formatDateTime(key.last_used_at),
+                                })
+                              : t('usersPage.keyNeverUsed')}
+                            {key.revoked_at && ` · ${t('usersPage.keyRevoked')}`}
+                          </div>
+                        </div>
+                        {!key.revoked_at && (
+                          <button
+                            className="btn btn-outline btn-sm"
+                            onClick={() => void revokeKey(key)}
+                            disabled={keyBusy}
+                          >
+                            {t('usersPage.keyRevoke')}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Выданный ключ показывается один раз: в базе лежит хэш. */}
+                {issuedKey && (
+                  <div style={{ marginTop: 10 }}>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>
+                      {t('usersPage.keyIssuedHint')}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        className="input"
+                        readOnly
+                        value={issuedKey}
+                        onFocus={(e) => e.currentTarget.select()}
+                        style={{ flex: 1, fontFamily: 'monospace' }}
+                      />
+                      <button className="btn btn-outline btn-sm" onClick={() => void copyKey()}>
+                        {t('usersPage.keyCopy')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                  <input
+                    className="input"
+                    value={newKeyName}
+                    onChange={(e) => setNewKeyName(e.target.value)}
+                    placeholder={t('usersPage.keyNamePlaceholder')}
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    className="btn btn-outline btn-sm"
+                    onClick={() => void issueKey()}
+                    disabled={keyBusy}
+                  >
+                    {keyBusy ? t('usersPage.keyCreating') : t('usersPage.keyCreate')}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
               <button className="btn btn-outline" onClick={() => setForm(null)}>
