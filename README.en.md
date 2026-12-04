@@ -118,6 +118,7 @@ a new one — [docs/TRANSLATIONS.md](docs/TRANSLATIONS.md).
 | **Cameras** | Adding and editing through the web interface (data in PostgreSQL, no hand-written configs), subnet scanner (ONVIF, mDNS, HTTP probing, credential brute-force), **stream check before saving** showing codec, resolution and presence of sound |
 | **Streams** | RTSP ingest through go2rtc, MSE and WebRTC for the browser, WebRTC, main and sub stream, proxying through the backend with JWT authorisation |
 | **External RTSP access** | Publishing streams to third-party systems (video walls, recorders, analytics) at `/cameras/{N}/streaming/{main\|sub}` on a separate port 9784. Channel numbers are assigned automatically, the **External access** page shows ready-made links. Streams are served without transcoding — the load on the cameras does not grow |
+| **Third-party clients** | REST API v1 with a compatibility contract: additions at any time, removing or renaming fields only in `/api/v2`. **API keys** `nvr_…` for long-lived clients (instead of storing a password and signing in every day), ready RTSP URLs via `GET /api/v1/cameras?streams=1`, network discovery (mDNS `_nvr._tcp`). The desktop [OpenIPC Viewer](https://github.com/OpenIPC/viewer) works with the server out of the box — [docs/API-CONTRACT.md](docs/API-CONTRACT.md) |
 | **Camera audio** | Listening in the player: sound travels inside the main stream, go2rtc transcodes G.711 to Opus only for whoever listens. Two-way audio (browser microphone → camera speaker) on ONVIF Profile T cameras |
 | **Object detection** | YOLOv8 with tracking. Accuracy filters: confidence threshold, minimum and maximum object size, bounding box aspect ratio, suppression of motionless objects. Configured per camera — [docs/DETECTION-QUALITY.md](docs/DETECTION-QUALITY.md) |
 | **Face recognition** | InsightFace (ArcFace): embeddings, a directory of known faces, marks "known" / "unknown" / "banned" |
@@ -477,6 +478,38 @@ reload.
 
 ---
 
+## OpenIPC Viewer desktop client
+
+The OpenIPC community has its own desktop client —
+[OpenIPC/viewer](https://github.com/OpenIPC/viewer): Windows, Linux, macOS,
+Android. It uses our server as the source of cameras, alarms and archive:
+live view with hardware decoding, a grid of up to 25 cameras, PTZ, snapshots,
+an event stream with detection boxes drawn over the video, and the archive
+with playback and deletion.
+
+So that the client does not have to bend around the server, the API gained
+what a long-lived client needs and a browser does not:
+
+| What | Why |
+|---|---|
+| `GET /api/v1/cameras?streams=1` | Ready RTSP URLs for the main and sub streams right in the camera list: with the login, the password and the already-correct channel number. One request instead of one per camera, and no "channel is not assigned" detour |
+| API keys `nvr_…` | Sign-in without a password and without re-login every day. A key is issued from the user card, shown once (only its hash is stored) and revoked with one button. Its permissions are the owner's; blocking the account also disables its keys |
+| Network discovery (mDNS) | The client finds the server itself, no address typing: service `_nvr._tcp`, with the instance name, API port and API path in the TXT record. Docker bridges and service interfaces are not advertised, so the client does not try unreachable addresses |
+| `stream` event in the event stream | The "camera back online ↔ gone" transition arrives immediately, without a hold: the tile in the client goes dark at that moment, not half a minute later |
+| [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | Which changes are compatible (new fields, endpoints, enum values) and which require `/api/v2` (removal, renaming, change of meaning) — so a server update does not break the client |
+
+Getting to know each other paid off in both directions: reading their client
+found two bugs of ours, both fixed. It checked connectivity at
+`/api/v1/health` while the server only answered on `/health`, so a healthy
+server looked unreachable; and `stream` events were described in the model
+but never published, so the camera status in the client never followed the
+live stream.
+
+Details for client developers — in
+[docs/INTEGRATION-OPENIPC-VIEWER.md](docs/INTEGRATION-OPENIPC-VIEWER.md).
+
+---
+
 ## Home Assistant
 
 The integration brings cameras, detection events and access control door
@@ -602,6 +635,8 @@ sudo ./scripts/install-service.sh --uninstall   # remove autostart
 |---|---|
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Detailed deployment, configuration, TLS, remote access |
 | [docs/EXTERNAL-RTSP.md](docs/EXTERNAL-RTSP.md) | Publishing streams to third-party systems: addresses, credentials, **how the OSD is output** |
+| [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | API v1 contract for third-party clients: what is compatible, what needs `/api/v2`, what is missing |
+| [docs/INTEGRATION-OPENIPC-VIEWER.md](docs/INTEGRATION-OPENIPC-VIEWER.md) | Integration with the OpenIPC Viewer desktop client: API keys, `?streams=1`, mDNS, full event stream contract |
 | [docs/API.md](docs/API.md) | Full description of the REST API with examples |
 | [docs/DETECTION-QUALITY.md](docs/DETECTION-QUALITY.md) | Tuning detection accuracy: how to remove false positives and get an object back into a recording |
 | [docs/PLANS.md](docs/PLANS.md) | Floor plans: layouts, equipment placement, device state |
@@ -645,6 +680,7 @@ backend/            Go backend
     repository/     PostgreSQL and MinIO
     media/          integration with the media server
     monitor/        watching cameras and hardware, thresholds and reminders
+    discovery/      advertising the server on the local network (mDNS)
     notify/         sending to Telegram and MAX, building messages, the journal
     nats/           subscriptions to detection and sound events
     sysinfo/        polling CPU, memory, disk (Linux)
@@ -737,6 +773,37 @@ More — in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 ---
 
 ## What's new
+
+### 2026-12-04 — third-party clients: API keys, ready stream URLs, network discovery
+
+The OpenIPC Viewer desktop client connected to our server as a source of
+cameras, events and archive — and turned out to be a good test of the API. It
+found two bugs of ours, both fixed: the connectivity check at
+`/api/v1/health` got a 404, and `stream` events (camera online or gone) were
+described in the model but never sent.
+
+On our side we added what a long-lived client needs and a browser does not.
+
+**API keys.** A session token lives for a day: a native client would have to
+store the password and sign in daily. The user card now issues an `nvr_…` key
+— shown once, stored as a hash, passed with the same
+`Authorization: Bearer` header and revoked with one button. Its permissions
+are the owner's.
+
+**Ready stream URLs.** `GET /api/v1/cameras?streams=1` returns a `stream`
+object per camera with main and sub URLs, credentials included. The URL is
+built from the address the client used to reach the API, so it works from the
+client's side.
+
+**Network discovery.** The server advertises itself as `_nvr._tcp`, so the
+client finds it without an address. No passwords or tokens are advertised —
+signing in is still required. The Server page has a card with the
+advertisement state and a self-check button: if the server cannot see its own
+advertisement, the network is at fault, not the client.
+
+**API contract.** [docs/API-CONTRACT.md](docs/API-CONTRACT.md) describes
+which changes are compatible, which need `/api/v2`, and what the API does not
+have yet.
 
 ### 2026-10-04 — interface languages: Russian, English, Chinese, Korean
 

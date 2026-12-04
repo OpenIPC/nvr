@@ -100,6 +100,7 @@
 | **摄像头** | 通过网页界面添加和编辑（数据存在 PostgreSQL，无需手写配置）、子网扫描器（ONVIF、mDNS、HTTP 探测、账号密码尝试）、**保存前检查视频流**并显示编码、分辨率和是否有声音 |
 | **视频流** | 通过 go2rtc 接收 RTSP、面向浏览器的 MSE/WebRTC、WebRTC、主码流与子码流、经后端代理并带 JWT 鉴权 |
 | **对外 RTSP 访问** | 向第三方系统（电视墙、录像机、分析平台）提供视频流，地址为 `/cameras/{N}/streaming/{main\|sub}`，使用独立端口 9784。通道号自动分配，**对外访问**页面提供现成链接。视频流不做转码——摄像头的负载不会增加 |
+| **第三方客户端** | REST API v1 与明确的兼容约定：随时可以新增字段，删除或改名只能在 `/api/v2`。**访问密钥** `nvr_…` 供长期运行的客户端使用（不必保存密码、不必每天重新登录）、`GET /api/v1/cameras?streams=1` 直接返回 RTSP 地址、局域网内自动发现服务器（mDNS `_nvr._tcp`）。桌面客户端 [OpenIPC Viewer](https://github.com/OpenIPC/viewer) 无需改动即可连接本服务器 — [docs/API-CONTRACT.md](docs/API-CONTRACT.md) |
 | **摄像头声音** | 在播放器中收听：声音包含在主码流里，go2rtc 只为正在收听的人把 G.711 转成 Opus。在支持 ONVIF Profile T 的摄像头上可双向对讲（浏览器麦克风 → 摄像头扬声器） |
 | **目标侦测** | 带跟踪的 YOLOv8。精度过滤：置信度阈值、目标最小与最大尺寸、框的宽高比、静止目标过滤。可按摄像头单独设置 —— [docs/DETECTION-QUALITY.md](docs/DETECTION-QUALITY.md) |
 | **人脸识别** | InsightFace（ArcFace）：特征向量、已知人脸库，标记为「已知」/「未知」/「禁止」 |
@@ -406,6 +407,33 @@ TypeScript。视频通过服务器 API 走 MSE/WebRTC，录像以现成的 MP4 �
 
 ---
 
+## OpenIPC Viewer 桌面客户端
+
+OpenIPC 社区有自己的桌面客户端——[OpenIPC/viewer](https://github.com/OpenIPC/viewer)：
+Windows、Linux、macOS、Android。它把本服务器作为摄像头、告警和归档的来源：带硬件
+解码的实时观看、最多 25 路网格、云台、截图、带检测框叠加的事件流，以及可回放和删除
+的归档。
+
+为了不让客户端迁就服务器，我们在 API 中补上了长期运行的客户端需要、而浏览器不需要
+的内容：
+
+| 内容 | 用途 |
+|---|---|
+| `GET /api/v1/cameras?streams=1` | 摄像头列表里直接带主码流和子码流的 RTSP 地址：包含账号、密码和已经换算正确的通道号。一次请求代替每台摄像头一次，也不必处理「通道未分配」 |
+| 访问密钥 `nvr_…` | 无需密码、无需每天重新登录。密钥在用户卡片中生成，只显示一次（数据库只存哈希），一键吊销。权限与所属账号相同，账号被封锁时密钥同时失效 |
+| 局域网发现（mDNS） | 客户端自己找到服务器，不必输入地址：服务 `_nvr._tcp`，TXT 记录里有安装名、API 端口和 API 路径。Docker 网桥和系统接口不广播，避免客户端去试不可达的地址 |
+| 事件流中的 `stream` 事件 | 「摄像头在线 ↔ 失联」的切换立即送达，没有延迟：客户端里的画面格当场变暗，而不是半分钟后 |
+| [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | 哪些改动是兼容的（新增字段、接口、枚举值），哪些必须放到 `/api/v2`（删除、改名、改变含义）——服务器升级不会弄坏客户端 |
+
+这次接触对双方都有用：阅读他们的客户端发现了我们两处问题，都已修复。它按
+`/api/v1/health` 检查连通性，而服务器只回应 `/health`，结果健康的服务器看起来不可
+达；`stream` 事件在数据模型里有描述，但没有人发送，所以客户端里摄像头状态不会跟着
+事件流变化。
+
+客户端开发者的详细说明见 [docs/INTEGRATION-OPENIPC-VIEWER.md](docs/INTEGRATION-OPENIPC-VIEWER.md)。
+
+---
+
 ## Home Assistant
 
 该集成把摄像头、侦测事件和门禁开门操作接入 Home Assistant。安装时会一并装上仪表盘
@@ -519,6 +547,8 @@ sudo ./scripts/install-service.sh --uninstall   # 移除自启
 |---|---|
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 详细部署、配置、TLS、远程访问 |
 | [docs/EXTERNAL-RTSP.md](docs/EXTERNAL-RTSP.md) | 向第三方系统提供视频流：地址、凭据、**OSD 输出原理** |
+| [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | 面向第三方客户端的 API v1 约定：哪些改动兼容、哪些需要 `/api/v2`、目前还没有什么 |
+| [docs/INTEGRATION-OPENIPC-VIEWER.md](docs/INTEGRATION-OPENIPC-VIEWER.md) | 与 OpenIPC Viewer 桌面客户端的集成：访问密钥、`?streams=1`、mDNS、完整的事件流约定 |
 | [docs/API.md](docs/API.md) | REST API 完整说明与示例 |
 | [docs/DETECTION-QUALITY.md](docs/DETECTION-QUALITY.md) | 侦测精度调优：如何减少误报并让目标重新进入录像 |
 | [docs/PLANS.md](docs/PLANS.md) | 平面图：楼层图、设备布置、设备状态 |
@@ -562,6 +592,7 @@ backend/            Go 后端
     repository/     PostgreSQL 与 MinIO
     media/          与媒体服务器的集成
     monitor/        监视摄像头与硬件、阈值与提醒
+    discovery/      在局域网中广播服务器（mDNS）
     notify/         发送到 Telegram 和 MAX、拼装消息、日志
     nats/           订阅侦测与声音事件
     sysinfo/        轮询 CPU、内存、磁盘（Linux）
@@ -654,6 +685,29 @@ python main.py
 ---
 
 ## 更新日志
+
+### 2026-12-04 — 第三方客户端：访问密钥、现成的流地址、局域网发现
+
+OpenIPC Viewer 桌面客户端把我们的服务器作为摄像头、事件和归档的来源接入——顺带成
+了 API 的一次好检验。它发现了我们两处问题，都已修复：按 `/api/v1/health` 检查连通
+性得到 404；`stream` 事件（摄像头在线或失联）在模型里有描述却从未发送。
+
+我们也补上了长期运行的客户端需要、而浏览器不需要的内容。
+
+**访问密钥。** 登录令牌只有一天：原生客户端只能保存密码并每天重新登录。用户卡片现
+在可以生成 `nvr_…` 密钥——只显示一次、数据库只存哈希、用同一个
+`Authorization: Bearer` 头传递、一键吊销。权限与所属账号相同。
+
+**现成的流地址。** `GET /api/v1/cameras?streams=1` 为每台摄像头返回 `stream` 字段，
+包含主码流和子码流地址及账号密码。地址按客户端访问 API 时使用的地址拼出，因此在客户
+端那一侧可以直接使用。
+
+**局域网发现。** 服务器通过 `_nvr._tcp` 广播自己，客户端无需输入地址即可找到。广播
+中不包含密码和令牌——登录仍然是必需的。服务器页面上有一张卡片显示广播状态，并提供
+自检按钮：如果服务器看不到自己的广播，问题在网络而不在客户端。
+
+**API 约定。** [docs/API-CONTRACT.md](docs/API-CONTRACT.md) 说明了哪些改动兼容、
+哪些需要 `/api/v2`，以及 API 目前还没有什么。
 
 ### 2026-10-04 — 界面语言：俄语、英语、中文、韩语
 

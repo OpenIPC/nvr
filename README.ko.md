@@ -113,6 +113,7 @@
 | **카메라** | 웹 인터페이스를 통한 추가와 편집(데이터는 PostgreSQL, 수작업 설정 파일 없음), 서브넷 스캐너(ONVIF, mDNS, HTTP 탐색, 자격 증명 대입), **저장 전 스트림 검사**로 코덱·해상도·소리 유무 표시 |
 | **스트림** | go2rtc를 통한 RTSP 수신, 브라우저용 MSE/WebRTC, WebRTC, 주 스트림과 보조 스트림, JWT 인증을 붙인 백엔드 프록시 |
 | **외부 RTSP 접근** | 외부 시스템(영상벽, 녹화기, 분석 장비)에 스트림 제공. 주소는 `/cameras/{N}/streaming/{main\|sub}`, 별도 포트 9784. 채널 번호는 자동으로 지정되고, **외부 접근** 페이지에서 바로 쓸 수 있는 링크를 보여 줍니다. 트랜스코딩 없이 전달하므로 카메라 부하가 늘지 않습니다 |
+| **서드파티 클라이언트** | 호환 규칙이 있는 REST API v1: 추가는 언제든 가능, 필드 삭제·이름 변경은 `/api/v2`에서만. 상시 실행 클라이언트를 위한 **접근 키** `nvr_…`(비밀번호 저장·매일 재로그인 불필요), `GET /api/v1/cameras?streams=1`로 바로 받는 RTSP 주소, 로컬 네트워크 자동 검색(mDNS `_nvr._tcp`). 데스크톱 클라이언트 [OpenIPC Viewer](https://github.com/OpenIPC/viewer)가 수정 없이 연결됩니다 — [docs/API-CONTRACT.md](docs/API-CONTRACT.md) |
 | **카메라 소리** | 플레이어에서 청취: 소리는 주 스트림 안으로 들어가고, go2rtc가 듣는 사람을 위해 G.711을 Opus로 변환합니다. ONVIF Profile T 카메라에서 양방향 소리(브라우저 마이크 → 카메라 스피커) |
 | **객체 감지** | 추적 기능이 있는 YOLOv8. 정확도 필터: 신뢰도 임계값, 객체 최소·최대 크기, 박스 종횡비, 정지 객체 제외. 카메라별로 설정 — [docs/DETECTION-QUALITY.md](docs/DETECTION-QUALITY.md) |
 | **얼굴 인식** | InsightFace(ArcFace): 임베딩, 등록된 얼굴 목록, «등록됨» / «미등록» / «차단» 표시 |
@@ -447,6 +448,36 @@ script» 오류 해결, APK 크기 줄이기, 핫 리로드로 실행하기.
 
 ---
 
+## OpenIPC Viewer 데스크톱 클라이언트
+
+OpenIPC 커뮤니티에는 자체 데스크톱 클라이언트가 있습니다 —
+[OpenIPC/viewer](https://github.com/OpenIPC/viewer): Windows, Linux, macOS,
+Android. 이 클라이언트는 우리 서버를 카메라·경보·녹화의 원본으로 사용합니다:
+하드웨어 디코딩 실시간 보기, 최대 25분할 그리드, PTZ, 스냅샷, 영상 위에 감지
+박스를 그리는 이벤트 스트림, 재생과 삭제가 되는 녹화 목록까지.
+
+클라이언트가 서버에 맞춰 구부러지지 않도록, 브라우저에는 필요 없고 상시 실행
+클라이언트에는 필요한 것을 API에 넣었습니다.
+
+| 무엇 | 왜 |
+|---|---|
+| `GET /api/v1/cameras?streams=1` | 카메라 목록에 주·보조 스트림의 RTSP 주소가 바로 들어 있습니다: 로그인, 비밀번호, 이미 계산된 채널 번호까지. 카메라마다 한 번씩이 아니라 한 번의 요청, 「채널 미지정」 처리도 필요 없습니다 |
+| 접근 키 `nvr_…` | 비밀번호 없이, 매일 재로그인 없이. 키는 사용자 카드에서 발급되고 한 번만 표시되며(DB에는 해시만 저장) 버튼 하나로 폐기됩니다. 권한은 소유자와 같고, 계정 차단은 키도 함께 막습니다 |
+| 네트워크 검색(mDNS) | 클라이언트가 주소 입력 없이 서버를 찾습니다: 서비스 `_nvr._tcp`, TXT에 설치 이름·API 포트·API 경로. Docker 브리지와 시스템 인터페이스는 알리지 않아 클라이언트가 도달 불가능한 주소를 시도하지 않습니다 |
+| 이벤트 스트림의 `stream` 이벤트 | 「카메라 연결됨 ↔ 사라짐」 전환이 지연 없이 도착합니다: 클라이언트의 화면 칸이 30초 뒤가 아니라 그 순간 어두워집니다 |
+| [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | 어떤 변경이 호환인지(새 필드, 엔드포인트, 열거 값), 어떤 변경이 `/api/v2`를 요구하는지(삭제, 이름 변경, 의미 변경) — 서버 업데이트가 클라이언트를 깨지 않도록 |
+
+이 만남은 양쪽 모두에 유익했습니다. 그들의 클라이언트를 읽으면서 우리 문제 두
+가지를 찾았고 둘 다 고쳤습니다. 클라이언트는 `/api/v1/health`로 연결을 확인했는데
+서버는 `/health`에만 응답해 정상 서버가 도달 불가로 보였고, `stream` 이벤트는
+모델에만 있고 아무도 보내지 않아 클라이언트의 카메라 상태가 스트림을 따라가지
+못했습니다.
+
+클라이언트 개발자를 위한 자세한 내용 —
+[docs/INTEGRATION-OPENIPC-VIEWER.md](docs/INTEGRATION-OPENIPC-VIEWER.md).
+
+---
+
 ## Home Assistant
 
 이 통합은 카메라, 감지 이벤트, 출입 통제 문 열기를 Home Assistant로 가져옵니다. 함께
@@ -563,6 +594,8 @@ sudo ./scripts/install-service.sh --uninstall   # 자동 시작 제거
 |---|---|
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 자세한 배포, 설정, TLS, 원격 접근 |
 | [docs/EXTERNAL-RTSP.md](docs/EXTERNAL-RTSP.md) | 외부 시스템에 스트림 제공: 주소, 자격 증명, **OSD 출력 원리** |
+| [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | 서드파티 클라이언트를 위한 API v1 계약: 호환 변경, `/api/v2`가 필요한 변경, 아직 없는 것 |
+| [docs/INTEGRATION-OPENIPC-VIEWER.md](docs/INTEGRATION-OPENIPC-VIEWER.md) | OpenIPC Viewer 데스크톱 클라이언트 연동: 접근 키, `?streams=1`, mDNS, 이벤트 스트림 전체 계약 |
 | [docs/API.md](docs/API.md) | 예제가 있는 REST API 전체 설명 |
 | [docs/DETECTION-QUALITY.md](docs/DETECTION-QUALITY.md) | 감지 정확도 조정: 오탐을 줄이고 객체를 다시 녹화에 넣는 방법 |
 | [docs/PLANS.md](docs/PLANS.md) | 평면도: 도면, 장비 배치, 장치 상태 |
@@ -606,6 +639,7 @@ backend/            Go 백엔드
     repository/     PostgreSQL과 MinIO
     media/          미디어 서버 연동
     monitor/        카메라와 하드웨어 감시, 임계값과 알림
+    discovery/      로컬 네트워크에 서버 알림(mDNS)
     notify/         Telegram과 MAX 발송, 메시지 조립, 기록
     nats/           감지·소리 이벤트 구독
     sysinfo/        CPU, 메모리, 디스크 조회(Linux)
@@ -698,6 +732,34 @@ python main.py
 ---
 
 ## 새로운 소식
+
+### 2026-12-04 — 서드파티 클라이언트: 접근 키, 준비된 스트림 주소, 네트워크 검색
+
+OpenIPC Viewer 데스크톱 클라이언트가 우리 서버를 카메라·이벤트·녹화의 원본으로
+연결했습니다. 덕분에 API를 잘 점검하게 되었고, 우리 문제 두 가지를 찾았습니다.
+`/api/v1/health`로 확인한 연결이 404였고, `stream` 이벤트(카메라 연결/사라짐)는
+모델에만 있고 전송되지 않았습니다. 둘 다 고쳤습니다.
+
+우리 쪽에서는 브라우저에 필요 없고 상시 실행 클라이언트에 필요한 것을 추가했습니다.
+
+**접근 키.** 로그인 토큰은 하루만 유효합니다. 네이티브 클라이언트는 비밀번호를
+저장하고 매일 다시 로그인해야 했습니다. 이제 사용자 카드에서 `nvr_…` 키를
+발급합니다. 한 번만 표시되고 DB에는 해시만 저장되며, 같은
+`Authorization: Bearer` 헤더로 전달하고 버튼 하나로 폐기합니다. 권한은 소유자와
+같습니다.
+
+**준비된 스트림 주소.** `GET /api/v1/cameras?streams=1`이 카메라마다 `stream`
+필드를 돌려줍니다. 주·보조 스트림 주소에 로그인과 비밀번호가 포함되어 있고,
+클라이언트가 API에 접속한 주소로 만들어지므로 그쪽에서 바로 쓸 수 있습니다.
+
+**네트워크 검색.** 서버가 `_nvr._tcp`로 자신을 알려 클라이언트가 주소 입력 없이
+찾습니다. 비밀번호와 토큰은 알리지 않으므로 로그인은 여전히 필요합니다. 서버
+페이지에는 알림 상태와 자가 점검 버튼이 있는 카드가 있습니다. 서버가 자기 알림을
+찾지 못하면 문제는 네트워크에 있습니다.
+
+**API 계약.** [docs/API-CONTRACT.md](docs/API-CONTRACT.md)에 어떤 변경이
+호환인지, 어떤 변경이 `/api/v2`를 요구하는지, 아직 API에 없는 것이 무엇인지
+정리했습니다.
 
 ### 2026-10-04 — 인터페이스 언어: 러시아어, 영어, 중국어, 한국어
 
