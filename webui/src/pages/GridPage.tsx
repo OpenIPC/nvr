@@ -134,8 +134,11 @@ export default function GridPage() {  const toast = useToast()
   // Качество развёрнутого просмотра: null — «по умолчанию» (основной, если
   // он есть). Сбрасывается при открытии другой камеры.
   const [expandedStream, setExpandedStream] = useState<GridStream | null>(null)
-  // Сколько плееров уже можно запускать: растёт по мере наполнения сетки.
-  const [readyCount, setReadyCount] = useState(0)
+  // Какие камеры уже можно запускать. Храним id, а не номер позиции:
+  // при удалении камеры скрытая камера сдвигалась в освободившуюся
+  // ячейку и стартовала без очереди. Множество id сохраняет готовность
+  // уже играющих плиток и не пропускает новую камеру вперёд таймера.
+  const [readyIds, setReadyIds] = useState<Set<string>>(() => new Set())
 
   const grid = GRID_SIZES[gridIndex]
   const totalCells = grid.cols * grid.rows
@@ -251,32 +254,54 @@ export default function GridPage() {  const toast = useToast()
     return () => { cancelled = true }
   }, [selectedCameras, streams])
 
-  // Сбрасываем счётчик готовности при смене набора камер или сетки:
-  // иначе после переключения размера плееры стартовали бы все сразу.
+  // Камеры, которые реально видны в текущей сетке, в порядке показа.
+  const visibleCameras = useMemo(
+    () => selectedCameras.slice(0, totalCells),
+    [selectedCameras, totalCells],
+  )
+  const visibleIdSet = useMemo(
+    () => new Set(visibleCameras.map((c) => c.id)),
+    [visibleCameras],
+  )
+
+  // Убираем из готовых камеры, ушедшие из сетки. Остальные сохраняют
+  // готовность: при удалении камеры или уменьшении сетки их плееры
+  // не перезапускаются.
   useEffect(() => {
-    setReadyCount(0)
-  }, [selected.join(','), gridIndex])
+    setReadyIds((prev) => {
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (visibleIdSet.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [visibleIdSet])
 
   /**
-   * Постепенно увеличивает число запущенных плееров.
+   * Постепенно добавляет видимые камеры в готовые к запуску.
    *
-   * Пока ячеек больше, чем разрешено запускать, счётчик растёт по
-   * таймеру. Так плееры подключаются порциями, а не все одновременно.
+   * Первые PLAYER_CONCURRENCY камер стартуют через 400 мс, следующие —
+   * реже, через 1200 мс: основные потоки уже идут, и нагружать канал
+   * резко не стоит. Готовность по id не зависит от позиции, поэтому
+   * скрытая камера, попавшая в сетку после удаления, тоже ждёт очереди.
    */
   useEffect(() => {
-    if (readyCount >= selectedCameras.length) return
-    if (readyCount >= PLAYER_CONCURRENCY && readyCount > 0) {
-      // После первых порций даём больше времени: основные потоки уже
-      // идут, и добавлять нагрузку резко не стоит.
-      //
-      // Имя таймера не t: так называется функция перевода, и внутри
-      // этого блока она стала бы недоступна.
-      const timer = setTimeout(() => setReadyCount((c) => c + 1), 1200)
-      return () => clearTimeout(timer)
-    }
-    const timer = setTimeout(() => setReadyCount((c) => c + 1), 400)
+    const pending = visibleCameras.filter((c) => !readyIds.has(c.id))
+    if (pending.length === 0) return
+
+    const delay =
+      readyIds.size >= PLAYER_CONCURRENCY && readyIds.size > 0 ? 1200 : 400
+    const timer = setTimeout(() => {
+      setReadyIds((prev) => {
+        const id = pending[0].id
+        if (prev.has(id)) return prev
+        return new Set(prev).add(id)
+      })
+    }, delay)
     return () => clearTimeout(timer)
-  }, [readyCount, selectedCameras.length])
+  }, [visibleCameras, readyIds])
 
   /** Отмечает или снимает камеру для показа в сетке. */
   const toggleCamera = useCallback((id: string) => {
@@ -478,10 +503,8 @@ export default function GridPage() {  const toast = useToast()
                   ? cameras.find((c) => c.id === cell.cameraId)
                   : null
 
-                // Номер этой ячейки среди выбранных камер: по нему решаем,
-                // можно ли уже запускать плеер (см. READY_COUNT).
-                const order = camera ? selectedCameras.findIndex((c) => c.id === camera.id) : -1
-                const canPlay = camera && order >= 0 && order < readyCount && isOnline(camera)
+                // Камера уже получила разрешение на запуск.
+                const canPlay = camera && readyIds.has(camera.id) && isOnline(camera)
 
                 if (!camera) {
                   return (
