@@ -51,6 +51,11 @@ var routeRules = []Rule{
 	// строит меню.
 	{Prefix: "/api/v1/auth/me", Perm: ""},
 
+	// Обнаружение в сети — часть настроек сервера: этим пользуется
+	// администратор при разборе «клиент не находит сервер», а не
+	// рядовой наблюдатель.
+	{Prefix: "/api/v1/discovery", Perm: domain.PermSettingsManage},
+
 	// Открытие двери — действие, а не просмотр: у диспетчера есть, у
 	// наблюдателя нет.
 	{Prefix: "/api/v1/acs/doors/", Method: http.MethodPost, Perm: domain.PermACSOpen},

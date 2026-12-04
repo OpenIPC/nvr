@@ -21,6 +21,7 @@ import (
 	"github.com/nvr/backend/internal/cameraevents"
 	"github.com/nvr/backend/internal/caption"
 	"github.com/nvr/backend/internal/config"
+	"github.com/nvr/backend/internal/discovery"
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/hostagent"
 	"github.com/nvr/backend/internal/live"
@@ -737,11 +738,21 @@ func main() {
 		}
 	}
 
+	// Объявление в локальной сети: клиент находит сервер сам, без набора
+	// адреса. Порт — API, а не панели: клиенту нужен API.
+	discoverySvc := discovery.New(discovery.Config{
+		Instance: cfg.MDNSName,
+		Port:     cfg.Port,
+		Enabled:  cfg.MDNSEnabled,
+	})
+	discoverySvc.Start()
+	defer discoverySvc.Stop()
+
 	router := api.NewRouter(api.RouterConfig{
 		CameraSvc:    cameraSvc,
 		CaptionStats: captionStats,
-		CameraRepo: cameraRepo,
-		EventSvc:   eventSvc,
+		CameraRepo:   cameraRepo,
+		EventSvc:     eventSvc,
 		// Разграничение прав: кому какие камеры и контроллеры СКУД видно,
 		// и выдача этих прав из интерфейса.
 		//
@@ -803,6 +814,9 @@ func main() {
 		// Пустые значения означают «решает агент на хосте».
 		InstallDir: cfg.InstallDir, TurnCertsDir: cfg.TurnCertsDir, UpdateRepoURL: cfg.UpdateRepoURL,
 		UpdateBranch: cfg.UpdateBranch,
+		// Обнаружение в сети: клиенты находят сервер сами, без набора
+		// адреса. nil (выключено) — находят только по адресу.
+		Discovery: discoverySvc,
 	})
 
 	srv := &http.Server{

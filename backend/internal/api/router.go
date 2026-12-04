@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nvr/backend/internal/api/handlers"
 	mw "github.com/nvr/backend/internal/api/middleware"
+	"github.com/nvr/backend/internal/discovery"
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/hostagent"
 	"github.com/nvr/backend/internal/live"
@@ -164,6 +165,10 @@ type RouterConfig struct {
 	// AppVersion — версия сервера: попадает в файл переноса настроек,
 	// чтобы по нему было видно, какой сервер его снял.
 	AppVersion string
+	// Discovery — объявление сервера в локальной сети (mDNS).
+	// nil означает «обнаружение выключено»: сервер работает, но
+	// клиенты находят его только по введённому руками адресу.
+	Discovery *discovery.Service
 }
 
 func NewRouter(cfg RouterConfig) *chi.Mux {
@@ -215,6 +220,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		apiKeySvc = service.NewAPIKeyService(postgres.NewAPIKeyRepo(cfg.DB), userSvc)
 	}
 	apiKeyH := handlers.NewAPIKeyHandler(apiKeySvc)
+	discoveryH := handlers.NewDiscoveryHandler(cfg.Discovery)
 	userH := handlers.NewUserHandler(userSvc).
 		// Признак «в сети» в списке людей: живая линия SIP или свежая
 		// активность в панели.
@@ -746,6 +752,13 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// Время сервера: по нему клиенты рисуют метку на видео,
 			// чтобы она совпадала с архивом при сбитых часах клиента.
 			r.Get("/time", clockH.Now)
+
+			// Обнаружение в сети: как сервер объявлен для клиентов
+			// (mDNS) и поиск серверов в сети для самопроверки.
+			// Нужно, когда клиент «не находит сервер»: здесь видно,
+			// объявлен ли он вообще.
+			r.Get("/discovery", discoveryH.Get)
+			r.Get("/discovery/probe", discoveryH.Probe)
 			r.Get("/updates/check", updatesH.Check)
 			r.Post("/updates/apply", updatesH.Apply)
 			r.Post("/updates/rollback", updatesH.Rollback)

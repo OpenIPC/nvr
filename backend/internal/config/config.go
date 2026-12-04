@@ -137,6 +137,14 @@ type Config struct {
 	// убран целиком (plans/pjsip-realtime-migration.md), а устройствам менять
 	// настройки не пришлось — они подключаются туда же, куда и раньше.
 	AsteriskSIPPort int
+	// MDNSEnabled включает объявление сервера в локальной сети: клиенты
+	// (настольное приложение, мобильный клиент) находят его сами, без
+	// набора адреса. Включать руками не нужно — работает по умолчанию;
+	// выключают там, где multicast в сети запрещён правилами.
+	MDNSEnabled bool
+	// MDNSName — имя установки, каким его видит пользователь в списке
+	// найденных серверов. Пусто — берётся имя хоста.
+	MDNSName string
 }
 
 func Load() (*Config, error) {
@@ -212,6 +220,11 @@ func Load() (*Config, error) {
 		AsteriskAMISecret: envStr("ASTERISK_AMI_SECRET", ""),
 		AsteriskWSPort:    envInt("ASTERISK_WS_PORT", 8088),
 		AsteriskSIPPort:   envInt("ASTERISK_SIP_PORT", 5060),
+		// Обнаружение в сети: включено по умолчанию — без него клиенту
+		// приходится вводить адрес руками, и ошибка в одной цифре
+		// выглядит как «сервер не отвечает».
+		MDNSEnabled: envBool("MDNS_ENABLED", true),
+		MDNSName:    envStr("MDNS_NAME", ""),
 	}
 
 	if cfg.JWTSecret == "change-me-in-production" {

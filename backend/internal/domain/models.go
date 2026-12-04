@@ -182,7 +182,7 @@ type Camera struct {
 	Settings      map[string]any `json:"settings,omitempty"`
 	// OSD — наложение на видео этой камеры: что показывать и где.
 	// Отдаётся клиентам готовым, чтобы каждому не разбирать settings.
-	OSD       CameraOSD `json:"osd"`
+	OSD CameraOSD `json:"osd"`
 	// Stream — внешние RTSP-адреса. Только при `?streams=1`; nil означает
 	// «камере не назначен номер канала» либо ответ обычный.
 	Stream    *CameraStreamInfo `json:"stream,omitempty"`

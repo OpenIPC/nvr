@@ -6,6 +6,7 @@ import LanguageCard from '../components/LanguageCard'
 import UpdatesPanel from '../components/UpdatesPanel'
 import ConfigTransferPanel from '../components/ConfigTransferPanel'
 import ModelsPanel from '../components/ModelsPanel'
+import DiscoveryPanel from '../components/DiscoveryPanel'
 import {
   Clock, Network, Server, Loader2, Save, RefreshCw, CheckCircle2, XCircle,
   AlertTriangle, Wifi, Globe, Info, ShieldAlert, Timer, Download, ArrowLeftRight,
@@ -611,6 +612,10 @@ export default function ServerSettingsPage() {
           {t('serverPage.rollbackHint')}
         </div>
       </div>
+
+      {/* Обнаружение в сети не зависит от агента на хосте: объявление
+          публикует сам бэкенд, поэтому карточка показана всегда. */}
+      <DiscoveryPanel />
 
       {!available && (
         <div style={{ ...hintStyle, display: 'flex', alignItems: 'center', gap: 6 }}>

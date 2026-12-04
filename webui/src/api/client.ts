@@ -3577,6 +3577,50 @@ export const usersAPI = {
     api.delete(`/users/${id}/api-keys/${keyId}`),
 }
 
+/**
+ * Обнаружение сервера в локальной сети (mDNS).
+ *
+ * Нужно администратору при разборе «клиент не находит сервер»: здесь видно,
+ * объявлен ли сервер вообще, под каким именем и с какими адресами. Если
+ * сервер не видит себя сам, проблема в сети (multicast закрыт), а не в
+ * клиенте.
+ */
+export interface DiscoveryStatus {
+  enabled: boolean
+  running: boolean
+  instance: string
+  service: string
+  port: number
+  api_path: string
+  /** Имя, по которому сервер доступен как `<host>.local`. */
+  host: string
+  /** Почему объявление не поднялось. Пусто, если всё в порядке. */
+  error?: string
+}
+
+/** Сервер, найденный в сети. */
+export interface DiscoveryServer {
+  instance: string
+  host: string
+  addresses: string[]
+  port: number
+  txt?: Record<string, string>
+}
+
+export const discoveryAPI = {
+  status: () => api.get<DiscoveryStatus>('/discovery'),
+  /**
+   * Ищет серверы в сети (около трёх секунд).
+   *
+   * Себя не исключаем: если сервер не находит собственного объявления,
+   * клиенты тем более ничего не найдут.
+   */
+  probe: () =>
+    api.get<{ servers: DiscoveryServer[]; error: string | null }>(
+      '/discovery/probe'
+    ),
+}
+
 export const meAPI = {
   me: () => api.get<CurrentUser>('/auth/me'),
 }
