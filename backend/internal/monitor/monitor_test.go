@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/nvr/backend/internal/domain"
+	"github.com/nvr/backend/internal/live"
 )
 
 // --- Подставные источники данных ---
@@ -239,6 +240,55 @@ func TestCameraOfflineAfterHold(t *testing.T) {
 	m.checkOnce(context.Background())
 	if n := reporter.countType(domain.SystemTriggerCameraOffline); n != 1 {
 		t.Fatalf("ожидалось одно сообщение о пропавшей камере, получено %d", n)
+	}
+}
+
+// TestCameraPresenceGoesToHub проверяет, что переход «на связи ↔ пропала»
+// уходит в шину событий.
+//
+// Зачем это отдельно от уведомлений: уведомление — сообщение человеку с
+// выдержкой и антидребезгом, а событие в шине — точный признак для
+// интерфейса. Стена и настольный клиент гасят ячейку сразу, поэтому
+// событие должно появиться на первом же переходе, без выдержки.
+func TestCameraPresenceGoesToHub(t *testing.T) {
+	id := uuid.New()
+	cameras := &stubCameras{cameras: []Camera{
+		{ID: id, Name: "Камера 1", IP: "192.168.1.10", Status: "online"},
+	}}
+	hub := live.NewHub()
+	sub := hub.Subscribe()
+	defer sub.Close()
+
+	m := NewMonitor(cameras, &stubSettings{cfg: enabledCfg()}, &stubSystem{}, nil, &recordingReporter{}).
+		WithLive(hub)
+
+	// Первая проверка состояние запоминает, но перехода ещё нет: иначе при
+	// старте сервера пришло бы событие обо всех камерах сразу.
+	m.checkOnce(context.Background())
+	if ev := drain(sub); ev != nil {
+		t.Fatalf("на первой проверке перехода нет, получено %+v", ev)
+	}
+
+	// Камера пропала — событие сразу, без выдержки.
+	cameras.cameras = []Camera{{ID: id, Name: "Камера 1", IP: "192.168.1.10", Status: "offline"}}
+	m.checkOnce(context.Background())
+	ev := drain(sub)
+	if ev == nil {
+		t.Fatal("переход в офлайн не попал в шину событий")
+	}
+	if ev.Type != "stream" || ev.CameraID != id.String() {
+		t.Fatalf("неожиданное событие: %+v", ev)
+	}
+	if ev.Online == nil || *ev.Online {
+		t.Fatalf("камера пропала, ожидалось online=false: %+v", ev.Online)
+	}
+
+	// Камера вернулась — тоже сразу.
+	cameras.cameras = []Camera{{ID: id, Name: "Камера 1", IP: "192.168.1.10", Status: "online"}}
+	m.checkOnce(context.Background())
+	ev = drain(sub)
+	if ev == nil || ev.Online == nil || !*ev.Online {
+		t.Fatalf("возврат камеры не попал в шину событий: %+v", ev)
 	}
 }
 
@@ -594,5 +644,18 @@ func TestQuietHoursDisabled(t *testing.T) {
 	at := time.Date(2026, 9, 25, 12, 0, 0, 0, time.Local)
 	if inQuietHours(cfg, at) {
 		t.Error("при выключенных тихих часах молчания быть не должно")
+	}
+}
+
+// drain достаёт одно событие из подписки, не дожидаясь его появления.
+//
+// Проверка «события нет» не должна ждать таймаут: публикация в тесте уже
+// произошла, и если событие не пришло сразу, оно не придёт вовсе.
+func drain(sub *live.Subscriber) *live.Event {
+	select {
+	case ev := <-sub.Events():
+		return &ev
+	default:
+		return nil
 	}
 }

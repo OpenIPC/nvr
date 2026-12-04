@@ -483,13 +483,15 @@ func main() {
 	// Каталог для проверки места берём там, где лежит архив: именно его
 	// заполнение прекратит запись, а не заполнение корня контейнера.
 	systemReader := sysinfo.NewReader(cfg.RecordBufferDir)
+	// Шина событий подключена к мониторингу: переходы «на связи ↔ пропала»
+	// уходят клиентам сразу, а не после следующего опроса списка камер.
 	systemMonitor := monitor.NewMonitor(
 		monitor.NewCameraRepoSource(cameraRepo),
 		monitor.NewSettingsProvider(detectionSettingsRepo),
 		monitor.NewSystemReaderAdapter(systemReader),
 		monitor.NewHardwareAdapter(hostAgent),
 		monitor.NewNotifierAdapter(notifier),
-	).WithACS(monitor.NewACSRepoSource(acsRepo))
+	).WithACS(monitor.NewACSRepoSource(acsRepo)).WithLive(liveHub)
 	go systemMonitor.Start(context.Background())
 
 	// Превью камер: одиночный кадр по HTTP вместо видеопотока.

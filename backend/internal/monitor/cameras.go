@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/nvr/backend/internal/domain"
+	"github.com/nvr/backend/internal/live"
 )
 
 // checkCameras проверяет доступность камер.
@@ -34,6 +35,20 @@ func (m *Monitor) checkCameras(ctx context.Context, settings domain.SystemConfig
 
 		prev, seen := m.lastCameraOnline[cam.ID]
 		m.lastCameraOnline[cam.ID] = online
+
+		// Переход состояния — отдельное событие для клиентов: стена и
+		// настольный клиент гасят ячейку сразу, а не после следующего
+		// опроса списка камер. О выдержке здесь речи нет: она нужна для
+		// тревоги о пропаже, а признак «на связи» должен быть точным.
+		if seen && prev != online && m.live != nil {
+			m.live.Publish(live.Event{
+				Type:       "stream",
+				Time:       time.Now(),
+				CameraID:   cam.ID.String(),
+				CameraName: cam.Name,
+				Online:     &online,
+			})
+		}
 
 		key := cameraKey(cam.ID.String())
 

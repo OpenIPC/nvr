@@ -399,14 +399,23 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		return url
 	})
 
-	// Health check
-	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
+	// Health check.
+	//
+	// Два адреса намеренно: `/health` — то, чем пользуются docker и
+	// старые скрипты, а `/api/v1/health` — то, что ожидают клиенты:
+	// настольное приложение (OpenIPC Viewer) проверяет связь именно
+	// по пути API и на `/health` получало 404, показывая «сервер не
+	// отвечает» на исправном сервере. Отвечают одинаково и без
+	// авторизации: это проверка доступности, а не данных.
+	healthOK := func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"status":"ok"}`))
-	})
+	}
+	r.Get("/health", healthOK)
 
 	// API v1
 	r.Route("/api/v1", func(r chi.Router) {
 		// Публичные
+		r.Get("/health", healthOK)
 		r.Post("/auth/login", authH.Login)
 		// Вход по коду подключения приложения: код приходит из QR-кода,
 		// который показал администратор. Публичный по той же причине, что

@@ -17,6 +17,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/nvr/backend/internal/domain"
+	"github.com/nvr/backend/internal/live"
 )
 
 // Reporter — то, что мониторинг сообщает наружу.
@@ -122,6 +123,11 @@ type Monitor struct {
 
 	interval time.Duration
 
+	// live — шина событий реального времени. Может быть nil: мониторинг
+	// работает и без неё, просто клиенты узнают о пропаже камеры только
+	// следующим запросом списка.
+	live *live.Hub
+
 	// Проблемы, о которых уже сообщено и которые ещё не устранены.
 	// Ключ — Key события. Так повтор не отправится, пока проблема
 	// держится, а устранение даст отдельное сообщение.
@@ -176,6 +182,17 @@ func NewMonitor(cameras CameraSource, settings SettingsSource, system SystemRead
 		acsOfflineSince:  make(map[uuid.UUID]time.Time),
 		lastACSOnline:    make(map[uuid.UUID]bool),
 	}
+}
+
+// WithLive подключает шину событий: переходы камеры «на связи ↔ пропала»
+// уходят клиентам сразу, а не после следующего опроса списка.
+//
+// Нужно там, где решение принимается по живому состоянию: стена и
+// настольный клиент гасят ячейку с пропавшей камерой в тот же момент, а не
+// через полминуты, и не показывают оператору устаревшую картинку как живую.
+func (m *Monitor) WithLive(hub *live.Hub) *Monitor {
+	m.live = hub
+	return m
 }
 
 // Start запускает цикл проверок. Блокируется до отмены ctx.
