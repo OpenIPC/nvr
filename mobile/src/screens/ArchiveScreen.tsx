@@ -20,6 +20,7 @@ import { useApp } from '../state/AppContext';
 import { describeNetworkError } from '../net/api';
 import { joinUrl } from '../net/address';
 import { buildClipUrl, clipFileName } from '../net/clip';
+import ArchiveTimeline, { startOfLocalDay } from '../components/ArchiveTimeline';
 import { colors, radius, spacing, triggerColors } from '../theme';
 import type { Camera, Recording } from '../types';
 
@@ -162,6 +163,16 @@ export default function ArchiveScreen({
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
+  // Лента суток: список отвечает на вопрос «что записалось», а лента —
+  // когда шла запись и где в сутках провалы. Это разные вопросы, поэтому
+  // на экране два режима, и данные у них разные: список — по страницам,
+  // лента — все записи выбранного дня сразу.
+  const [mode, setMode] = useState<'list' | 'timeline'>('list');
+  const [day, setDay] = useState<Date>(() => startOfLocalDay(new Date()));
+  const [dayRecords, setDayRecords] = useState<Recording[]>([]);
+  const [dayLoading, setDayLoading] = useState(false);
+  const [dayError, setDayError] = useState<string | null>(null);
+
   const load = useCallback(
     async (targetPage: number, silent = false) => {
       if (!client) return;
@@ -261,6 +272,61 @@ export default function ArchiveScreen({
       void load(page + 1, true);
     }
   };
+
+  /**
+   * Читает все записи выбранных суток.
+   *
+   * Лента показывает сутки целиком, поэтому постраничная подгрузка не
+   * годится: пока оператор крутит список часов, дописывать записи в
+   * середину дня было бы некуда. Сутки — это несколько сотен записей
+   * (на стенде 280), поэтому читаем страницами по сто с пределом в 800:
+   * больше на телефоне всё равно не различить на ленте.
+   */
+  const loadDay = useCallback(
+    async (target: Date) => {
+      if (!client) return;
+      setDayLoading(true);
+      try {
+        const from = startOfLocalDay(target);
+        const to = new Date(from.getTime());
+        to.setDate(to.getDate() + 1);
+
+        let collected: Recording[] = [];
+        let pageNumber = 1;
+        while (collected.length < 800) {
+          const result = await client.listRecordings({
+            cameraId: cameraFilter ?? undefined,
+            from: from.toISOString(),
+            to: to.toISOString(),
+            page: pageNumber,
+            pageSize: 100,
+          });
+          collected = collected.concat(result.recordings);
+          if (result.recordings.length < 100 || collected.length >= result.total) {
+            break;
+          }
+          pageNumber += 1;
+        }
+
+        setDayRecords(collected);
+        setDayError(null);
+      } catch (err) {
+        setDayError(describeNetworkError(err));
+      } finally {
+        setDayLoading(false);
+      }
+    },
+    [client, cameraFilter],
+  );
+
+  useEffect(() => {
+    if (mode !== 'timeline') return;
+    void loadDay(day);
+  }, [mode, day, loadDay]);
+
+  // Сегодняшнюю ленту вперёд листать некуда: записей из будущего нет, а
+  // пустые сутки только сбивают с толку.
+  const isToday = startOfLocalDay(new Date()).getTime() === day.getTime();
 
   if (playing) {
     const isHevc = (playing.codec || '').toLowerCase().includes('h265')
@@ -558,12 +624,35 @@ export default function ArchiveScreen({
         })}
       </ScrollView>
 
+      {/* Два режима: список отвечает «что записалось», лента — «когда шла
+          запись и где провалы». На телефоне они мешают друг другу, поэтому
+          переключаются, а не стоят рядом. */}
+      <View style={styles.modeRow}>
+        {(['list', 'timeline'] as const).map((value) => (
+          <Pressable
+            key={value}
+            style={[styles.modeTab, mode === value && styles.modeTabActive]}
+            onPress={() => setMode(value)}
+          >
+            <Text
+              style={[
+                styles.modeText,
+                mode === value && styles.modeTextActive,
+              ]}
+            >
+              {value === 'list' ? t('archive.modeList') : t('archive.modeTimeline')}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+
       {error && (
         <View style={styles.errorBox}>
           <Text style={styles.errorText}>{error}</Text>
         </View>
       )}
 
+      {mode === 'list' ? (
       <FlatList
         data={recordings}
         keyExtractor={(item) => item.id}
@@ -646,6 +735,66 @@ export default function ArchiveScreen({
           );
         }}
       />
+      ) : (
+        <ScrollView contentContainerStyle={styles.timelineBody}>
+          <View style={styles.dayRow}>
+            <Pressable
+              style={styles.dayButton}
+              onPress={() => {
+                const prev = new Date(day.getTime());
+                prev.setDate(prev.getDate() - 1);
+                setDay(startOfLocalDay(prev));
+              }}
+            >
+              <Text style={styles.dayButtonText}>‹</Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.dayLabelBox}
+              onPress={() => setDay(startOfLocalDay(new Date()))}
+            >
+              <Text style={styles.dayLabel}>
+                {day.toLocaleDateString(dateLocale(), {
+                  weekday: 'short',
+                  day: '2-digit',
+                  month: '2-digit',
+                })}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              style={[styles.dayButton, isToday && styles.dayButtonOff]}
+              disabled={isToday}
+              onPress={() => {
+                const next = new Date(day.getTime());
+                next.setDate(next.getDate() + 1);
+                setDay(startOfLocalDay(next));
+              }}
+            >
+              <Text style={styles.dayButtonText}>›</Text>
+            </Pressable>
+          </View>
+
+          {dayError && (
+            <View style={styles.errorBox}>
+              <Text style={styles.errorText}>{dayError}</Text>
+            </View>
+          )}
+
+          {dayLoading ? (
+            <View style={styles.centered}>
+              <ActivityIndicator color={colors.primary} />
+              <Text style={styles.centeredText}>{t('archive.loading')}</Text>
+            </View>
+          ) : (
+            <ArchiveTimeline
+              day={day}
+              recordings={dayRecords}
+              onOpen={openRecording}
+            />
+          )}
+        </ScrollView>
+      )}
 
       <Pressable style={styles.backButton} onPress={onBack}>
         <Text style={styles.backButtonText}>{t('archive.toCameras')}</Text>
@@ -661,6 +810,54 @@ const styles = StyleSheet.create({
   subtitle: { fontSize: 13, color: colors.textSecondary, marginTop: spacing.xs },
 
   filters: { paddingHorizontal: spacing.lg, gap: spacing.sm, paddingBottom: spacing.sm },
+  modeRow: {
+    flexDirection: 'row',
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.sm,
+    gap: spacing.sm,
+  },
+  modeTab: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  modeTabActive: {
+    borderColor: colors.primary,
+    backgroundColor: `${colors.primary}22`,
+  },
+  modeText: { fontSize: 13, color: colors.textSecondary },
+  modeTextActive: { color: colors.text, fontWeight: '600' },
+
+  timelineBody: { paddingBottom: spacing.lg },
+  dayRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.sm,
+  },
+  dayButton: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  dayButtonOff: { opacity: 0.35 },
+  dayButtonText: { fontSize: 20, color: colors.text },
+  dayLabelBox: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: spacing.sm,
+  },
+  dayLabel: { fontSize: 15, fontWeight: '600', color: colors.text },
   searchRow: {
     flexDirection: 'row',
     alignItems: 'center',

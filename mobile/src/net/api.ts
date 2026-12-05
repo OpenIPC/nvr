@@ -595,6 +595,10 @@ export class ApiClient {
     pageSize?: number;
     trigger?: string;
     search?: string;
+    /** Начало периода (включительно), время с часовым поясом. */
+    from?: string;
+    /** Конец периода (не включается). */
+    to?: string;
   }): Promise<RecordingsPage> {
     const response = await this.http.get('/recordings', {
       params: {
@@ -603,6 +607,8 @@ export class ApiClient {
         page_size: params.pageSize ?? 20,
         trigger: params.trigger || undefined,
         search: params.search || undefined,
+        from: params.from || undefined,
+        to: params.to || undefined,
       },
     });
     if (response.status !== 200) {

@@ -47,6 +47,12 @@ const archive = {
   clipSave: 'Сохранить фрагмент',
   clipSaving: 'Открываю…',
   clipOpenFailed: 'Нет приложения, которое может открыть ссылку',
+  modeList: 'Список',
+  modeTimeline: 'Лента суток',
+  timelineSummary: 'Записей за день: {{count}}, часов с записью: {{hours}}',
+  timelineEmpty: 'За этот день записей нет',
+  timelineLegend: 'Ширина полоски — длительность, цвет — причина записи. Нажмите на полоску, чтобы открыть',
+  timelineOpen: 'Открыть запись',
 };
 
 export default archive;

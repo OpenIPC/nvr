@@ -427,6 +427,33 @@ func (h *RecordingHandler) List(w http.ResponseWriter, r *http.Request) {
 		argIdx++
 	}
 
+	// Период: таймлайн показывает сутки целиком, а не первую страницу архива.
+	// Границы сравниваются с началом записи и сдвинуты вправо: запись,
+	// начавшаяся в 23:59:59 и закончившаяся после полуночи, принадлежит тому
+	// дню, в котором началась.
+	for _, bound := range []struct {
+		key  string
+		sign string
+	}{
+		{"from", ">="},
+		{"to", "<"},
+	} {
+		raw := strings.TrimSpace(r.URL.Query().Get(bound.key))
+		if raw == "" {
+			continue
+		}
+		at, ok := parseTimeBound(raw)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "from и to — это дата или время в формате RFC3339"})
+			return
+		}
+		query += ` AND r.start_time ` + bound.sign + ` $` + strconv.Itoa(argIdx)
+		countQuery += ` AND start_time ` + bound.sign + ` $` + strconv.Itoa(argIdx)
+		args = append(args, at)
+		argIdx++
+	}
+
 	// Total count
 	var total int64
 	if err := h.db.QueryRow(r.Context(), countQuery, args...).Scan(&total); err != nil {
@@ -475,6 +502,23 @@ func (h *RecordingHandler) List(w http.ResponseWriter, r *http.Request) {
 		"page":       page,
 		"page_size":  pageSize,
 	})
+}
+
+// parseTimeBound разбирает границу периода в запросе архива.
+//
+// Принимаются два вида: полное время с часовым поясом (RFC3339) и просто
+// дата. Телефон присылает полное время — сутки у него начинаются по часам
+// устройства, а не сервера. Дата без времени остаётся удобной для браузера и
+// для запросов руками: она толкуется в часовом поясе сервера, потому что
+// другого пояса у него нет.
+func parseTimeBound(raw string) (time.Time, bool) {
+	if at, err := time.Parse(time.RFC3339, raw); err == nil {
+		return at, true
+	}
+	if at, err := time.ParseInLocation("2006-01-02", raw, time.Local); err == nil {
+		return at, true
+	}
+	return time.Time{}, false
 }
 
 func (h *RecordingHandler) Get(w http.ResponseWriter, r *http.Request) {

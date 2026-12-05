@@ -45,6 +45,12 @@ const archive = {
   clipSave: 'Save clip',
   clipSaving: 'Opening…',
   clipOpenFailed: 'No app can open the link',
+  modeList: 'List',
+  modeTimeline: 'Day timeline',
+  timelineSummary: 'Recordings today: {{count}}, hours with footage: {{hours}}',
+  timelineEmpty: 'No recordings on this day',
+  timelineLegend: 'Bar width is duration, colour is the trigger. Tap a bar to open it',
+  timelineOpen: 'Open recording',
 };
 
 export default archive;
