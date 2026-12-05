@@ -7,11 +7,12 @@
 # sysstat (sar) даёт общий объём, но не разбивку по контейнерам — а утечка
 # обычно живёт именно там.
 #
-# Установка (нужен root):
-#   sudo ./scripts/install-memory-probe.sh
+# Установка (нужен root). Путь лучше писать целиком: из домашнего каталога
+# относительный «./scripts/...» не найдётся — так и вышло при первом запуске.
+#   sudo /opt/nvr/scripts/install-memory-probe.sh
 #
 # Удаление:
-#   sudo ./scripts/install-memory-probe.sh --uninstall
+#   sudo /opt/nvr/scripts/install-memory-probe.sh --uninstall
 #
 # Смотреть:
 #   tail -f /var/log/nvr-memory.log
@@ -26,6 +27,7 @@ LOG="/var/log/nvr-memory.log"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Запустите с правами root: sudo $0" >&2
+    echo "(если не находите файл — запустите по полному пути: sudo /opt/nvr/scripts/install-memory-probe.sh)" >&2
     exit 1
 fi
 
