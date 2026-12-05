@@ -226,3 +226,8 @@ secrets/
 mobile/android/local-maven/
 mobile/nvr-mobile-captions.apk
 mobile/nvr-mobile-search.apk
+
+# Готовые сборки приложения: их передают на устройство, а не в репозиторий.
+# Файл APK — десятки мегабайт, и каждая сборка разная; место сборки —
+# `mobile/android/app/build/outputs/apk/`, а сюда кладём только для удобства.
+artifacts/

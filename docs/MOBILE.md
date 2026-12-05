@@ -385,6 +385,55 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ./gradlew assembleDebug
 Готовый файл: `mobile/android/app/build/outputs/apk/debug/app-debug.apk`
 (около 51 МБ).
 
+### Сборка в контейнере (без установки SDK на хост)
+
+На сервере обычно нет ни JDK 17, ни Android SDK, а ставить их туда ради
+одной сборки не хочется. Всё это делает скрипт:
+
+```bash
+sudo ./scripts/build-mobile.sh            # debug
+sudo ./scripts/build-mobile.sh --release  # release
+```
+
+Готовый файл — `artifacts/nvr-mobile-<дата>-<вариант>.apk`.
+
+**На время сборки скрипт останавливает аналитику** (`ai-detector`,
+`frame-publisher`, `ollama`) и возвращает её после. Это не перестраховка:
+сборка занимает 4–5 ГБ (Gradle и Kotlin держат по 2 ГБ, плюс AAPT2 и Node),
+а рабочий стек — около 9 ГБ. На машине с 14 ГБ это 13.5 ГБ из 15: подкачка
+заполняется целиком, и система уходит в thrash — ssh отвечает минутами, потому
+что всё ушло в подкачку. Запись в архив и веб-интерфейс при этом работают:
+теряются только события детекции за время сборки. Ключи: `--all` (остановить
+весь стек, встанет и запись), `--keep` (не останавливать ничего — на
+маленькой машине это и есть способ её подвесить).
+
+Тот же рецепт руками, если скрипта под рукой нет:
+
+```bash
+docker run -d --name nvr-apk \
+  -v /opt/nvr/mobile:/app -v nvr-gradle-home:/opt/gradle-home \
+  -w /app/android reactnativecommunity/react-native-android:latest sleep infinity
+
+# В образе есть только платформа 37, проекту нужна 34-я.
+docker exec nvr-apk sh -c \
+  'yes | sdkmanager --licenses >/dev/null; sdkmanager "platforms;android-34" "build-tools;34.0.0"'
+
+docker exec nvr-apk sh -c \
+  'cd /app/android && ./gradlew assembleDebug'
+```
+
+Что важно знать про этот образ:
+
+- `ANDROID_HOME=/opt/android`, `GRADLE_USER_HOME=/opt/gradle-home` — кэш
+  Gradle лежит **не** в `/root/.gradle`, и монтировать туда бесполезно;
+- первая сборка скачивает дистрибутив Gradle (`-all.zip`, ~230 МБ) и
+  зависимости — это десятки минут; последующие сборки в том же контейнере
+  идут минутами;
+- `local.properties` в контейнере не нужен: Gradle берёт путь к SDK из
+  `ANDROID_HOME`. Файл на хосте, наоборот, нужен — в нём `sdk.dir`;
+- APK появляется в `mobile/android/app/build/outputs/apk/debug/` на хосте:
+  каталог проекта смонтирован, копировать ничего не нужно.
+
 ### Почему debug-APK работает без Metro
 
 Обычно debug-сборка React Native берёт JS-скрипт из Metro по сети. Если
