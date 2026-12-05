@@ -74,10 +74,29 @@ class AIDetector:
         self.conf, self.iou = conf, iou
         self.track_enabled = track
         self.device = resolve_device(device)
-        logger.info(f"Загружаю {model_path} на устройстве '{self.device}'...")
+        self.model_path = model_path
+        # FP16 на видеокарте — выключен по умолчанию, и это результат замера.
+        #
+        # Теория обещает вдвое больше FLOPS (18,7 против 9,3 TFLOPS на P100),
+        # но на нашей сети выигрыша нет: замер 05.12.2026 на кадрах субпотока
+        # 704×576 дал 24,7 мс в FP32 и 25,9 мс в FP16 — в пределах шума, а
+        # чистая сеть на пакете из одного кадра оказалась даже медленнее
+        # (11,3 против 13,1 мс). Причина в том, что yolov8n слишком мала: карта
+        # не загружается, и всё упирается в накладные расходы, а не в арифметику.
+        # Флаг оставлен: на крупных моделях и других картах выигрыш возможен,
+        # но проверять его нужно замером (ai-detector/bench.py), а не ожиданием.
+        #
+        # resolve_device возвращает номер карты ("0"), а не "cuda:0", поэтому
+        # проверяем «это не процессор», а не префикс строки: иначе флаг молча
+        # не включался бы на видеокарте.
+        self.half = (os.getenv("AI_HALF", "0").strip().lower() in ("1", "true", "yes")
+                     and str(self.device).lower() not in ("cpu", "mps"))
+        logger.info(f"Загружаю {model_path} на устройстве '{self.device}'"
+                    f"{' (FP16)' if self.half else ' (FP32)'}...")
         self.model = YOLO(model_path)
         # Прогреваем модель на целевом устройстве, чтобы первая детекция не тормозила
-        self.model(np.zeros((640, 640, 3), dtype=np.uint8), device=self.device, verbose=False)
+        self.model(np.zeros((640, 640, 3), dtype=np.uint8), device=self.device,
+                   half=self.half, verbose=False)
         # Состояние трекера в ultralytics живёт в predictor и ОБЩЕЕ для всех вызовов.
         # Если гонять через него кадры разных камер, оптический поток ломается:
         #   OpenCV lkpyramid.cpp:1415 prevPyr.size() == nextPyr.size()
@@ -129,7 +148,8 @@ class AIDetector:
                 self.trackers_by_cam.pop(camera_id, None)
                 self.last_shape.pop(camera_id, None)
                 results = self.model.predict(img, conf=self.conf, iou=self.iou,
-                                             device=self.device, verbose=False)
+                                             device=self.device, half=self.half,
+                                             verbose=False)
 
         events = []
         if results and results[0].boxes:
@@ -198,7 +218,7 @@ class AIDetector:
                 # пропуска: пропуск отбросил бы годный снимок.
                 results = self.model.predict(
                     img, conf=max(0.1, self.conf * 0.5), iou=self.iou,
-                    device=self.device, verbose=False)
+                    device=self.device, half=self.half, verbose=False)
             except Exception as e:
                 logger.warning(f"проверка снимка события не удалась: {e}")
                 return True
@@ -221,7 +241,8 @@ class AIDetector:
         """Инференс с трекером, изолированным по камере."""
         if not self.track_enabled:
             return self.model.predict(img, conf=self.conf, iou=self.iou,
-                                      device=self.device, verbose=False)
+                                      device=self.device, half=self.half,
+                                      verbose=False)
 
         shape = img.shape[:2]
         # Трекер привязан к размеру кадра — при смене разрешения начинаем заново.
@@ -251,8 +272,8 @@ class AIDetector:
                                    "bytetrack_nvr.yaml")
         try:
             results = self.model.track(img, persist=True, conf=self.conf, iou=self.iou,
-                                       device=self.device, verbose=False,
-                                       tracker=tracker_cfg)
+                                       device=self.device, half=self.half,
+                                       verbose=False, tracker=tracker_cfg)
         finally:
             # Забираем обновлённое состояние обратно (ultralytics может заменить список)
             self.trackers_by_cam[camera_id] = getattr(self.model.predictor, "trackers", None)
