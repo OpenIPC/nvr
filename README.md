@@ -958,6 +958,7 @@ sudo ./scripts/install-service.sh --uninstall   # удалить автозап�
 | Документ | Содержание |
 |---|---|
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Подробное развёртывание, настройка, TLS, удалённый доступ |
+| [docs/DISTRIBUTED.md](docs/DISTRIBUTED.md) | Распределённая установка: боевой сервер + вычислительный узел с видеокартами, сеть, порядок работ |
 | [docs/EXTERNAL-RTSP.md](docs/EXTERNAL-RTSP.md) | Выдача потоков сторонним системам: адреса, учётные данные, **принцип вывода OSD** |
 | [docs/API.md](docs/API.md) | Полное описание REST API с примерами |
 | [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | Контракт API v1 для сторонних клиентов: что совместимо, что требует `/api/v2`, чего пока нет |

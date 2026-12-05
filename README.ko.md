@@ -593,6 +593,7 @@ sudo ./scripts/install-service.sh --uninstall   # 자동 시작 제거
 | 문서 | 내용 |
 |---|---|
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 자세한 배포, 설정, TLS, 원격 접근 |
+| [docs/DISTRIBUTED.md](docs/DISTRIBUTED.md) | 분산 구성: NVR 서버와 GPU 계산 노드, 네트워크와 작업 순서 |
 | [docs/EXTERNAL-RTSP.md](docs/EXTERNAL-RTSP.md) | 외부 시스템에 스트림 제공: 주소, 자격 증명, **OSD 출력 원리** |
 | [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | 서드파티 클라이언트를 위한 API v1 계약: 호환 변경, `/api/v2`가 필요한 변경, 아직 없는 것 |
 | [docs/INTEGRATION-OPENIPC-VIEWER.md](docs/INTEGRATION-OPENIPC-VIEWER.md) | OpenIPC Viewer 데스크톱 클라이언트 연동: 접근 키, `?streams=1`, mDNS, 이벤트 스트림 전체 계약 |

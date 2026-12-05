@@ -546,6 +546,7 @@ sudo ./scripts/install-service.sh --uninstall   # 移除自启
 | 文档 | 内容 |
 |---|---|
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 详细部署、配置、TLS、远程访问 |
+| [docs/DISTRIBUTED.md](docs/DISTRIBUTED.md) | 分布式部署：NVR 服务器加带显卡的计算节点、网络与实施顺序 |
 | [docs/EXTERNAL-RTSP.md](docs/EXTERNAL-RTSP.md) | 向第三方系统提供视频流：地址、凭据、**OSD 输出原理** |
 | [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | 面向第三方客户端的 API v1 约定：哪些改动兼容、哪些需要 `/api/v2`、目前还没有什么 |
 | [docs/INTEGRATION-OPENIPC-VIEWER.md](docs/INTEGRATION-OPENIPC-VIEWER.md) | 与 OpenIPC Viewer 桌面客户端的集成：访问密钥、`?streams=1`、mDNS、完整的事件流约定 |

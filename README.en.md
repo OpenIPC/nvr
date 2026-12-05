@@ -634,6 +634,7 @@ sudo ./scripts/install-service.sh --uninstall   # remove autostart
 | Document | Contents |
 |---|---|
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Detailed deployment, configuration, TLS, remote access |
+| [docs/DISTRIBUTED.md](docs/DISTRIBUTED.md) | Distributed setup: NVR server plus a GPU compute node, networking, order of work |
 | [docs/EXTERNAL-RTSP.md](docs/EXTERNAL-RTSP.md) | Publishing streams to third-party systems: addresses, credentials, **how the OSD is output** |
 | [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | API v1 contract for third-party clients: what is compatible, what needs `/api/v2`, what is missing |
 | [docs/INTEGRATION-OPENIPC-VIEWER.md](docs/INTEGRATION-OPENIPC-VIEWER.md) | Integration with the OpenIPC Viewer desktop client: API keys, `?streams=1`, mDNS, full event stream contract |
