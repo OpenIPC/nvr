@@ -120,8 +120,7 @@ export interface AudioStatus {
   backchannel: boolean;
 }
 
-/** Одна запись архива. */
-export interface Recording {
+/** Одна запись архива. */export interface Recording {
   id: string;
   camera_id: string;
   camera_name?: string;
@@ -234,4 +233,102 @@ export interface SipCallRecord {
   result: string;
   talk_seconds: number;
   clip_path?: string;
+}
+
+/**
+ * Настройки камеры, которые лежат в её прошивке.
+ *
+ * Это не настройки нашего сервера: значения читаются у самой камеры и
+ * записываются в неё. Поэтому все поля необязательные — камера может не
+ * отдавать часть из них, а патч отправляет только изменённое, чтобы правка
+ * строки OSD не перезаписала кодирование.
+ */
+export interface CameraSettings {
+  // Видео: основной и дополнительный потоки.
+  main_fps?: number;
+  main_bitrate?: number;
+  main_size?: string;
+  main_codec?: string;
+  sub_fps?: number;
+  sub_bitrate?: number;
+  sub_size?: string;
+  sub_enabled?: boolean;
+
+  // Изображение: 0..100, 50 — середина.
+  mirror?: boolean;
+  flip?: boolean;
+  contrast?: number;
+  hue?: number;
+  saturation?: number;
+  luminance?: number;
+
+  // Ночной режим.
+  night_mode?: {
+    color_to_gray?: boolean;
+    /** auto, on, off — управление ИК-фильтром. */
+    ir_cut?: string;
+    auto_night_delay?: number;
+    auto_day_delay?: number;
+    /** auto, off и другие режимы компенсации задней засветки. */
+    backlight?: string;
+  };
+  /** disabled, 50hz, 60hz. */
+  anti_flicker?: string;
+
+  // OSD (надпись поверх видео).
+  osd_enabled?: boolean;
+  osd_template?: string;
+  osd_size?: string;
+  osd_pos_x?: number;
+  osd_pos_y?: number;
+  osd_bg_alpha?: number;
+  osd_outline?: boolean;
+}
+
+/** Сведения об устройстве камеры: то, что видно только у неё самой. */
+export interface CameraDeviceInfo {
+  soc?: string;
+  sensor?: string;
+  firmware?: string;
+  build?: string;
+  kernel?: string;
+  flash?: string;
+}
+
+/** Ответ сервера с настройками камеры. */
+export interface CameraSettingsView {
+  settings: CameraSettings;
+  device?: CameraDeviceInfo;
+  /**
+   * Настройки только для чтения: сервер не умеет управлять этой моделью.
+   * Показывать поля в этом случае можно, а сохранять — нет.
+   */
+  read_only: boolean;
+  read_only_reason?: string;
+}
+
+/**
+ * Настройки звука камеры.
+ *
+ * В отличие от настроек прошивки, это настройки сервера: что делать со
+ * звуком камеры — включать ли его в плеере, перекодировать ли в AAC,
+ * искать ли в нём крик и выстрел.
+ */
+export interface AudioSettings {
+  camera_id: string;
+  has_microphone: boolean;
+  enabled: boolean;
+  /** Громкость по умолчанию, 0..1. */
+  volume: number;
+  /** auto, g711, opus, aac. */
+  source_codec: string;
+  transcode: boolean;
+  detect_audio: boolean;
+  audio_events: string[];
+  /** Порог уверенности аудиодетекции, 0..1. */
+  audio_threshold: number;
+  speaker_enabled: boolean;
+  /** g711, aac. */
+  speaker_codec: string;
+  updated_at: string;
 }

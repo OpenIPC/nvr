@@ -20,6 +20,7 @@ import BlockedScreen from './src/screens/BlockedScreen';
 import CamerasScreen from './src/screens/CamerasScreen';
 import LiveScreen from './src/screens/LiveScreen';
 import ArchiveScreen from './src/screens/ArchiveScreen';
+import CameraSettingsScreen from './src/screens/CameraSettingsScreen';
 import AccessScreen from './src/screens/AccessScreen';
 import CallsScreen from './src/screens/CallsScreen';
 import MissedCallsScreen from './src/screens/MissedCallsScreen';
@@ -44,6 +45,7 @@ type Route =
   | { name: 'login' }
   | { name: 'cameras' }
   | { name: 'live'; camera: Camera }
+  | { name: 'cameraSettings'; camera: Camera }
   | { name: 'archive'; camera?: Camera }
   | { name: 'access' }
   | { name: 'calls' }
@@ -151,6 +153,17 @@ function Router() {
         <LiveScreen
           camera={route.camera}
           onBack={() => setRoute({ name: 'cameras' })}
+          onOpenSettings={() => setRoute({ name: 'cameraSettings', camera: route.camera })}
+        />
+      );
+
+    case 'cameraSettings':
+      // После сохранения настроек возвращаемся в просмотр этой же камеры:
+      // человек настроил её, чтобы смотреть, а не чтобы закончить настройку.
+      return (
+        <CameraSettingsScreen
+          camera={route.camera}
+          onBack={() => setRoute({ name: 'live', camera: route.camera })}
         />
       );
 

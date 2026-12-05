@@ -18,6 +18,7 @@ import callOverlay from './callOverlay';
 import net from './net';
 import sip from './sip';
 import tv from './tv';
+import cameraSettings from './cameraSettings';
 
 /** Все строки языка 'en': по одной группе на экран или модуль. */
 const en = {
@@ -41,6 +42,7 @@ const en = {
   net,
   sip,
   tv,
+  cameraSettings,
 };
 
 export default en;

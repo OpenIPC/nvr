@@ -345,6 +345,8 @@ cameras and working with the archive.
 | **Viewing** | Live video over MSE/WebRTC, switching the main and sub stream, pause, sound |
 | **Calls** | Intercom: the line is pinned to the account, calls to subscribers and groups, answering in the background and on the lock screen |
 | **Missed** | The server's log of unanswered calls: who called, where, when and how it ended. The daily counter is visible on the main screen |
+| **Camera settings** | Codec, resolution, FPS, bitrate of both streams, mirror and flip, night mode, video caption — saved straight from the player. Only the changed fields are written: the camera restarts its encoder on every save |
+| **Audio settings** | Microphone, default volume, AAC transcoding, sound-event detection with threshold, and permission to send audio to the camera speaker |
 | **Archive** | A list of recordings with filters by camera and trigger, search by plate, name or object class, loading more on scroll. **Day timeline**: twenty-four hours with bars for recordings, so gaps and non-stop footage are visible at a glance. Built-in player and **clip saving between two marks** with frame accuracy: the server cuts the episode and returns a ready mp4. The reason for the recording is visible at once: plate, face, object |
 
 | Servers | Cameras | Archive: plates | Archive: objects |

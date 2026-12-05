@@ -1,4 +1,5 @@
 const live = {
+  settings: 'Settings',
   mainStreamFailed: 'The main stream failed to start, so the substream is open. Check the camera RTSP session limit.',
   noAddress: 'no address',
   mainStream: 'Main stream',

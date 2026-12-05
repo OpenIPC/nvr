@@ -32,9 +32,12 @@ import type { AudioStatus, Camera, StreamInfo } from '../types';
 export default function LiveScreen({
   camera,
   onBack,
+  onOpenSettings,
 }: {
   camera: Camera;
   onBack: () => void;
+  /** Открывает настройки камеры: кодирование, ночной режим, OSD, звук. */
+  onOpenSettings: () => void;
 }) {
   const { t } = useTranslation();
   const { client, current, token } = useApp();
@@ -199,6 +202,12 @@ export default function LiveScreen({
 
         <Pressable style={[styles.button, styles.buttonBack]} onPress={onBack}>
           <Text style={styles.buttonText}>{t('live.backToList')}</Text>
+        </Pressable>
+
+        {/* Настройки — сразу из просмотра: если картинка не та, человек уже
+            видит это здесь и не должен искать выход в список камер. */}
+        <Pressable style={styles.button} onPress={onOpenSettings}>
+          <Text style={styles.buttonText}>{t('live.settings')}</Text>
         </Pressable>
 
         {audio?.backchannel ? (

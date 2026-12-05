@@ -7,8 +7,11 @@ import type {
   AccessController,
   AccessDoor,
   AccessEvent,
+  AudioSettings,
   AudioStatus,
   Camera,
+  CameraSettings,
+  CameraSettingsView,
   LoginResult,
   Recording,
   RecordingsPage,
@@ -364,6 +367,56 @@ export class ApiClient {
       throw toApiError(response.status, response.data, new Error('cameras'));
     }
     return (response.data ?? []) as Camera[];
+  }
+
+  /**
+   * Текущие настройки камеры: кодирование, ночной режим, OSD.
+   *
+   * Сервер читает их у самой камеры, а не из своей базы: подойдёт только
+   * та модель, которую он умеет настраивать. Для остальных приходит
+   * `read_only` с причиной — это не ошибка, а честное «нельзя».
+   */
+  async getCameraSettings(cameraId: string): Promise<CameraSettingsView> {
+    const response = await this.http.get(`/cameras/${cameraId}/settings`);
+    if (response.status !== 200) {
+      throw toApiError(response.status, response.data, new Error('camera settings'));
+    }
+    return response.data as CameraSettingsView;
+  }
+
+  /** Изменяет только те поля, которые пришли: остальные не трогаются. */
+  async updateCameraSettings(
+    cameraId: string,
+    patch: Partial<CameraSettings>,
+  ): Promise<CameraSettingsView | null> {
+    const response = await this.http.patch(`/cameras/${cameraId}/settings`, patch);
+    if (response.status !== 200) {
+      throw toApiError(response.status, response.data, new Error('camera settings'));
+    }
+    // Ответ может быть и `{"status":"saved"}`, если перечитать настройки
+    // после записи не удалось: камера их применила, но не отдала обратно.
+    return response.data?.settings ? (response.data as CameraSettingsView) : null;
+  }
+
+  /** Настройки звука камеры. */
+  async getAudioSettings(cameraId: string): Promise<AudioSettings> {
+    const response = await this.http.get(`/cameras/${cameraId}/audio`);
+    if (response.status !== 200) {
+      throw toApiError(response.status, response.data, new Error('audio settings'));
+    }
+    return response.data as AudioSettings;
+  }
+
+  /** Изменяет только присланные поля настроек звука. */
+  async updateAudioSettings(
+    cameraId: string,
+    patch: Partial<AudioSettings>,
+  ): Promise<AudioSettings> {
+    const response = await this.http.patch(`/cameras/${cameraId}/audio`, patch);
+    if (response.status !== 200) {
+      throw toApiError(response.status, response.data, new Error('audio settings'));
+    }
+    return response.data as AudioSettings;
   }
 
   /**
