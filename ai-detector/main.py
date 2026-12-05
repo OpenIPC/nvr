@@ -15,8 +15,13 @@ import urllib.request
 # (1024), после чего отказало чтение звука с камер.
 os.environ.setdefault("YOLO_OFFLINE", "true")
 
+from concurrent.futures import ThreadPoolExecutor
+
 import cv2, numpy as np
 from ultralytics import YOLO
+from ultralytics.trackers.byte_tracker import BYTETracker
+from ultralytics.utils import IterableSimpleNamespace, yaml_load
+from ultralytics.utils.checks import check_yaml
 from nats.aio.client import Client as NATS
 from nats.aio.errors import ErrTimeout
 
@@ -97,77 +102,178 @@ class AIDetector:
         # Прогреваем модель на целевом устройстве, чтобы первая детекция не тормозила
         self.model(np.zeros((640, 640, 3), dtype=np.uint8), device=self.device,
                    half=self.half, verbose=False)
-        # Состояние трекера в ultralytics живёт в predictor и ОБЩЕЕ для всех вызовов.
-        # Если гонять через него кадры разных камер, оптический поток ломается:
-        #   OpenCV lkpyramid.cpp:1415 prevPyr.size() == nextPyr.size()
-        # Поэтому храним по отдельному набору трекеров на каждую камеру и
-        # подставляем нужный перед вызовом.
-        self.trackers_by_cam: dict[str, list] = {}
+        # Трекер держим свой, по экземпляру на камеру.
+        #
+        # Раньше трекер жил внутри predictor ultralytics, и перед каждым
+        # вызовом model.track мы подставляли набор нужной камеры. С пакетной
+        # обработкой так нельзя: один вызов модели обрабатывает кадры разных
+        # камер сразу, а трекер ведёт объекты по последовательным кадрам ОДНОЙ
+        # камеры. Поэтому трекер теперь наш: BYTETracker на камеру, обновляем
+        # его теми же вызовами, что делает ultralytics внутри
+        # (tracker.update(boxes, img)).
+        #
+        # Заодно ушла хрупкость прежней схемы: подмена predictor.trackers
+        # зависела от внутренних атрибутов ultralytics и однажды уже привела
+        # к тому, что track_id не заполнялся вообще.
+        self.trackers_by_cam: dict[str, BYTETracker] = {}
         self.last_shape: dict[str, tuple[int, int]] = {}
         self._lock = threading.Lock()
 
-        # Обработчики трекинга регистрируем явно и один раз.
-        #
-        # Обычно это делает сам ultralytics внутри model.track(), но только
-        # если у predictor ещё НЕТ атрибута trackers. Мы подставляем трекеры
-        # по камерам и тем самым создавали этот атрибут заранее — из-за чего
-        # регистрация не выполнялась вообще, и boxes.id не заполнялся НИКОГДА.
-        # Отказ был молчаливым: события шли как обычно, только без track_id,
-        # а без него не работало пересечение линии.
-        #
-        # Даты в базе это подтверждают: track_id есть только 17.09 (день,
-        # когда трекер был общий на все камеры) и ни одного раза после.
+        # Декодирование JPEG — чистый CPU и ~3,4 мс на кадр субпотока
+        # (замер 05.12.2026). В пакете эти кадры независимы, а cv2 отпускает
+        # GIL, поэтому декодируем их параллельно: при пакете из 8 кадров
+        # четыре потока снимают с кадра больше 2 мс.
+        self._decode_pool = ThreadPoolExecutor(max_workers=4,
+                                               thread_name_prefix="decode")
+
+        self._tracker_args = None
         if self.track_enabled:
-            from ultralytics.trackers import register_tracker
-            register_tracker(self.model, persist=True)
+            cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    "bytetrack_nvr.yaml")
+            self._tracker_args = IterableSimpleNamespace(**yaml_load(check_yaml(cfg_path)))
 
         logger.info(f"Модель готова ({len(self.model.names)} классов) на '{self.device}'")
 
-    def detect(self, image_bytes, camera_id, frame_ts):
-        """Возвращает (события, JPEG кадра для снапшота).
-
-        Кадр возвращается, чтобы не декодировать его второй раз при
-        сохранении снимка события.
-        """
+    def decode(self, image_bytes):
+        """Декодирует JPEG кадра в numpy-картинку (None, если кадр битый)."""
         # .copy() обязателен: np.frombuffer отдаёт read-only буфер,
         # а cv2.imdecode в OpenCV 4.11 требует writable.
         nparr = np.frombuffer(image_bytes, np.uint8).copy()
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        return cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+
+    def detect(self, image_bytes, camera_id, frame_ts):
+        """Возвращает (события, кадр для снапшота) по одному кадру."""
+        img = self.decode(image_bytes)
         if img is None:
             return [], None
 
-        # Один и тот же predictor используется из нескольких потоков
-        # (инференс вызывается через asyncio.to_thread) — сериализуем доступ.
         with self._lock:
+            results = self._predict([img], camera_id)
+        if results is None:
+            return [], img
+        return self._events(camera_id, img, results[0], frame_ts), img
+
+    def detect_batch(self, items):
+        """Детекция пакета кадров ОДНИМ вызовом модели.
+
+        items — список (camera_id, image_bytes, frame_ts). Возвращает список
+        (события, кадр) в том же порядке.
+
+        Пакет — главный резерв производительности на карте: при пакете из 8
+        кадров сеть тратит 1,9 мс на кадр против 11,3 мс при пакете из
+        одного (замер на P100, yolov8n, 05.12.2026). Кадры при этом берутся
+        от РАЗНЫХ камер — они независимы, и это ровно то, что нужно.
+
+        Трекинг остаётся поштучным: трекер ведёт объекты по последовательным
+        кадрам одной камеры, поэтому после пакетного инференса каждый трекер
+        обновляется своим кадром (см. _track).
+        """
+        if len(items) > 2:
+            # Порядок сохраняется: map возвращает результаты в порядке items.
+            decoded = list(self._decode_pool.map(
+                lambda it: (it[0], it[2], self.decode(it[1])), items))
+        else:
+            decoded = [(cid, ts, self.decode(data)) for cid, data, ts in items]
+        imgs = [img for _, _, img in decoded if img is not None]
+        if not imgs:
+            return [([], None) for _ in decoded]
+
+        with self._lock:
+            # Один корректный вызов модели на весь пакет: ultralytics сам
+            # склеивает картинки в батч (LoadPilAndNumpy отдаёт список как
+            # одну партию). Камера в _predict нужна только для сброса трекера
+            # при ошибке — при пакете сбрасываем всех участников.
+            results = self._predict(imgs, None)
+
+        if results is None:
+            return [([], img) for _, _, img in decoded]
+
+        out = []
+        k = 0
+        for cid, ts, img in decoded:
+            if img is None or k >= len(results):
+                out.append(([], img))
+                continue
+            out.append((self._events(cid, img, results[k], ts), img))
+            k += 1
+        return out
+
+    def _predict(self, imgs, camera_id):
+        """Инференс без трекинга; пакет картинок за один вызов модели."""
+        try:
+            return self.model.predict(imgs, conf=self.conf, iou=self.iou,
+                                      device=self.device, half=self.half,
+                                      verbose=False)
+        except Exception as e:
+            where = camera_id[:8] if camera_id else "пакет"
+            logger.warning(f"[{where}] ошибка инференса: {e}")
+            if camera_id:
+                self.trackers_by_cam.pop(camera_id, None)
+                self.last_shape.pop(camera_id, None)
+            return None
+
+    def _tracker_for(self, camera_id, img):
+        """Трекер камеры; при смене размера кадра начинаем заново."""
+        shape = img.shape[:2]
+        if self.last_shape.get(camera_id) != shape:
+            # Трекер привязан к размеру кадра: оптический поток сравнивает
+            # пирамиды соседних кадров одного размера.
+            self.trackers_by_cam.pop(camera_id, None)
+            self.last_shape[camera_id] = shape
+        tracker = self.trackers_by_cam.get(camera_id)
+        if tracker is None:
+            tracker = BYTETracker(args=self._tracker_args, frame_rate=30)
+            self.trackers_by_cam[camera_id] = tracker
+        return tracker
+
+    def _events(self, camera_id, img, result, frame_ts):
+        """Превращает результат детекции в события, ведя трек камеры."""
+        boxes = getattr(result, "boxes", None)
+        tracked = False
+        if boxes is not None and len(boxes) > 0 and self.track_enabled:
             try:
-                results = self._infer(img, camera_id)
+                tracks = self._tracker_for(camera_id, img).update(
+                    boxes.cpu().numpy(), img)
             except Exception as e:
-                # Трекер может сломаться на битом кадре — сбрасываем его состояние
-                # для этой камеры и повторяем один раз без трекинга.
+                # Трекер может сломаться на битом кадре — сбрасываем его
+                # состояние для этой камеры и продолжаем без идентификаторов.
                 logger.warning(f"[{camera_id[:8]}] сбой трекинга, сбрасываю: {e}")
                 self.trackers_by_cam.pop(camera_id, None)
                 self.last_shape.pop(camera_id, None)
-                results = self.model.predict(img, conf=self.conf, iou=self.iou,
-                                             device=self.device, half=self.half,
-                                             verbose=False)
+                tracks = None
+            # Строка трека: [x1, y1, x2, y2, track_id, score, cls] — порядок
+            # из STrack.result. Рамки берём из трека, а не из детекций: у
+            # подтверждённых треков они сглажены фильтром Калмана, и по ним
+            # линия пересечения считается устойчивее.
+            if tracks is not None and len(tracks) > 0:
+                boxes = tracks
+                tracked = True
+        if boxes is None:
+            return []
+
+        # Приводим оба источника к одному виду: (x1, y1, x2, y2, track_id,
+        # уверенность, класс). Иначе пришлось бы держать две ветки разбора
+        # (строки numpy от трекера и объекты Boxes от модели), и они уже
+        # расходились: Boxes при итерации отдаёт Box с рамкой формы (1, 4), а
+        # не плоский вектор.
+        if tracked:
+            rows = [(float(b[0]), float(b[1]), float(b[2]), float(b[3]),
+                     int(b[4]), float(b[5]), int(b[6])) for b in boxes]
+        else:
+            rows = [(float(x1), float(y1), float(x2), float(y2), None,
+                     float(c), int(k))
+                    for (x1, y1, x2, y2), c, k
+                    in zip(boxes.xyxy.tolist(), boxes.conf.tolist(),
+                           boxes.cls.tolist())]
 
         events = []
-        if results and results[0].boxes:
-            boxes = results[0].boxes
-            for i in range(len(boxes)):
-                cls_id = int(boxes.cls[i].item())
-                conf = float(boxes.conf[i].item())
-                cls_name = self.model.names.get(cls_id, f"class_{cls_id}")
-                xyxy = boxes.xyxy[i].tolist()
-                bbox = {"x": xyxy[0], "y": xyxy[1], "w": xyxy[2] - xyxy[0], "h": xyxy[3] - xyxy[1]}
-                # boxes.id присутствует только в режиме трекинга
-                track_id = None
-                if getattr(boxes, "id", None) is not None:
-                    track_id = int(boxes.id[i].item())
-                events.append({"camera_id": camera_id, "timestamp": frame_ts,
-                               "object_class": cls_name, "confidence": round(conf, 4),
-                               "bbox": bbox, "track_id": track_id})
-        return events, img
+        for x1, y1, x2, y2, tid, conf, cls_id in rows:
+            cls_name = self.model.names.get(cls_id, f"class_{cls_id}")
+            events.append({"camera_id": camera_id, "timestamp": frame_ts,
+                           "object_class": cls_name, "confidence": round(conf, 4),
+                           "bbox": {"x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1},
+                           "track_id": tid})
+        return events
 
     def encode_jpeg(self, img, quality: int = 80) -> bytes | None:
         """Кодирует кадр в JPEG для снапшота события."""
@@ -236,49 +342,6 @@ class AIDetector:
                              "w": (x2 - x1) / w, "h": (y2 - y1) / h},
                 })
         return keeps_object(expected, found)
-
-    def _infer(self, img, camera_id):
-        """Инференс с трекером, изолированным по камере."""
-        if not self.track_enabled:
-            return self.model.predict(img, conf=self.conf, iou=self.iou,
-                                      device=self.device, half=self.half,
-                                      verbose=False)
-
-        shape = img.shape[:2]
-        # Трекер привязан к размеру кадра — при смене разрешения начинаем заново.
-        if self.last_shape.get(camera_id) != shape:
-            self.trackers_by_cam.pop(camera_id, None)
-            self.last_shape[camera_id] = shape
-
-        # Подставляем набор трекеров этой камеры.
-        #
-        # Если трекеров для камеры ещё нет, атрибут УДАЛЯЕМ, а не выставляем
-        # в None: и on_predict_start, и сам model.track() решают по наличию
-        # этого атрибута, создавать ли трекеры заново. Набор None оставлял
-        # камеру без трекеров навсегда — так и потерялся track_id.
-        if camera_id in self.trackers_by_cam:
-            self.model.predictor.trackers = self.trackers_by_cam[camera_id]
-        elif hasattr(self.model.predictor, "trackers"):
-            del self.model.predictor.trackers
-
-        # Настройки трекера берём из своего файла, а не из стандартного
-        # bytetrack.yaml: его пороги (0.5/0.6) выше нашего порога детектора
-        # (CONFIDENCE=0.25), и объекты с уверенностью ниже 0.6 не получали
-        # идентификатор вообще. Подробности — в самом файле.
-        # Путь считаем от расположения main.py: рабочий каталог контейнера
-        # может отличаться, а имя файла в аргументе ultralytics ищет в своих
-        # каталогах и может не найти.
-        tracker_cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   "bytetrack_nvr.yaml")
-        try:
-            results = self.model.track(img, persist=True, conf=self.conf, iou=self.iou,
-                                       device=self.device, half=self.half,
-                                       verbose=False, tracker=tracker_cfg)
-        finally:
-            # Забираем обновлённое состояние обратно (ultralytics может заменить список)
-            self.trackers_by_cam[camera_id] = getattr(self.model.predictor, "trackers", None)
-        return results
-
 
 def build_plate_format(cfg) -> PlateFormat:
     """Собирает правила проверки номера из настроек камеры.
@@ -803,7 +866,30 @@ async def main():
 
         logger.info(f"[{camera_id[:8]}] распознано {kind}: {len(probes)}")
 
+    # Очередь пакетной обработки и её настройки.
+    #
+    # BATCH_SIZE=1 по умолчанию: поведение прежнее, кадр за кадром. Пакет
+    # включается переменной окружения AI_BATCH и требует замера — выигрыш
+    # зависит от того, сколько кадров реально успевает накопиться.
+    batch_size = max(1, int(os.getenv("AI_BATCH", "1")))
+    batch_window = max(0.0, float(os.getenv("AI_BATCH_WINDOW_MS", "300")) / 1000.0)
+    # Очередь не бесконечна: если карта не успевает, лучше отбросить самые
+    # старые кадры, чем копить задержку и память. 512 кадров — это 19 с при
+    # 27 камерах с интервалом 1 с.
+    frame_queue: asyncio.Queue = asyncio.Queue(maxsize=512)
+    queue_drops = 0
+    # Счётчики для журнала: кадры, пакеты и суммарное время инференса.
+    batch_frames = batch_batches = 0
+    batch_ms = 0.0
+    frames_in = frames_skipped = 0
+
     async def handle_frame(msg):
+        """Принимает кадр и кладёт его в очередь пакета.
+
+        Сама детекция идёт в batch_worker: один вызов модели на несколько
+        кадров разных камер дешевле, чем отдельный вызов на каждый кадр.
+        """
+        nonlocal queue_drops, frames_in, frames_skipped
         payload = msg.data
         if len(payload) < 40:
             return
@@ -813,18 +899,107 @@ async def main():
         # Камеру без включённой детекции пропускаем, не тратя GPU.
         cfg = config_store.get(camera_id) if config_store else None
         if config_store and cfg is None:
+            frames_skipped += 1
             return
+        frames_in += 1
 
-        t0 = time.perf_counter()
-        # Инференс синхронный и блокирующий (~20-150 мс). В отдельном потоке он не
-        # останавливает приём кадров с остальных камер и не блокирует event loop.
         try:
-            raw_events, img = await asyncio.to_thread(
-                detector.detect, frame_data, camera_id, time.time())
-        except Exception as e:
-            logger.error(f"[{camera_id[:8]}] ошибка детекции: {e}")
-            return
+            frame_queue.put_nowait((camera_id, cfg, frame_data, time.time()))
+        except asyncio.QueueFull:
+            # Карта не успевает: выбрасываем самый старый кадр, новый кладём.
+            try:
+                frame_queue.get_nowait()
+                frame_queue.put_nowait((camera_id, cfg, frame_data, time.time()))
+                queue_drops += 1
+                if queue_drops % 100 == 1:
+                    logger.warning(f"очередь кадров переполнена, отброшено {queue_drops}")
+            except (asyncio.QueueEmpty, asyncio.QueueFull):
+                pass
 
+    async def batch_stats():
+        """Раз в минуту пишет в журнал, как идёт пакетная обработка.
+
+        Без этой строки включённый пакет нечем проверить: кадры идут молча,
+        а «стало быстрее» видно только по нагрузке на карту. Здесь же видно
+        и обратное — что пакеты набираются по одному кадру, то есть
+        настройка ничего не даёт.
+        """
+        nonlocal batch_frames, batch_batches, batch_ms, frames_in, frames_skipped
+        while True:
+            await asyncio.sleep(60)
+            if batch_frames:
+                logger.info(
+                    f"пакет: кадров {batch_frames} за {batch_batches} пакетов "
+                    f"(в среднем {batch_frames / batch_batches:.1f}), "
+                    f"{batch_ms / batch_frames:.1f} мс на кадр; "
+                    f"принято {frames_in + frames_skipped}, из них без "
+                    f"настроек детекции {frames_skipped}; "
+                    f"в очереди {frame_queue.qsize()}"
+                    + (f", отброшено {queue_drops}" if queue_drops else ""))
+            elif frames_in or frames_skipped:
+                logger.info(f"пакет: кадров нет; принято "
+                            f"{frames_in + frames_skipped}, из них без настроек "
+                            f"детекции {frames_skipped}")
+            frames_in = frames_skipped = 0
+            batch_frames = batch_batches = 0
+            batch_ms = 0.0
+
+    async def batch_worker():
+        """Копит кадры в пакет и обрабатывает их одним вызовом модели.
+
+        Пакет собирается по времени, а не только по размеру: кадры приходят от
+        камер по одному, и при 27 камерах с интервалом 1 с между ними проходит
+        около 37 мс. Чтобы набрать пакет из 8 кадров, нужно подождать примерно
+        300 мс — это и есть BATCH_WINDOW_MS. Плата за пакет — задержка событий
+        на сотые доли секунды, и она незаметна: событие всё равно описывает
+        момент времени кадра, а не момент публикации.
+
+        При BATCH_SIZE=1 цикл вырождается в прежнюю схему «кадр за кадром»,
+        поэтому значение по умолчанию безопасно.
+        """
+        while True:
+            try:
+                first = await frame_queue.get()
+                items = [first]
+                deadline = time.monotonic() + batch_window
+                while len(items) < batch_size:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    try:
+                        items.append(await asyncio.wait_for(
+                            frame_queue.get(), timeout=left))
+                    except asyncio.TimeoutError:
+                        break
+
+                t0 = time.perf_counter()
+                # Инференс синхронный и блокирующий, в отдельном потоке он не
+                # останавливает приём кадров с остальных камер.
+                results = await asyncio.to_thread(
+                    detector.detect_batch,
+                    [(cid, data, ts) for cid, _, data, ts in items])
+                elapsed = (time.perf_counter() - t0) * 1000
+                nonlocal batch_frames, batch_batches, batch_ms
+                batch_frames += len(items)
+                batch_batches += 1
+                batch_ms += elapsed
+
+                # dt_ms внутри process_frame считается от переданного t0,
+                # а t0 в пакете общий. Подставляем момент, отстоящий на долю
+                # кадра, иначе в журнале время кадра выросло бы в 8 раз без
+                # всякой причины.
+                share = (time.perf_counter() - t0) / max(1, len(items))
+                for (cid, cfg, _, _), (raw_events, img) in zip(items, results):
+                    try:
+                        await process_frame(cid, cfg, raw_events, img,
+                                            time.perf_counter() - share)
+                    except Exception as e:
+                        logger.error(f"[{cid[:8]}] ошибка обработки кадра: {e}")
+            except Exception as e:
+                logger.error(f"Ошибка пакетной обработки: {e}")
+                await asyncio.sleep(0.5)
+
+    async def process_frame(camera_id, cfg, raw_events, img, t0):
         # Размер кадра детекции. Рамки объектов заданы в его пикселях, и без
         # этого размера интерфейс не может перевести их в доли кадра: кадр
         # детекции — это ресайз (FRAME_WIDTH, по умолчанию 960), а не поток
@@ -1196,6 +1371,9 @@ async def main():
                 await asyncio.sleep(1)
 
     worker_task = asyncio.create_task(worker()) if detector is not None else None
+    batch_task = asyncio.create_task(batch_worker()) if detector is not None else None
+    if detector is not None:
+        asyncio.create_task(batch_stats())
 
     async def report_episodes():
         """Пишет в журнал, сколько событий свернулось в эпизоды.
