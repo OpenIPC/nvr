@@ -99,6 +99,7 @@ func main() {
 	// а браузер получает WebRTC/HLS (см. plans/go2rtc-migration.md).
 	go2rtcAPI := cfg.Go2rtcAPI
 	cameraSvc := service.NewCameraService(cameraRepo, go2rtcAPI).
+		WithTransport(cfg.RTSPTransport).
 		// Запись и клипы читают внутренний поток go2rtc, а не камеру
 		// напрямую: у камер ограничено число RTSP-сессий, и лишние
 		// подключения мешали открыть поток зрителю.

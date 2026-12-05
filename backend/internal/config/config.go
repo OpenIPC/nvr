@@ -36,6 +36,10 @@ type Config struct {
 	// Go2rtcRTSP — адрес RTSP go2rtc без схемы и порта приёма: по нему
 	// ffmpeg забирает звук камеры для перекодирования.
 	Go2rtcRTSP string
+	// RTSPTransport — транспорт RTSP до самих камер: "tcp" (по умолчанию)
+	// или "udp". UDP нужен камерам, которые по TCP отвечают «453 Live
+	// memory budget is full»: у них не хватает памяти на буфер сессии.
+	RTSPTransport string
 	// Go2rtcPublicHost — адрес go2rtc, по которому до него дойдёт браузер
 	// оператора. Внутри Docker это `host.docker.internal:1984`, а клиенту
 	// нужен внешний адрес или адрес в сети камер.
@@ -175,7 +179,8 @@ func Load() (*Config, error) {
 		// API и RTSP — два разных порта: по API бэкенд регистрирует потоки,
 		// по RTSP ffmpeg забирает звук камеры.
 		Go2rtcAPI:  envStr("GO2RTC_API", "http://localhost:1984"),
-		Go2rtcRTSP: envStr("GO2RTC_RTSP", "localhost:8554"),
+		Go2rtcRTSP:    envStr("GO2RTC_RTSP", "localhost:8554"),
+		RTSPTransport: envStr("RTSP_TRANSPORT", "tcp"),
 		// Адрес go2rtc, по которому до него дойдёт браузер оператора.
 		//
 		// Отличается от Go2rtcAPI: тот используется бэкендом внутри

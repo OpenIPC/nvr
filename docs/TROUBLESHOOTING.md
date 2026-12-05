@@ -104,6 +104,33 @@ ffprobe -v error -rtsp_transport tcp -timeout 5000000 \
 | `Connection timed out` | Камера недоступна по сети | Проверьте кабель, адрес, VLAN |
 | `No route to host` | Камера отключена физически | Проверьте питание и подключение |
 | `method DESCRIBE failed` | Ошибка протокола | Проверьте путь потока (`stream=0`) |
+| `method SETUP failed: 453 Live memory budget is full` | У камеры кончилась память на буфер TCP-сессии RTSP | Переключите транспорт на UDP: `RTSP_TRANSPORT=udp` в `.env`, затем `docker compose up -d backend` |
+
+### `453 Live memory budget is full` — камера не пускает по TCP
+
+Камера держит на каждую **TCP**-сессию RTSP буфер на переотправку потерянных
+пакетов. У моделей с малым объёмом памяти (например GK7205: 27 МБ на
+2560x1440@30) бюджет кончается уже на третьем-четвёртом подключении: новая
+сессия получает `453`, go2rtc пишет `can't get track error="wrong response on
+SETUP"`, а в интерфейсе карточка висит на «Загрузка». На других камерах того
+же парка это же проявляется как «поток думает по несколько секунд».
+
+Проверьте, откуда взялось подключение, и переключите транспорт на UDP — по
+нему бюджет сессии на порядок меньше:
+
+```bash
+# что отвечает камера по TCP и по UDP
+ffprobe -v error -rtsp_transport tcp -i "rtsp://root:ПАРОЛЬ@192.168.1.117:554/stream=1" -show_entries stream=codec_name -of csv=p=0
+ffprobe -v error -rtsp_transport udp -i "rtsp://root:ПАРОЛЬ@192.168.1.117:554/stream=1" -show_entries stream=codec_name -of csv=p=0
+
+# переключить весь парк на UDP
+sed -i 's/^RTSP_TRANSPORT=.*/RTSP_TRANSPORT=udp/' .env   # или добавить строку
+docker compose up -d backend
+```
+
+Транспорт подставляется в адрес источника при регистрации потока в go2rtc
+(`#transport=udp`) и действует на все камеры. Если на UDP картинка начнёт
+рассыпаться (обычно в Wi-Fi), верните `RTSP_TRANSPORT=tcp`.
 
 **Важно:** у камер могут быть **разные** учётные данные, даже одной модели.
 Перебор для поиска рабочих (подставьте свои значения):

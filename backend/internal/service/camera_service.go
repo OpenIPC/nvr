@@ -38,7 +38,10 @@ type CameraService struct {
 	//
 	// Пусто — запись идёт напрямую с камеры (установка без медиасервера).
 	go2rtcRTSP string
-	client     *http.Client
+	// srcTransport — транспорт RTSP до самой камеры: "tcp" или "udp".
+	// Пустое значение означает TCP (см. WithTransport).
+	srcTransport string
+	client       *http.Client
 	ssh        *CameraSSH
 	ptz        *PTZServiceClient
 	// externalRTSP публикует потоки под внешними адресами для сторонних
@@ -62,8 +65,9 @@ func NewCameraService(repo *postgres.CameraRepo, mediaAPI string) *CameraService
 		mediaAPI = "http://" + mediaAPI
 	}
 	svc := &CameraService{
-		repo:     repo,
-		mediaAPI: strings.TrimSuffix(mediaAPI, "/"),
+		repo:         repo,
+		srcTransport: "tcp",
+		mediaAPI:     strings.TrimSuffix(mediaAPI, "/"),
 		client:   &http.Client{Timeout: 5 * time.Second},
 		ssh:      NewCameraSSH(),
 		ptz:      NewPTZServiceClient(),
@@ -79,6 +83,26 @@ func NewCameraService(repo *postgres.CameraRepo, mediaAPI string) *CameraService
 // без внешнего контура (например, в тестах).
 func (s *CameraService) WithExternalRTSP(svc *ExternalRTSPService) *CameraService {
 	s.externalRTSP = svc
+	return s
+}
+
+// WithTransport задаёт транспорт RTSP до самой камеры: "tcp" или "udp".
+//
+// По умолчанию TCP: в локальной сети он не теряет пакеты, и картинка не
+// рассыпается. Но у камер с малым объёмом памяти (27 МБ у GK7205) TCP-сессия
+// держит буфер на переотправку, и на второй-третий запрос камера отвечает
+// «453 Live memory budget is full»: поток не открывается вовсе, а не просто
+// с задержкой. С UDP бюджет сессии на порядок меньше, и та же камера отдаёт
+// поток без ошибок (проверено на 192.168.1.117: SETUP по TCP — 453,
+// по UDP — h264 2560x1440 + opus).
+//
+// Значение приходит из переменной RTSP_TRANSPORT.
+func (s *CameraService) WithTransport(t string) *CameraService {
+	t = strings.ToLower(strings.TrimSpace(t))
+	if t == "" {
+		t = "tcp"
+	}
+	s.srcTransport = t
 	return s
 }
 
@@ -699,6 +723,13 @@ func (s *CameraService) addStreamPath(pathName, rtspSource string, backchannel b
 	// Это ловушка go2rtc: при передаче name/src в теле приходит «200 OK»
 	// и пустой объект, а поток не создаётся. Ошибка выглядит как успех,
 	// и потом камера молча остаётся без потока.
+	// Транспорт задаётся тем же приёмом, что и обратный канал: параметром
+	// после решётки. go2rtc разбирает его и подключается к камере нужным
+	// способом.
+	if t := s.srcTransport; t != "" && t != "tcp" {
+		rtspSource += "#transport=" + t
+	}
+
 	q := url.Values{}
 	q.Set("name", pathName)
 	q.Set("src", rtspSource)
