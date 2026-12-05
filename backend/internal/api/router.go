@@ -689,6 +689,12 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/recognition/camera-thresholds", recogH.CameraThresholds)
 			r.Put("/recognition/camera-thresholds/{id}", recogH.SetCameraThresholds)
 
+			// Пересчёт векторов лиц при смене модели: вектор — это координаты
+			// в пространстве конкретной модели, и старые векторы с новыми
+			// несравнимы. Порциями, потому что каждое лицо — прогон ArcFace.
+			r.Get("/recognition/faces/reembed", recogH.FacesReembedStatus)
+			r.Post("/recognition/faces/reembed", recogH.ReembedFaces)
+
 			// Движки видеоаналитики: что поднято, на процессоре или на
 			// видеокарте, с какими моделями и порогами. Отдельно от настроек
 			// распознавания: там справочники и правила отбора событий, здесь —

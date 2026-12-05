@@ -3479,6 +3479,17 @@ export const recognitionAPI = {
   /** Заменить оба порога камеры; null — вернуть к общим настройкам. */
   setCameraThresholds: (id: string, data: { face_cluster: number | null; search: number | null }) =>
     api.put(`/recognition/camera-thresholds/${id}`, data),
+  /** Сколько векторов посчитаны не этой моделью (и сколько всего). */
+  facesReembedStatus: (model: string) =>
+    api.get<{ model: string; events: number; known_faces: number; failed: number; total: number }>(
+      '/recognition/faces/reembed', { params: { model } }),
+  /** Пересчитать порцию векторов лиц указанной моделью. */
+  reembedFaces: (model: string, limit = 30) =>
+    api.post<{
+      model: string; processed: number; failed: number;
+      remaining: number; known_remaining: number; failed_earlier: number
+    }>(
+      '/recognition/faces/reembed', { model, limit }),
 }
 
 /** Пороги распознавания, заданные на одну камеру. */

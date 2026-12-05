@@ -1408,6 +1408,10 @@ function RecognitionSettingsPanel() {
               {t('recognitionPage.cameraThresholdsOpen')}
             </button>
           </section>
+
+          <section>
+            <FacesReembedSection />
+          </section>
         </div>
       )}
 
@@ -1559,6 +1563,109 @@ function CameraThresholdsModal({ globalFace, onClose }: {
         <button className="btn btn-outline btn-sm" onClick={onClose}>{t('common.close')}</button>
       </div>
     </ModalShell>
+  )
+}
+
+/**
+ * Пересчёт векторов лиц при смене модели.
+ *
+ * Вектор — это координаты в пространстве конкретной модели. После смены
+ * набора insightface старые векторы остаются в базе, и сравнение «новый
+ * эталон против старого события» даёт случайные числа: распознавание не
+ * падает, а молча перестаёт работать. Поэтому пересчитывать нужно всё, и по
+ * кнопке, а не по одному лицу через карточку.
+ *
+ * Идёт порциями: каждое лицо — это чтение снимка и прогон ArcFace, и сотни
+ * лиц в одном запросе оборвали бы соединение. Остаток после каждой порции
+ * показывает сервер — он же и считает его в базе.
+ */
+function FacesReembedSection() {
+  const { success, error } = useToast()
+  const { t } = useTranslation()
+  const [model, setModel] = useState('buffalo_l')
+  const [running, setRunning] = useState(false)
+  const [progress, setProgress] = useState<{ done: number; failed: number } | null>(null)
+
+  const status = useAsync<{ total: number; events: number; known_faces: number; failed: number }>(
+    () => recognitionAPI.facesReembedStatus(model), [model],
+  )
+
+  const run = async () => {
+    setRunning(true)
+    setProgress({ done: 0, failed: 0 })
+    let done = 0
+    let failed = 0
+    try {
+      // Предел на число порций — страховка от бесконечного цикла, если
+      // сервер не сможет пересчитать снимки и остаток перестанет убывать.
+      for (let step = 0; step < 400; step++) {
+        const res = await recognitionAPI.reembedFaces(model, 30)
+        done += res.data.processed
+        failed += res.data.failed
+        setProgress({ done, failed })
+        if (res.data.remaining + res.data.known_remaining === 0) break
+        // Ничего не пересчитали, а остаток есть — значит дальше будет то же
+        // самое. Выходим, вместо того чтобы крутиться вхолостую.
+        if (res.data.processed === 0) break
+      }
+      success(t('recognitionPage.reembedDone', { count: done, failed }))
+      status.refetch()
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('recognitionPage.reembedFailed'))
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const total = status.data?.total ?? 0
+
+  return (
+    <div>
+      <h4 style={{ fontSize: 13, marginBottom: 10 }}>{t('recognitionPage.reembedSection')}</h4>
+      <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 10px' }}>
+        {t('recognitionPage.reembedHint')}
+      </p>
+
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
+        <Field label={t('recognitionPage.reembedModel')}>
+          <input
+            className="input"
+            style={{ width: 180 }}
+            value={model}
+            onChange={(e) => setModel(e.target.value.trim())}
+            placeholder="buffalo_l"
+          />
+        </Field>
+        <button className="btn btn-outline btn-sm" onClick={() => status.refetch()} disabled={running || !model}>
+          {t('recognitionPage.reembedCheck')}
+        </button>
+        <button className="btn btn-primary btn-sm" onClick={() => void run()} disabled={running || !model || total === 0}>
+          {running ? t('recognitionPage.reembedRunning') : t('recognitionPage.reembedStart')}
+        </button>
+      </div>
+
+      <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '10px 0 0' }}>
+        {status.loading
+          ? t('common.loading')
+          : total === 0
+            ? t('recognitionPage.reembedNothing')
+            : t('recognitionPage.reembedPending', {
+                total, events: status.data?.events ?? 0, faces: status.data?.known_faces ?? 0,
+              })}
+      </p>
+
+      {(status.data?.failed ?? 0) > 0 && (
+        <p style={{ fontSize: 12, color: 'var(--warning, #f59e0b)', margin: '6px 0 0' }}>
+          {t('recognitionPage.reembedFailedEarlier', { count: status.data?.failed ?? 0 })}
+        </p>
+      )}
+
+      {progress && (
+        <p style={{ fontSize: 12, margin: '6px 0 0' }}>
+          {t('recognitionPage.reembedProgress', { done: progress.done, failed: progress.failed })}
+        </p>
+      )}
+    </div>
   )
 }
 
