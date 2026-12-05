@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Play, Pause, Volume2, VolumeX, Maximize, Minimize, RotateCcw, RotateCw,
-  SkipBack, SkipForward, Download, X,
+  SkipBack, SkipForward, Download, X, ChevronLeft, ChevronRight,
 } from 'lucide-react'
 import type { DetectionEvent } from '../api/client'
 import ArchiveDetectionOverlay from './ArchiveDetectionOverlay'
@@ -50,6 +50,27 @@ interface Props {
 
 /** Шаг перемотки кнопками и стрелками клавиатуры, секунды. */
 const SEEK_STEP = 5
+
+/**
+ * Длительность кадра по умолчанию, сек (25 кадров/с).
+ *
+ * Пока видео не проиграло хотя бы пару кадров, частоту взять неоткуда:
+ * в MP4 она лежит внутри потока, а не в теге <video>. Значение уточняется
+ * на ходу — см. наблюдение за кадрами ниже.
+ */
+const DEFAULT_FRAME_SEC = 1 / 25
+
+/** Параметры показанного кадра из requestVideoFrameCallback. */
+interface FrameMeta {
+  /** Время кадра внутри записи, сек. Именно оно, а не currentTime. */
+  mediaTime: number
+}
+
+/** Элемент <video> с необязательным API наблюдения за кадрами. */
+type VideoWithFrames = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: (now: number, meta: FrameMeta) => void) => number
+  cancelVideoFrameCallback?: (handle: number) => void
+}
 
 /** Через сколько спрятать элементы управления при воспроизведении. */
 const HIDE_CONTROLS_MS = 2600
@@ -121,6 +142,16 @@ export default function ArchivePlayer({
   const [fullscreen, setFullscreen] = useState(false)
   const [controlsVisible, setControlsVisible] = useState(true)
 
+  // Длительность кадра, сек. Уточняется по реальным кадрам записи: у 25 и
+  // 15 кадров/с шаг разный, а «на глаз» его не угадать.
+  const frameSecRef = useRef(DEFAULT_FRAME_SEC)
+  const [frameSec, setFrameSec] = useState(DEFAULT_FRAME_SEC)
+  // Время показанного кадра, сек от начала записи. Опорная точка для шага по
+  // кадрам: currentTime — это КУДА перемотали, а не какой кадр виден.
+  const frameTimeRef = useRef(0)
+  // Разницы времён соседних кадров: по медиане получаем длительность кадра.
+  const frameDeltasRef = useRef<number[]>([])
+
   const startMs = useMemo(() => new Date(startTime).getTime(), [startTime])
 
   /**
@@ -173,6 +204,32 @@ export default function ArchivePlayer({
     v.currentTime = Math.max(0, Math.min(v.duration || duration, seconds))
   }, [duration])
 
+  /**
+   * Сдвиг на один кадр.
+   *
+   * Почему не «currentTime ± 1/fps»: после перемотки браузер показывает кадр,
+   * ближайший СЛЕВА, и currentTime остаётся там, куда его поставили — то есть
+   * на полкадра правее картинки. Шаг от такого значения через раз попадает в
+   * тот же кадр, и кнопка «следующий кадр» выглядит сломанной.
+   *
+   * Поэтому опираемся на время реально показанного кадра (его отдаёт
+   * requestVideoFrameCallback) и просим время ВНУТРИ соседнего кадра:
+   * вперёд — на полтора кадра, назад — на полкадра. Так шаг не зависит от
+   * того, где именно остановилась перемотка.
+   */
+  const stepFrame = useCallback((dir: 1 | -1) => {
+    const v = videoRef.current
+    if (!v) return
+    if (!v.paused) v.pause()
+    const f = frameSecRef.current
+    const anchor = frameTimeRef.current
+    // Опорное время могло устареть (например, после перетаскивания шкалы,
+    // когда колбэк кадра ещё не пришёл) — тогда считаем от текущей позиции.
+    const base = Math.abs(anchor - v.currentTime) < f * 6 ? anchor : v.currentTime
+    const target = dir > 0 ? base + f * 1.5 : base - f * 0.5
+    seekTo(target)
+  }, [seekTo])
+
   const toggleFullscreen = useCallback(() => {
     const box = boxRef.current
     if (!box) return
@@ -180,6 +237,55 @@ export default function ArchivePlayer({
       void document.exitFullscreen()
     } else {
       void box.requestFullscreen?.()
+    }
+  }, [])
+
+  // Наблюдение за показанными кадрами.
+  //
+  // Даёт две вещи, без которых шаг по кадрам невозможен: время фактически
+  // показанного кадра (опора для шага) и реальную частоту записи. Частота у
+  // камер разная (15, 20, 25 кадров/с), и зашитое значение давало бы шаг
+  // «через кадр» или «в тот же кадр».
+  useEffect(() => {
+    const v = videoRef.current as VideoWithFrames | null
+    if (!v?.requestVideoFrameCallback) return
+
+    let handle = 0
+    let stopped = false
+
+    const onFrame = (_now: number, meta: FrameMeta) => {
+      const prev = frameTimeRef.current
+      const delta = meta.mediaTime - prev
+      frameTimeRef.current = meta.mediaTime
+
+      // На паузе время показываем по кадру, а не по позиции перемотки:
+      // оператору нужно точное время того, что он видит.
+      if (v.paused) setCurrent(meta.mediaTime)
+
+      // Длительность кадра считаем по соседним кадрам одного проигрывания.
+      // Первый кадр после перемотки даёт скачок на произвольную величину —
+      // такие разницы отбрасываем по границам 4 мс и 200 мс.
+      if (delta > 0.004 && delta < 0.2) {
+        const list = frameDeltasRef.current
+        list.push(delta)
+        if (list.length > 25) list.shift()
+        const sorted = [...list].sort((a, b) => a - b)
+        const median = sorted[Math.floor(sorted.length / 2)]
+        if (Math.abs(median - frameSecRef.current) > 0.002) {
+          frameSecRef.current = median
+          // Состояние нужно только для подписи кнопок, поэтому округляем до
+          // целых кадров в секунду: иначе перерисовка на каждый кадр.
+          setFrameSec(median)
+        }
+      }
+
+      if (!stopped) handle = v.requestVideoFrameCallback!(onFrame)
+    }
+
+    handle = v.requestVideoFrameCallback(onFrame)
+    return () => {
+      stopped = true
+      v.cancelVideoFrameCallback?.(handle)
     }
   }, [])
 
@@ -220,11 +326,26 @@ export default function ArchivePlayer({
           break
         case 'ArrowLeft':
           e.preventDefault()
-          seekBy(-SEEK_STEP)
+          // С Shift — по кадрам: так шагают в монтажных программах, и
+          // оператору не нужно отпускать стрелки, чтобы попасть в кадр.
+          if (e.shiftKey) stepFrame(-1)
+          else seekBy(-SEEK_STEP)
           break
         case 'ArrowRight':
           e.preventDefault()
-          seekBy(SEEK_STEP)
+          if (e.shiftKey) stepFrame(1)
+          else seekBy(SEEK_STEP)
+          break
+        // Запятая и точка — привычный шаг по кадрам в видеоредакторах.
+        case ',':
+        case '<':
+          e.preventDefault()
+          stepFrame(-1)
+          break
+        case '.':
+        case '>':
+          e.preventDefault()
+          stepFrame(1)
           break
         case 'm':
         case 'M':
@@ -244,7 +365,7 @@ export default function ArchivePlayer({
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [togglePlay, seekBy, toggleFullscreen, onClose, revealControls])
+  }, [togglePlay, seekBy, stepFrame, toggleFullscreen, onClose, revealControls])
 
   // Громкость и скорость применяем к самому элементу: React не управляет
   // ими через атрибуты после загрузки.
@@ -464,12 +585,37 @@ export default function ArchivePlayer({
             <RotateCw size={13} />
           </button>
 
+          {/* Шаг по кадрам: разбор момента, когда нужно увидеть, что именно
+              произошло между двумя секундами. Пять секунд для этого слишком
+              грубо, а точность важна — номер машины, лицо, момент удара. */}
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={() => stepFrame(-1)}
+            title={t('recordingsPage.playerFrameBack', { fps: Math.round(1 / frameSec) })}
+          >
+            <ChevronLeft size={13} />
+          </button>
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={() => stepFrame(1)}
+            title={t('recordingsPage.playerFrameForward', { fps: Math.round(1 / frameSec) })}
+          >
+            <ChevronRight size={13} />
+          </button>
+
           {/* Два времени рядом: позиция в записи и настенные часы. Второе
               нужно, чтобы сопоставить кадр с журналом событий. */}
           <span style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
             {fmtClock(current)} / {fmtClock(duration)}
             <span style={{ color: 'rgba(255,255,255,0.65)', marginLeft: 8 }}>
               {fmtWallClock(startMs, current)}
+            </span>
+            {/* Номер кадра — чтобы можно было сказать «кадр 1287» и вернуться
+                к нему же: время с точностью до секунды для этого мало. */}
+            <span style={{ color: 'rgba(255,255,255,0.5)', marginLeft: 8 }}>
+              {t('recordingsPage.playerFrameNumber', {
+                n: Math.round(current / frameSec) + 1,
+              })}
             </span>
           </span>
 
