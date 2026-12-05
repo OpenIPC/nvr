@@ -574,7 +574,9 @@ export default function ArchivePlayer({
           />
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, color: '#fff' }}>
+        {/* flexWrap: кнопок стало больше (шаг по кадрам), и на узком окне
+            строка управления переносится, а не уезжает за правый край. */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, color: '#fff', flexWrap: 'wrap', rowGap: 6 }}>
           <button className="btn btn-outline btn-sm" onClick={togglePlay} title={t('recordingsPage.playerPlay')}>
             {playing ? <Pause size={14} /> : <Play size={14} />}
           </button>
@@ -605,7 +607,7 @@ export default function ArchivePlayer({
 
           {/* Два времени рядом: позиция в записи и настенные часы. Второе
               нужно, чтобы сопоставить кадр с журналом событий. */}
-          <span style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
+          <span style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
             {fmtClock(current)} / {fmtClock(duration)}
             <span style={{ color: 'rgba(255,255,255,0.65)', marginLeft: 8 }}>
               {fmtWallClock(startMs, current)}
