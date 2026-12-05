@@ -37,6 +37,16 @@ const archive = {
   empty: 'Записей не найдено',
   camera: 'Камера',
   toCameras: 'К камерам',
+  markStart: 'Начало',
+  markStartAt: 'Начало {{time}}',
+  markEnd: 'Конец',
+  markEndAt: 'Конец {{time}}',
+  markClear: 'Сброс',
+  clipHint: 'Остановите запись на нужном кадре и отметьте начало и конец',
+  clipRange: 'Фрагмент {{from}} – {{to}} · {{length}} с',
+  clipSave: 'Сохранить фрагмент',
+  clipSaving: 'Открываю…',
+  clipOpenFailed: 'Нет приложения, которое может открыть ссылку',
 };
 
 export default archive;

@@ -84,6 +84,30 @@
         android:name="android.software.leanback"
         android:required="false" />
 
+    <!--
+      Видимые намерения системы.
+
+      Приложение спрашивает у Android, есть ли кому открыть ссылку на
+      фрагмент записи: кнопка «Сохранить фрагмент» отдаёт готовый mp4
+      браузеру, а тот уже сохраняет его в загрузки.
+
+      Начиная с Android 11 другие приложения «невидны», пока их не объявить
+      здесь. Без этого Linking.canOpenURL на ссылку http вернул бы false, и
+      кнопка всегда отвечала бы ошибкой — при том что браузер на телефоне
+      есть. Схема http нужна отдельно от https: сервер видеонаблюдения
+      обычно без сертификата.
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <application
       android:name=".MainApplication"
       android:label="@string/app_name"

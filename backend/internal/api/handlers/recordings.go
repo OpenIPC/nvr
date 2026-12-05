@@ -158,12 +158,6 @@ func (h *RecordingHandler) File(w http.ResponseWriter, r *http.Request) {
 	io.CopyN(w, obj, length)
 }
 
-// recordingFileName готовит безопасное имя файла для скачивания.
-//
-// Имя приходит из интерфейса (камера + время), поэтому в нём нельзя
-// доверять ничему: кавычки и перевод строки сломали бы заголовок
-// Content-Disposition, а разделители пути — позволили бы записать
-// файл вне папки загрузок.
 // maxClipSeconds — предел длительности вырезаемого фрагмента.
 //
 // Вырезка идёт с ПЕРЕКОДИРОВАНИЕМ (см. ниже), и десять минут 1080p — это
@@ -294,7 +288,12 @@ func (h *RecordingHandler) Clip(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, tmpName)
 }
 
-// recordingFileName оставляет в имени файла только безопасные символы.
+// recordingFileName готовит безопасное имя файла для скачивания.
+//
+// Имя приходит из интерфейса (камера + время), поэтому в нём нельзя
+// доверять ничему: кавычки и перевод строки сломали бы заголовок
+// Content-Disposition, а разделители пути — позволили бы записать
+// файл вне папки загрузок.
 func recordingFileName(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

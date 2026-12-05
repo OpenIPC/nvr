@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
   FlatList,
+  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -11,13 +12,14 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import Video from 'react-native-video';
+import Video, { VideoRef } from 'react-native-video';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { dateLocale } from '../i18n';
 import { useApp } from '../state/AppContext';
 import { describeNetworkError } from '../net/api';
 import { joinUrl } from '../net/address';
+import { buildClipUrl, clipFileName } from '../net/clip';
 import { colors, radius, spacing, triggerColors } from '../theme';
 import type { Camera, Recording } from '../types';
 
@@ -67,6 +69,20 @@ function formatDuration(seconds: number): string {
   return `${minutes}:${rest.toString().padStart(2, '0')}`;
 }
 
+/**
+ * Время с десятыми долями: «0:05.3».
+ *
+ * Границы фрагмента нужны точнее секунды: оператор отмечает кадр, а их
+ * в секунде двадцать пять — целых секунд не хватает, чтобы показать, что
+ * отмечено именно то, что он видел.
+ */
+function formatClockFine(seconds: number): string {
+  const total = Math.max(0, seconds);
+  const minutes = Math.floor(total / 60);
+  const rest = total - minutes * 60;
+  return `${minutes}:${rest.toFixed(1).padStart(4, '0')}`;
+}
+
 /** Приводит размер файла к читаемому виду. */
 function formatSize(bytes: number, t: TFunction): string {
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2)} ${t('archive.unitGB')}`;
@@ -112,6 +128,16 @@ export default function ArchiveScreen({
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Recording | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
+
+  // Положение воспроизведения и границы будущего фрагмента в секундах от
+  // начала записи. Метки ставятся по текущему кадру: оператор видит нужный
+  // момент и нажимает «Начало», а не вводит время руками.
+  const [position, setPosition] = useState(0);
+  const [markStart, setMarkStart] = useState<number | null>(null);
+  const [markEnd, setMarkEnd] = useState<number | null>(null);
+  const [clipError, setClipError] = useState<string | null>(null);
+  const [clipBusy, setClipBusy] = useState(false);
+  const videoRef = useRef<VideoRef>(null);
 
   // «Назад» системы закрывает открытую запись, как и кнопка в плеере: иначе
   // роутер ушёл бы со всего архива и список записей с фильтрами пропал бы.
@@ -220,6 +246,12 @@ export default function ArchiveScreen({
       return;
     }
     setPlayError(null);
+    // Метки принадлежат записи: у следующей записи своё начало отсчёта,
+    // и старые секунды означали бы совсем другие кадры.
+    setPosition(0);
+    setMarkStart(null);
+    setMarkEnd(null);
+    setClipError(null);
     setPlaying(recording);
   };
 
@@ -234,16 +266,78 @@ export default function ArchiveScreen({
     const isHevc = (playing.codec || '').toLowerCase().includes('h265')
       || (playing.codec || '').toLowerCase().includes('hevc');
 
+    const clipFrom = markStart;
+    const clipTo = markEnd;
+    const clipLength = clipFrom != null && clipTo != null ? clipTo - clipFrom : 0;
+    // Кадр — это 1/25 секунды. Фрагмент короче двух кадров сервер вырежет,
+    // но смотреть в нём будет нечего, поэтому кнопка сразу недоступна.
+    const clipReady = clipFrom != null && clipTo != null && clipLength >= 0.08;
+
+    const putStartMark = () => {
+      setMarkStart(position);
+      // Конец раньше начала — не границы фрагмента, а недоразумение:
+      // сбрасываем его, чтобы загрузка не ушла с перевёрнутым диапазоном.
+      setMarkEnd((prev) => (prev != null && prev <= position ? null : prev));
+      setClipError(null);
+    };
+
+    const putEndMark = () => {
+      setMarkEnd(position);
+      setMarkStart((prev) => (prev != null && prev >= position ? null : prev));
+      setClipError(null);
+    };
+
+    const saveClip = async () => {
+      if (clipFrom == null || clipTo == null) return;
+      if (!token || !playing.file_path) {
+        setClipError(t('archive.noFileLink'));
+        return;
+      }
+      setClipBusy(true);
+      setClipError(null);
+      try {
+        const url = buildClipUrl(current?.baseUrl ?? '', {
+          path: playing.file_path,
+          from: clipFrom,
+          to: clipTo,
+          name: clipFileName(
+            playing.camera_name || camera?.name || t('archive.camera'),
+            playing.start_time,
+            clipFrom,
+            clipTo,
+          ),
+          token,
+        });
+        // Режет сервер, а файл открывает система: браузер сохранит mp4 в
+        // загрузки, откуда его можно переслать. Своей загрузки в приложении
+        // нет — для неё нужен модуль файловой системы, а вырезать всё равно
+        // дешевле на сервере, где уже есть ffmpeg.
+        const supported = await Linking.canOpenURL(url).catch(() => false);
+        if (!supported) {
+          setClipError(t('archive.clipOpenFailed'));
+          return;
+        }
+        await Linking.openURL(url);
+      } catch (err) {
+        setClipError(describeNetworkError(err));
+      } finally {
+        setClipBusy(false);
+      }
+    };
+
     return (
       <View style={styles.container}>
         <View style={styles.playerBox}>
           {playbackUrl ? (
             <Video
+              ref={videoRef}
               source={{ uri: playbackUrl }}
               style={styles.player}
               resizeMode="contain"
               controls
               paused={false}
+              progressUpdateInterval={250}
+              onProgress={(data) => setPosition(data.currentTime)}
               onError={(event) => {
                 const message =
                   event?.error?.errorString
@@ -288,6 +382,71 @@ export default function ArchiveScreen({
             </Text>
           )}
         </ScrollView>
+
+        {/* Фрагмент отмечается по текущему кадру: нажать в тот момент,
+            который нужно показать. Ручной ввод времени здесь был бы
+            издевательством над оператором, который разбирает событие. */}
+        <View style={styles.clipBox}>
+          <View style={styles.clipRow}>
+            <Pressable
+              style={styles.clipMark}
+              onPress={putStartMark}
+              disabled={!playbackUrl}
+            >
+              <Text style={styles.clipMarkText}>
+                {clipFrom != null
+                  ? t('archive.markStartAt', { time: formatClockFine(clipFrom) })
+                  : t('archive.markStart')}
+              </Text>
+            </Pressable>
+            <Pressable
+              style={styles.clipMark}
+              onPress={putEndMark}
+              disabled={!playbackUrl}
+            >
+              <Text style={styles.clipMarkText}>
+                {clipTo != null
+                  ? t('archive.markEndAt', { time: formatClockFine(clipTo) })
+                  : t('archive.markEnd')}
+              </Text>
+            </Pressable>
+            <Pressable
+              style={styles.clipMark}
+              onPress={() => {
+                setMarkStart(null);
+                setMarkEnd(null);
+                setClipError(null);
+              }}
+              disabled={clipFrom == null && clipTo == null}
+            >
+              <Text style={styles.clipMarkText}>{t('archive.markClear')}</Text>
+            </Pressable>
+          </View>
+
+          <Text style={styles.clipRange}>
+            {clipReady
+              ? t('archive.clipRange', {
+                  from: formatClockFine(clipFrom ?? 0),
+                  to: formatClockFine(clipTo ?? 0),
+                  length: clipLength.toFixed(1),
+                })
+              : t('archive.clipHint')}
+          </Text>
+
+          {clipError && <Text style={styles.clipError}>{clipError}</Text>}
+
+          <Pressable
+            style={[styles.clipSave, !clipReady && styles.clipSaveDisabled]}
+            disabled={!clipReady || clipBusy}
+            onPress={() => {
+              void saveClip();
+            }}
+          >
+            <Text style={styles.clipSaveText}>
+              {clipBusy ? t('archive.clipSaving') : t('archive.clipSave')}
+            </Text>
+          </Pressable>
+        </View>
 
         <Pressable
           style={styles.backButton}
@@ -585,6 +744,39 @@ const styles = StyleSheet.create({
   playerInfo: { padding: spacing.lg, gap: spacing.xs },
   recordTitle: { fontSize: 18, fontWeight: '700', color: colors.text },
   recordMeta: { fontSize: 13, color: colors.textSecondary },
+
+  clipBox: {
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.md,
+    padding: spacing.md,
+    gap: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+  },
+  clipRow: { flexDirection: 'row', gap: spacing.sm },
+  clipMark: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    paddingVertical: spacing.sm,
+    alignItems: 'center',
+  },
+  clipMarkText: { fontSize: 12, color: colors.text, fontWeight: '600' },
+  clipRange: { fontSize: 12, color: colors.textSecondary },
+  clipError: { fontSize: 12, color: colors.danger },
+  clipSave: {
+    borderWidth: 1,
+    borderColor: colors.primary,
+    backgroundColor: `${colors.primary}22`,
+    borderRadius: radius.md,
+    paddingVertical: spacing.md,
+    alignItems: 'center',
+  },
+  clipSaveDisabled: { opacity: 0.45 },
+  clipSaveText: { fontSize: 14, color: colors.text, fontWeight: '600' },
 
   backButton: {
     margin: spacing.lg,

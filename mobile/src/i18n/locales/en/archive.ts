@@ -35,6 +35,16 @@ const archive = {
   empty: 'No recordings found',
   camera: 'Camera',
   toCameras: 'To cameras',
+  markStart: 'Start',
+  markStartAt: 'Start {{time}}',
+  markEnd: 'End',
+  markEndAt: 'End {{time}}',
+  markClear: 'Reset',
+  clipHint: 'Pause on the frame you need and mark the start and end',
+  clipRange: 'Clip {{from}} – {{to}} · {{length}} s',
+  clipSave: 'Save clip',
+  clipSaving: 'Opening…',
+  clipOpenFailed: 'No app can open the link',
 };
 
 export default archive;

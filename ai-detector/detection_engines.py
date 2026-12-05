@@ -249,6 +249,13 @@ def onnx_device(requested: str) -> tuple[str, str]:
             return "cuda", ""
         return "cpu", "в образе нет CUDAExecutionProvider (onnxruntime собран без CUDA)"
 
+    # Явный выбор процессора — это не «значение по умолчанию», а решение:
+    # так освобождают память видеокарты для детектора объектов. Подменять его
+    # на cuda только потому, что провайдер доступен, нельзя — иначе настройка
+    # «процессор» переставала бы что-либо значить.
+    if requested == "cpu":
+        return "cpu", ""
+
     if "CUDAExecutionProvider" in providers:
         return "cuda", ""
     return "cpu", ""
