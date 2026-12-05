@@ -2147,6 +2147,14 @@ export default {
     savedSearchSemanticHint: 'Compares the frame with the query vector, not just class and colour',
     savedSearchMinScore: 'threshold',
     savedSearchMinScoreHint: 'How similar the frame must be: lower gives more alerts, higher gives only exact matches',
+    semanticModeSemantic: 'Semantic',
+    semanticModeMixed: 'Semantic and words',
+    semanticModeWords: 'Words only',
+    semanticModeHint:
+      'The mode the server actually answered with: “semantic” means frames were compared with the query by picture, “words only” means class, colour, plate or name matched. Word matches are useful, but they do not answer “show me something similar”',
+    semanticModeWhy_noVectors: 'frames have no vectors',
+    semanticModeWhy_threshold: 'similarity is below the threshold',
+    semanticFoundByWords: 'by words',
     semanticTitle: 'Found by description',
     semanticEmpty: 'No similar frames found — try another description',
     semanticUnavailable:

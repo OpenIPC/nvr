@@ -2179,6 +2179,14 @@ export default {
     savedSearchSemanticHint: 'Сравнивает кадр с вектором запроса, а не только по классу и цвету',
     savedSearchMinScore: 'порог',
     savedSearchMinScoreHint: 'Насколько похожим должен быть кадр: меньше — больше срабатываний, больше — только точные',
+    semanticModeSemantic: 'По смыслу',
+    semanticModeMixed: 'По смыслу и словам',
+    semanticModeWords: 'Только по словам',
+    semanticModeHint:
+      'Режим, которым ответил сервер: «по смыслу» — кадры сравнивались с запросом по картинке, «только по словам» — совпадали класс, цвет, номер или имя. Выдача по словам полезна, но она не отвечает на вопрос «покажи похожее»',
+    semanticModeWhy_noVectors: 'у кадров нет векторов',
+    semanticModeWhy_threshold: 'сходство ниже порога',
+    semanticFoundByWords: 'по словам',
     semanticTitle: 'Найдено по описанию',
     semanticEmpty: 'Похожих кадров не нашлось — попробуйте другое описание',
     semanticUnavailable:

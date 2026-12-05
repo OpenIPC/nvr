@@ -65,6 +65,30 @@ const chipStyle: React.CSSProperties = {
  * шаге поиск «остановился». Если дело в пороге, рядом есть кнопка,
  * которая повторяет запрос с порогом пониже.
  */
+// SemanticMode сообщает, каким режимом поиск ответил на самом деле.
+//
+// Смысловая и словарная части работают независимо: если векторная выдача
+// пуста (нет векторов, сходство ниже порога, модель занята), ответ приходит
+// только по словам. Раньше оператор видел кадры и не знал об этом — он
+// писал «женщина в красном платье», получал подборку по классу person и
+// считал, что поиск врёт. Одно слово в интерфейсе снимает этот класс
+// жалоб.
+function semanticMode(diag: ArchiveSearchDiagnostics): 'semantic' | 'mixed' | 'words' {
+  if (diag.vector_hits > 0) {
+    return diag.lexical_hits > 0 ? 'mixed' : 'semantic'
+  }
+  return 'words'
+}
+
+// semanticWordsReason объясняет, почему смысловая часть ничего не дала.
+// Возвращает ключ перевода; 'none' — объяснения нет, но режим всё равно
+// надо показать.
+function semanticWordsReason(diag: ArchiveSearchDiagnostics): string {
+  if (diag.events_with_vectors === 0) return 'noVectors'
+  if (diag.best_score > 0 && diag.best_score < diag.threshold) return 'threshold'
+  return 'none'
+}
+
 function SemanticDiagnostics({ diag, minScore, onLowerThreshold, onResetThreshold }: {
   diag: ArchiveSearchDiagnostics
   minScore?: number
@@ -1663,6 +1687,31 @@ export default function RecordingsPage() {
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               {t('recordingsPage.foundEvents', { count: semanticResults.length })}
             </span>
+
+            {/* Режим виден сразу и отдельно от технической диагностики:
+                блок ниже читает тот, кто уже понял, что что-то не так. */}
+            {semanticDiag && semanticResults.length > 0 && (() => {
+              const mode = semanticMode(semanticDiag)
+              const tone = mode === 'words' ? 'var(--warning, #f59e0b)' : 'var(--accent)'
+              const label = mode === 'semantic'
+                ? t('recordingsPage.semanticModeSemantic')
+                : mode === 'mixed'
+                  ? t('recordingsPage.semanticModeMixed')
+                  : t('recordingsPage.semanticModeWords')
+              const reason = mode === 'words' ? semanticWordsReason(semanticDiag) : 'none'
+              return (
+                <span
+                  style={{
+                    fontSize: 11, padding: '2px 8px', borderRadius: 999,
+                    border: `1px solid ${tone}`, color: tone, fontWeight: 600,
+                  }}
+                  title={t('recordingsPage.semanticModeHint')}
+                >
+                  {label}
+                  {reason !== 'none' && ` — ${t(`recordingsPage.semanticModeWhy_${reason}`)}`}
+                </span>
+              )
+            })()}
           </div>
 
           {semanticColorRelaxed && (
@@ -1831,7 +1880,16 @@ export default function RecordingsPage() {
                     </div>
                   )}
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                    <span>{match.object_class}{match.score > 0 ? ` · ${Math.round(match.score * 100)}%` : ''}</span>
+                    <span>
+                      {match.object_class}
+                      {/* Ноль сходства — кадр нашёлся по точным признакам,
+                          а не по картинке. Так и пишем: число 0% рядом с
+                          классом читалось бы как «поиск не уверен», хотя
+                          здесь его просто нет. */}
+                      {match.score > 0
+                        ? ` · ${Math.round(match.score * 100)}%`
+                        : ` · ${t('recordingsPage.semanticFoundByWords')}`}
+                    </span>
                     <button
                       onClick={(e) => { e.stopPropagation(); void runSimilar(match) }}
                       title={t('recordingsPage.semanticSimilarHint')}
