@@ -20,7 +20,13 @@ services:
   ai-detector:
     environment:
       # Видимость видеокарты внутри контейнера.
-      NVIDIA_VISIBLE_DEVICES: "all"
+      #
+      # На машине с одной картой оставляем all. На многокарточной — задаём
+      # номер карты в .env (AI_GPU / LLM_GPU): детектор и языковая модель
+      # должны жить на разных картах, иначе они делят память и мешают друг
+      # другу. Раньше выбор делался сам собой — кому что достанется при
+      # старте, — и после перезагрузки карты могли поменяться местами.
+      NVIDIA_VISIBLE_DEVICES: "${AI_GPU:-all}"
       NVIDIA_DRIVER_CAPABILITIES: "compute,utility,video"
     deploy:
       resources:
@@ -37,7 +43,8 @@ services:
   # в .env стоит ограничить модель размером 3B–7B.
   ollama:
     environment:
-      NVIDIA_VISIBLE_DEVICES: "all"
+      # Номер карты для языковых моделей (см. AI_GPU выше).
+      NVIDIA_VISIBLE_DEVICES: "${LLM_GPU:-all}"
       NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
     deploy:
       resources:
