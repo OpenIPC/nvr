@@ -27,6 +27,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import psycopg2
@@ -233,6 +234,11 @@ class FFmpegStream:
             filters.append(f"scale={self.width}:-2")
         return [
             "ffmpeg",
+            # Потоки декодера. По умолчанию ffmpeg берёт их по числу ядер —
+            # на 40-ядерной машине это 40 потоков и 190–680 МБ памяти на
+            # процесс (замер 05.12.2026). С двумя потоками тот же поток
+            # занимает 96 МБ, а картинка 704×576 декодируется с запасом.
+            "-threads", "2",
             "-rtsp_transport", "tcp",
             # Принудительно TCP: при UDP потеря пакетов даёт артефакты, а
             # при обрыве сети поток молча ждёт до общего таймаута.
@@ -353,7 +359,11 @@ def load_cameras(db_url: str) -> list[dict]:
                        COALESCE(d.plate_zone, '[]'::jsonb) AS plate_zone,
                        COALESCE(d.plate_zone, '[]'::jsonb) <> '[]'::jsonb
                            AND 'plate' = ANY(COALESCE(d.detect_types, ARRAY[]::text[]))
-                           AND COALESCE(d.enabled, false) AS wants_plates
+                           AND COALESCE(d.enabled, false) AS wants_plates,
+                       -- Детекция включена для камеры. Кадры нужны только
+                       -- ей: подписчик cameras.*.frame один — детектор,
+                       -- и камеры без настроек он всё равно выбрасывает.
+                       COALESCE(d.enabled, false) AS wants_detection
                 FROM cameras c
                 LEFT JOIN detection_settings d ON d.camera_id = c.id
                 WHERE COALESCE(NULLIF(c.sub_stream, ''), NULLIF(c.main_stream, ''), c.rtsp_url) IS NOT NULL
@@ -366,7 +376,7 @@ def load_cameras(db_url: str) -> list[dict]:
             return [
                 {"id": r[0], "name": r[1], "stream": r[2], "main_stream": r[3],
                  "username": r[4], "password": r[5], "plate_zone": r[6],
-                 "wants_plates": r[7]}
+                 "wants_plates": r[7], "wants_detection": r[8]}
                 for r in cur.fetchall()
             ]
 
@@ -404,18 +414,22 @@ class FramePublisher:
         # Семафор создаётся при старте: до первого запуска цикла событий
         # asyncio.Semaphore() не привязан к loop.
         self.snapshot_sem: asyncio.Semaphore | None = None
-        # Предел одновременных захватов кадров детекции.
+        # Сколько чтений кадров может идти одновременно.
         #
-        # Зачем. Каждый захват — отдельный ffmpeg, и он берёт около 50 МБ
-        # на время работы (в среднем 1,4 секунды на подключение к RTSP).
-        # Без предела 24 камеры запускали 24 процесса разом, и память
-        # контейнера упиралась в лимит: cgroup считает анонимную память
-        # всех детей плюс кеш, а не только сам Python (он занимает 68 МБ).
-        # Очередь разбирается по мере освобождения мест; кадр, который не
-        # успел сняться за интервал, просто пропускается — детекция идёт
-        # раз в секунду, и опоздавший кадр уже не нужен.
+        # Раньше это был предел одновременных захватов: кадр брался
+        # запуском отдельного ffmpeg, и 24 процесса разом съедали память
+        # контейнера. Теперь у каждой камеры один постоянный ffmpeg (см.
+        # _camera_loop), и величина задаёт размер пула чтения.
         self.frame_parallel = max(1, frame_parallel)
-        self.frame_sem: asyncio.Semaphore | None = None
+        # Пул чтения кадров из постоянных потоков.
+        #
+        # Чтение кадра — это select по трубе ffmpeg в отдельном потоке, и
+        # таких чтений столько же, сколько камер. Общий пул asyncio
+        # (32 потока) делят с ними ещё снимки событий и кадры зоны номеров,
+        # а ожидание там длинное; отдельный пул не даёт камерам встать в
+        # очередь за снимком 4К.
+        self.read_pool = ThreadPoolExecutor(max_workers=max(8, frame_parallel * 4),
+                                            thread_name_prefix="frames")
         # Быстрый поток для распознавания номеров: чаще и по зоне.
         self.plate_interval = plate_interval
         self.plate_width = plate_width
@@ -449,7 +463,6 @@ class FramePublisher:
         logger.info(f"подключился к NATS: {self.nats_url}")
 
         self.snapshot_sem = asyncio.Semaphore(self.snapshot_parallel)
-        self.frame_sem = asyncio.Semaphore(self.frame_parallel)
         snapshots = asyncio.create_task(self._snapshot_loop())
 
         await self.refresh_cameras()
@@ -562,11 +575,33 @@ class FramePublisher:
                 self.tasks.pop(key).cancel()
                 logger.info(f"[{cam_id[:8]}] камера удалена — публикация остановлена")
 
-        # Запускаем воркеры для новых камер
+        # Запускаем воркеры для новых камер.
+        #
+        # Только для камер с ВКЛЮЧЁННОЙ детекцией: подписчик
+        # cameras.*.frame один — детектор, и кадры камеры без настроек он
+        # выбрасывает, не тратя GPU. До 05.12.2026 кадры публиковались для
+        # всех: из 19 живых камер настройки были у 7, то есть две трети
+        # работы публикатора и процессора уходили в мусор. Побочный эффект —
+        # включение детекции подхватывается при следующем перечитывании
+        # списка камер (CAMERA_RELOAD, минута).
+        #
+        # FRAME_PUBLISH_ALL=1 возвращает прежнее поведение: кадры публикуются
+        # для всех включённых камер (нужно, если к теме добавится другой
+        # подписчик, например внешняя аналитика).
+        publish_all = os.getenv("FRAME_PUBLISH_ALL", "0").strip().lower() in (
+            "1", "true", "yes")
+        skipped = 0
         for cam_id, cam in wanted.items():
+            if not publish_all and not cam.get("wants_detection"):
+                skipped += 1
+                continue
             if cam_id not in self.tasks:
                 self.tasks[cam_id] = asyncio.create_task(self._camera_loop(cam))
                 logger.info(f"[{cam_id[:8]}] {cam['name']}: публикация запущена")
+        if skipped:
+            logger.info(f"кадры не публикуются для {skipped} камер без "
+                        f"включённой детекции (FRAME_PUBLISH_ALL=1 отключает "
+                        f"это правило)")
 
         # Быстрый поток кадров для распознавания номеров.
         #
@@ -712,53 +747,85 @@ class FramePublisher:
         # Не логируем URL целиком — в нём пароль
         safe_url = re.sub(r"//[^@/]+@", "//***@", url)
 
-        while True:
-            t0 = time.monotonic()
-            # Захват под общим семафором: одновременно декодируется не
-            # больше frame_parallel камер. Иначе 24 процесса разом занимают
-            # ~1,2 ГБ только на подключениях, и контейнер уходит в OOM.
-            if self.frame_sem is not None:
-                async with self.frame_sem:
-                    jpeg = await asyncio.to_thread(
-                        grab_frame, url, self.width, self.ffmpeg_timeout)
-            else:
-                jpeg = await asyncio.to_thread(
-                    grab_frame, url, self.width, self.ffmpeg_timeout)
+        # Кадры берём из ПОСТОЯННОГО потока, а не запуском ffmpeg на кадр.
+        #
+        # Раньше на каждый кадр запускался отдельный ffmpeg (grab_frame), и
+        # подключение к RTSP (около 1,5 с) было дороже самого кадра. Замер
+        # 05.12.2026 на живом сервере: 19 камер отдавали 2,5 кадра в секунду,
+        # то есть 0,13 кадра/с на камеру вместо одного, а детектор получал
+        # 0,85 кадра/с и не мог набрать пакет. Один постоянный ffmpeg стоит
+        # 2,4% ядра (замер по /proc: 55 тиков за 15 с при fps=1) и отдаёт
+        # ровно заданную частоту, поэтому 24 камеры — это 0,6 ядра.
+        #
+        # Частоту задаёт сам ffmpeg фильтром fps, поэтому цикл не спит: как
+        # только кадр прочитан, публикуем и сразу читаем следующий. Так между
+        # кадрами нет накопления задержки, которое было бы, если поток
+        # выдавал больше кадров, чем мы читаем.
+        fps = max(0.1, 1.0 / self.interval) if self.interval > 0 else 1.0
+        stream = FFmpegStream(url, self.width, None, fps=fps,
+                              timeout=self.ffmpeg_timeout)
+        stream.start()
+        logger.info(f"[{cam_id[:8]}] {cam['name']}: поток кадров запущен "
+                    f"({fps:.1f} кадров/с) {safe_url}")
+        fails = 0
+        try:
+            while True:
+                jpeg = await asyncio.get_running_loop().run_in_executor(
+                    self.read_pool, stream.read_frame, self.ffmpeg_timeout)
 
-            if jpeg:
-                payload = cam_id.encode().ljust(36) + jpeg
-                try:
-                    await self.nc.publish(f"cameras.{cam_id}.frame", payload)
-                except Exception as e:
-                    logger.warning(f"[{cam_id[:8]}] публикация не удалась: {e}")
+                if jpeg is not None:
+                    payload = cam_id.encode().ljust(36) + jpeg
+                    try:
+                        await self.nc.publish(f"cameras.{cam_id}.frame", payload)
+                    except Exception as e:
+                        logger.warning(f"[{cam_id[:8]}] публикация не удалась: {e}")
+                    else:
+                        self.published[cam_id] = self.published.get(cam_id, 0) + 1
 
-                self.published[cam_id] = self.published.get(cam_id, 0) + 1
-                # После успеха сбрасываем счётчик сбоев и сообщаем о восстановлении
-                if self.failures.get(cam_id):
-                    logger.info(f"[{cam_id[:8]}] {cam['name']}: поток восстановлен")
-                self.failures[cam_id] = 0
-            else:
+                    # После успеха сбрасываем счётчик сбоев и сообщаем о
+                    # восстановлении
+                    if self.failures.get(cam_id):
+                        logger.info(f"[{cam_id[:8]}] {cam['name']}: поток "
+                                    f"восстановлен")
+                    self.failures[cam_id] = 0
+                    fails = 0
+                    continue
+
+                # Кадра нет: поток оборвался или камера не отвечает.
+                fails += 1
                 n = self.failures.get(cam_id, 0) + 1
                 self.failures[cam_id] = n
-                if n == 1 or n % FAILURE_LOG_EVERY == 0:
+                if fails == 1 or fails % FAILURE_LOG_EVERY == 0:
                     logger.warning(
                         f"[{cam_id[:8]}] {cam['name']}: кадр не получен "
-                        f"({n} раз подряд) {safe_url}"
+                        f"({fails} раз подряд, перезапусков "
+                        f"{stream.restarts}) {safe_url}"
                     )
-                # Пять неудач подряд (около пяти секунд) — субпоток считаем
-                # нерабочим и переходим на основной.
-                if n >= FALLBACK_AFTER and main_url and url != main_url:
+
+                # Несколько неудач подряд — субпоток считаем нерабочим и
+                # переходим на основной поток. Пересоздаём поток целиком:
+                # адрес у ffmpeg задан при запуске.
+                if fails >= FALLBACK_AFTER and main_url and url != main_url:
                     url = main_url
                     safe_url = re.sub(r"//[^@/]+@", "//***@", url)
                     self.failures[cam_id] = 0
+                    fails = 0
                     logger.warning(
-                        f"[{cam_id[:8]}] {cam['name']}: субпоток не отдаёт кадры — "
-                        f"детекция переведена на основной поток {safe_url}"
+                        f"[{cam_id[:8]}] {cam['name']}: субпоток не отдаёт "
+                        f"кадры — детекция переведена на основной поток "
+                        f"{safe_url}"
                     )
+                    await asyncio.to_thread(stream.stop)
+                    stream = FFmpegStream(url, self.width, None, fps=fps,
+                                          timeout=self.ffmpeg_timeout)
+                    stream.start()
+                    continue
 
-            # Вычитаем потраченное время, чтобы держать стабильный интервал
-            elapsed = time.monotonic() - t0
-            await asyncio.sleep(max(0.05, self.interval - elapsed))
+                await asyncio.to_thread(stream.restart)
+        finally:
+            # stop() ждёт завершения процесса до 3 с — уводим в поток, чтобы
+            # не задерживать остальные камеры при снятии задачи.
+            await asyncio.to_thread(stream.stop)
 
     async def _stats_loop(self):
         """Раз в минуту пишет, сколько кадров ушло."""
