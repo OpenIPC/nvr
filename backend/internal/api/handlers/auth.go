@@ -3,9 +3,11 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/jwtauth/v5"
+	"github.com/google/uuid"
 	"github.com/nvr/backend/internal/api/middleware"
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/repository/postgres"
@@ -44,18 +46,63 @@ func (h *AuthHandler) WithAppInvites(users *service.UserService) *AuthHandler {
 // отвечает на вопрос «из какого интерфейса пришёл этот человек», а настройки
 // учётной записи — «можно ли ему туда».
 func (h *AuthHandler) issueToken(user *domain.User, client string) (string, int64, error) {
-	expiresAt := time.Now().Add(24 * time.Hour)
+	return h.issuePair(user, client, accessTTL, accessKind)
+}
+
+// Сроки жизни токенов.
+const (
+	// accessTTL — рабочий токен. Сутки: с продлением короткий срок больше
+	// не мешает работе, зато украденный токен перестаёт действовать.
+	accessTTL = 24 * time.Hour
+	// refreshTTL — токен продления. Тридцать дней: этого хватает, чтобы
+	// оператор не входил заново каждую смену, и не так много, чтобы
+	// потерянный телефон оставался ключом на годы.
+	refreshTTL = 30 * 24 * time.Hour
+)
+
+// Метки вида токена в утверждении "typ".
+//
+// Разделение обязательно: без него токен продления сам годился бы как
+// рабочий, то есть тридцатидневный ключ открывал бы весь API.
+const (
+	accessKind  = "access"
+	refreshKind = "refresh"
+)
+
+// issuePair выпускает токен нужного вида с общими полями.
+func (h *AuthHandler) issuePair(user *domain.User, client string, ttl time.Duration,
+	kind string) (string, int64, error) {
+	expiresAt := time.Now().Add(ttl)
 	_, tokenString, err := h.tokenAuth.Encode(map[string]interface{}{
 		"user_id":  user.ID.String(),
 		"username": user.Username,
 		"role":     user.Role,
 		"client":   client,
+		"typ":      kind,
 		"exp":      expiresAt.Unix(),
 	})
 	if err != nil {
 		return "", 0, err
 	}
 	return tokenString, expiresAt.Unix(), nil
+}
+
+// issueSession выпускает оба токена и собирает ответ на вход.
+func (h *AuthHandler) issueSession(user *domain.User, client string) (domain.LoginResponse, error) {
+	access, expiresAt, err := h.issueToken(user, client)
+	if err != nil {
+		return domain.LoginResponse{}, err
+	}
+	refresh, _, err := h.issuePair(user, client, refreshTTL, refreshKind)
+	if err != nil {
+		return domain.LoginResponse{}, err
+	}
+	return domain.LoginResponse{
+		Token:        access,
+		RefreshToken: refresh,
+		ExpiresAt:    expiresAt,
+		User:         *user,
+	}, nil
 }
 
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
@@ -96,17 +143,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokenString, expiresAt, err := h.issueToken(user, client)
+	session, err := h.issueSession(user, client)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate token"})
 		return
 	}
-
-	writeJSON(w, http.StatusOK, domain.LoginResponse{
-		Token:     tokenString,
-		ExpiresAt: expiresAt,
-		User:      *user,
-	})
+	writeJSON(w, http.StatusOK, session)
 }
 
 // QrLogin — POST /api/v1/auth/qr
@@ -158,17 +200,87 @@ func (h *AuthHandler) QrLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokenString, expiresAt, err := h.issueToken(user, domain.ClientApp)
+	session, err := h.issueSession(user, domain.ClientApp)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate token"})
 		return
 	}
+	writeJSON(w, http.StatusOK, session)
+}
 
-	writeJSON(w, http.StatusOK, domain.LoginResponse{
-		Token:     tokenString,
-		ExpiresAt: expiresAt,
-		User:      *user,
-	})
+// Refresh — POST /api/v1/auth/refresh
+//
+// Меняет токен продления на новую пару токенов.
+//
+// Маршрут публичный: рабочий токен к этому моменту уже истёк — иначе клиент
+// не пришёл бы за продлением, — а доказательством служит сам токен продления
+// (подпись и срок проверяет декодер). Вид токена сверяем по утверждению
+// "typ": иначе тридцатидневный токен продления работал бы как рабочий.
+//
+// Пользователя перечитываем из базы, а не берём из утверждений: за месяц
+// учётную запись могли заблокировать или закрыть ей клиента, и продление
+// старого токена не должно это обходить.
+func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	// Тело разбираем, но пустое — не ошибка: некоторые клиенты кладут токен
+	// в заголовок Authorization, как обычный запрос.
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	raw := req.RefreshToken
+	if raw == "" {
+		raw = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	if raw == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "нужен токен продления"})
+		return
+	}
+
+	token, err := h.tokenAuth.Decode(raw)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "токен продления недействителен"})
+		return
+	}
+	claims, err := token.AsMap(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "токен продления недействителен"})
+		return
+	}
+	if kind, _ := claims["typ"].(string); kind != refreshKind {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "это не токен продления"})
+		return
+	}
+	userID, _ := claims["user_id"].(string)
+	client, _ := claims["client"].(string)
+	if client == "" {
+		client = domain.ClientWeb
+	}
+
+	parsedID, err := uuid.Parse(userID)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "токен продления недействителен"})
+		return
+	}
+	user, err := h.userRepo.GetByID(r.Context(), parsedID)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "пользователь не найден"})
+		return
+	}
+	if user.Blocked {
+		writeBlockedUser(w, user)
+		return
+	}
+	if !user.AllowedClient(client) {
+		writeClientForbidden(w, client)
+		return
+	}
+
+	session, err := h.issueSession(user, client)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate token"})
+		return
+	}
+	writeJSON(w, http.StatusOK, session)
 }
 
 // Me — GET /api/v1/auth/me

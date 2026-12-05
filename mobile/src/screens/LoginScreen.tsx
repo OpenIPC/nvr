@@ -52,7 +52,7 @@ export default function LoginScreen({
       const result = await client.login(username.trim(), password);
       // Учётные данные сохраняем до очистки поля: они нужны, чтобы войти
       // автоматически, когда истекёт срок действия токена (сутки).
-      await signIn(result.token, username.trim(), password);
+      await signIn(result.token, username.trim(), password, result.refresh_token);
       // В поле пароль не оставляем: приложение может уйти в фон, и снимок
       // экрана не должен его показывать.
       setPassword('');

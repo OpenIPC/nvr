@@ -78,7 +78,35 @@ export async function clearToken(serverId: string): Promise<void> {
   await AsyncStorage.removeItem(KEY_TOKEN_PREFIX + serverId);
 }
 
+const KEY_REFRESH_PREFIX = '@nvr/refresh/';
+
 const KEY_CREDS_PREFIX = '@nvr/credentials/';
+
+/**
+ * Токен продления сервера.
+ *
+ * Отдельно от рабочего токена: тот живёт сутки и лежит в своём ключе, а этот
+ * — месяц и нужен ровно затем, чтобы получить новый рабочий без пароля.
+ * Пароль при этом на устройстве можно не держать, если вход был по QR-коду.
+ */
+export async function loadRefreshToken(serverId: string): Promise<string | null> {
+  try {
+    return await AsyncStorage.getItem(KEY_REFRESH_PREFIX + serverId);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveRefreshToken(
+  serverId: string,
+  token: string,
+): Promise<void> {
+  await AsyncStorage.setItem(KEY_REFRESH_PREFIX + serverId, token);
+}
+
+export async function clearRefreshToken(serverId: string): Promise<void> {
+  await AsyncStorage.removeItem(KEY_REFRESH_PREFIX + serverId);
+}
 
 /** Учётные данные сервера, сохранённые для повторного входа. */
 export interface ServerCredentials {

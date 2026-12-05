@@ -35,6 +35,12 @@ export default function LoginPage() {
     try {
       const res = await authAPI.login(username, password)
       login(res.data.token)
+      // Токен продления: по нему сессия продлевается молча, когда рабочий
+      // токен истечёт через сутки. Без него оператор посреди смены видел
+      // «войдите заново» и терял открытый архив.
+      if (res.data.refresh_token) {
+        localStorage.setItem('refresh_token', res.data.refresh_token)
+      }
       // Права подтягиваем сразу: сервер отдаёт их вместе с сессией, и
       // меню должно построиться по ним, а не после перезагрузки страницы.
       await refresh()

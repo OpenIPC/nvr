@@ -73,6 +73,9 @@ export function useAuth() {
       notifyHostLogout()
     }
     localStorage.removeItem('token')
+    // Токен продления — тоже: иначе после выхода следующий вход молча
+    // подхватил бы старую сессию.
+    localStorage.removeItem('refresh_token')
     setToken(null)
     window.location.href = '/login'
   }

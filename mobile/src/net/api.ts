@@ -128,6 +128,14 @@ function readBlockedMessage(data: unknown): string {
 export interface ApiClientCallbacks {
   /** Токен получен автоматически — его нужно сохранить на устройстве. */
   onTokenRefreshed?: (token: string) => void;
+  /**
+   * Сессия продлена по токену продления: нужно сохранить оба токена.
+   *
+   * Отдельно от onTokenRefreshed: там речь о повторном входе по паролю, здесь
+   * — о продлении без пароля. Токен продления меняется при каждом продлении,
+   * и если его не сохранить, следующее истечение снова потребует пароля.
+   */
+  onTokensRefreshed?: (token: string, refreshToken: string) => void;
   /** Войти автоматически не удалось: нужен ручной вход. */
   onAuthLost?: () => void;
   /**
@@ -152,6 +160,14 @@ type RetryableConfig = InternalAxiosRequestConfig & { _authRetried?: boolean };
 export class ApiClient {
   private http: AxiosInstance;
   private token: string | null;
+  /**
+   * Токен продления. Живёт месяц и умеет только одно — обменяться на новую
+   * пару, поэтому лежит отдельно от рабочего.
+   *
+   * Пока его нет (сервер старой сборки), истечение токена закрывается
+   * повторным входом по сохранённому паролю — как было раньше.
+   */
+  private refreshToken: string | null = null;
 
   constructor(
     public readonly baseUrl: string,
@@ -217,7 +233,23 @@ export class ApiClient {
       }
 
       config._authRetried = true;
+
+      // Сначала продление: пароль на устройстве не нужен, и работает даже
+      // для входа по QR-коду, где пароля нет вовсе.
+      if (this.refreshToken) {
+        const renewed = await this.renew();
+        if (renewed) {
+          config.headers.Authorization = `Bearer ${renewed}`;
+          return await this.http.request(config);
+        }
+      }
+
       try {
+        if (!this.credentials) {
+          // Ни продления, ни пароля — остаётся попросить войти руками.
+          this.callbacks.onAuthLost?.();
+          return response;
+        }
         const fresh = await this.login(
           this.credentials.username,
           this.credentials.password,
@@ -242,6 +274,48 @@ export class ApiClient {
     this.token = token;
   }
 
+  /** Запоминает токен продления (после входа или продления сессии). */
+  setRefreshToken(token: string | null): void {
+    this.refreshToken = token;
+  }
+
+  /**
+   * Продлевает сессию токеном продления.
+   *
+   * Ходим «сырым» axios без заголовка Authorization: эндпоинт публичный, а
+   * старый рабочий токен уже истёк — подставлять его нет смысла.
+   *
+   * Возвращает новый рабочий токен или null, если продлить не удалось
+   * (сервер старой сборки, токен отозван, учётная запись заблокирована).
+   */
+  private async renew(): Promise<string | null> {
+    if (!this.refreshToken) return null;
+    try {
+      const response = await axios.post(
+        `${this.baseUrl.replace(/\/+$/, '')}/api/v1/auth/refresh`,
+        { refresh_token: this.refreshToken },
+        { timeout: 15000, validateStatus: (status) => status >= 200 && status < 500 },
+      );
+      const blocked = readBlockedMessage(response.data);
+      if (blocked) {
+        this.callbacks.onBlocked?.(blocked);
+        return null;
+      }
+      const data = response.data as { token?: string; refresh_token?: string };
+      if (response.status !== 200 || !data.token) return null;
+      this.setToken(data.token);
+      if (data.refresh_token) {
+        this.setRefreshToken(data.refresh_token);
+        this.callbacks.onTokensRefreshed?.(data.token, data.refresh_token);
+      } else {
+        this.callbacks.onTokenRefreshed?.(data.token);
+      }
+      return data.token;
+    } catch {
+      return null;
+    }
+  }
+
   /** Запоминает учётные данные для автоматического входа. */
   setCredentials(credentials: ApiCredentials | null): void {
     this.credentials = credentials;
@@ -259,7 +333,10 @@ export class ApiClient {
     if (response.status !== 200) {
       throw toApiError(response.status, response.data, new Error('login'));
     }
-    return response.data as LoginResult;
+    const result = response.data as LoginResult;
+    // Токен продления запоминаем сразу: он нужен, когда рабочий истечёт.
+    if (result.refresh_token) this.setRefreshToken(result.refresh_token);
+    return result;
   }
 
   /**

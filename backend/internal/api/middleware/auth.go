@@ -55,6 +55,15 @@ func Auth(tokenAuth *jwtauth.JWTAuth, keys *service.APIKeyService) func(http.Han
 				writeJSON(w, http.StatusUnauthorized, "некорректный токен")
 				return
 			}
+			// Токен продления рабочим не является: он живёт тридцать дней и
+			// умеет только одно — обменяться на новую пару. Без этой проверки
+			// украденный токен продления открывал бы весь API месяц.
+			if typ, ok := token.Get("typ"); ok {
+				if kind, _ := typ.(string); kind == "refresh" {
+					writeJSON(w, http.StatusUnauthorized, "токен продления не даёт доступа")
+					return
+				}
+			}
 			next.ServeHTTP(w, r.WithContext(
 				jwtauth.NewContext(r.Context(), token, nil)))
 		})

@@ -1403,9 +1403,19 @@ type AddACSCardRequest struct {
 }
 
 type LoginResponse struct {
-	Token     string `json:"token"`
-	ExpiresAt int64  `json:"expires_at"`
-	User      User   `json:"user"`
+	Token string `json:"token"`
+	// RefreshToken — долгоживущий токен только для продления сессии.
+	//
+	// Зачем отдельно: рабочий токен живёт сутки и на этом сроке истекает
+	// посреди работы — оператор видел «нужно войти заново» и терял
+	// открытый архив. Продление отдельным токеном даёт клиенту возможность
+	// молча получить новый рабочий токен, а серверу — короткий срок жизни
+	// основного: украденный рабочий токен бесполезен через сутки.
+	//
+	// Пустое поле у старых сборок клиентов означает «продления нет».
+	RefreshToken string `json:"refresh_token,omitempty"`
+	ExpiresAt    int64  `json:"expires_at"`
+	User         User   `json:"user"`
 }
 
 type OpenDoorRequest struct {

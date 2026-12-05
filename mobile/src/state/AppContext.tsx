@@ -12,12 +12,15 @@ import { startPush, stopPush } from '../net/push';
 import { parseAddress } from '../net/address';
 import {
   clearCredentials,
+  clearRefreshToken,
   clearToken,
   loadCredentials,
+  loadRefreshToken,
   loadSelectedServerId,
   loadServers,
   loadToken,
   saveCredentials,
+  saveRefreshToken,
   saveSelectedServerId,
   saveServers,
   saveToken,
@@ -77,7 +80,12 @@ interface AppState {
    * Логин и пароль нужны для автоматического входа, когда токен истечёт
    * (он живёт сутки, а обновить его на сервере нечем).
    */
-  signIn: (token: string, username: string, password: string) => Promise<void>;
+  signIn: (
+    token: string,
+    username: string,
+    password: string,
+    refreshToken?: string,
+  ) => Promise<void>;
   /**
    * Подключает сервер по коду из QR-кода или введённому руками.
    *
@@ -104,6 +112,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [servers, setServers] = useState<ServerProfile[]>([]);
   const [current, setCurrent] = useState<ServerProfile | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  // Токен продления: по нему сессия продлевается без пароля.
+  const [refreshToken, setRefreshToken] = useState<string | null>(null);
   // Учётные данные текущего сервера: нужны, чтобы войти заново, когда
   // срок действия токена истечёт. Пароль не показывается в интерфейсе —
   // хранится только для повторного входа.
@@ -132,7 +142,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       if (selected) {
         const stored = await loadToken(selected.id);
-        if (!cancelled) setToken(stored);
+        const storedRefresh = await loadRefreshToken(selected.id);
+        if (!cancelled) {
+          setToken(stored);
+          setRefreshToken(storedRefresh);
+        }
         const creds = await loadCredentials(selected.id);
         if (!cancelled) setCredentials(creds);
       }
@@ -153,7 +167,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
    */
   const client = useMemo(() => {
     if (!current) return null;
-    return new ApiClient(current.baseUrl, token, credentials, {
+    const api = new ApiClient(current.baseUrl, token, credentials, {
+      // Продление без пароля: сохраняем оба токена, иначе следующее
+      // истечение снова потребует ввода.
+      onTokensRefreshed: (fresh, nextRefresh) => {
+        setToken(fresh);
+        setRefreshToken(nextRefresh);
+        void saveToken(current.id, fresh);
+        void saveRefreshToken(current.id, nextRefresh);
+      },
       // Клиент сам обновил сессию — сохраняем новый токен, чтобы он
       // пережил перезапуск приложения.
       onTokenRefreshed: (fresh) => {
@@ -174,7 +196,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setBlockedNotice(message);
       },
     });
-  }, [current, token, credentials]);
+    api.setRefreshToken(refreshToken);
+    return api;
+  }, [current, token, refreshToken, credentials]);
 
   const reloadServers = useCallback(async () => {
     const stored = await loadServers();
@@ -231,6 +255,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // Учётные данные — тоже: у каждого сервера свой логин.
       const stored = await loadToken(profile.id);
       setToken(stored);
+      setRefreshToken(await loadRefreshToken(profile.id));
       setCredentials(await loadCredentials(profile.id));
 
       return profile;
@@ -246,6 +271,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await saveSelectedServerId(id);
       const stored = await loadToken(profile.id);
       setToken(stored);
+      setRefreshToken(await loadRefreshToken(profile.id));
       setCredentials(await loadCredentials(profile.id));
     },
     [servers],
@@ -256,6 +282,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const next = servers.filter((s) => s.id !== id);
       await saveServers(next);
       await clearToken(id);
+      await clearRefreshToken(id);
       await clearCredentials(id);
       setServers(next);
 
@@ -273,7 +300,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signIn = useCallback(
-    async (newToken: string, username: string, password: string) => {
+    async (
+      newToken: string,
+      username: string,
+      password: string,
+      newRefreshToken?: string,
+    ) => {
       setToken(newToken);
       // Вход выполнен — подсказка про истёкшую сессию больше не нужна.
       setAuthNotice(null);
@@ -283,6 +315,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // сутки, а обновить его на сервере нечем.
       const creds: ServerCredentials = { username, password };
       setCredentials(creds);
+      if (newRefreshToken) {
+        setRefreshToken(newRefreshToken);
+        if (current) await saveRefreshToken(current.id, newRefreshToken);
+      }
       if (current) {
         await saveToken(current.id, newToken);
         await saveCredentials(current.id, creds);
@@ -319,6 +355,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       await saveToken(profile.id, result.token);
       setToken(result.token);
+      if (result.refresh_token) {
+        await saveRefreshToken(profile.id, result.refresh_token);
+        setRefreshToken(result.refresh_token);
+      }
       // Подсказка про истёкшую сессию относится к прежнему серверу.
       setAuthNotice(null);
       return profile;

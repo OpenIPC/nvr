@@ -15,11 +15,70 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+/** Ключ токена продления в localStorage. */
+const REFRESH_KEY = 'refresh_token'
+
+/**
+ * Обмен токена продления на новую пару.
+ *
+ * Идём через отдельный axios, а не через `api`: у `api` есть интерсептор,
+ * который на 401 уводит на страницу входа, и запрос продления зациклил бы
+ * сам себя.
+ *
+ * Возвращает новый рабочий токен или null, если продлить не удалось.
+ */
+let refreshInFlight: Promise<string | null> | null = null
+
+function refreshAccessToken(): Promise<string | null> {
+  // Один запрос на всех: панель открывает десяток запросов разом, и без
+  // этого каждый из них пошёл бы продлевать сессию.
+  if (refreshInFlight) return refreshInFlight
+
+  const refreshToken = localStorage.getItem(REFRESH_KEY)
+  if (!refreshToken) return Promise.resolve(null)
+
+  refreshInFlight = axios
+    .post('/api/v1/auth/refresh', { refresh_token: refreshToken })
+    .then((res) => {
+      const token = res.data?.token as string | undefined
+      if (!token) return null
+      localStorage.setItem('token', token)
+      // Сервер отдаёт и новый токен продления: так срок «тихо» продлевается,
+      // пока человек работает, и через месяц простоя всё равно придётся
+      // войти заново — это и нужно.
+      const next = res.data?.refresh_token as string | undefined
+      if (next) localStorage.setItem(REFRESH_KEY, next)
+      return token
+    })
+    .catch(() => null)
+    .finally(() => {
+      refreshInFlight = null
+    })
+  return refreshInFlight
+}
+
 api.interceptors.response.use(
   (r) => r,
-  (error) => {
-    if (error.response?.status === 401) {
+  async (error) => {
+    const status = error.response?.status
+    const cfg = error.config
+
+    // Истёк рабочий токен — пробуем продлить и повторить запрос один раз.
+    // В настольной оболочке токен живёт в её хранилище и обновляется ею,
+    // поэтому там продление не делаем.
+    if (status === 401 && cfg && !cfg.__retried && !isHostedInDesktop()
+        && !String(cfg.url || '').includes('/auth/refresh')) {
+      cfg.__retried = true
+      const token = await refreshAccessToken()
+      if (token) {
+        cfg.headers = { ...(cfg.headers || {}), Authorization: `Bearer ${token}` }
+        return api.request(cfg)
+      }
+    }
+
+    if (status === 401) {
       localStorage.removeItem('token')
+      localStorage.removeItem(REFRESH_KEY)
       // Оболочку просим забыть токен. Иначе она прислала бы тот же
       // протухший токен снова после перехода на страницу входа, и
       // получился бы бесконечный круг «вход — отказ — вход».
@@ -1353,7 +1412,7 @@ export interface PaginatedResponse<T> {
 
 export const authAPI = {
   login: (username: string, password: string) =>
-    api.post<{ token: string; expires_at: number; user: any }>('/auth/login', {
+    api.post<{ token: string; refresh_token?: string; expires_at: number; user: any }>('/auth/login', {
       username,
       password,
       // Метка клиента: сервер сверяет её с настройками учётной записи.
