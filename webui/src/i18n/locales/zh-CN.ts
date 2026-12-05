@@ -456,7 +456,7 @@ export default {
     thDevice: '设备',
     thActions: '操作',
     uplinkHint: '上行端口：与服务器之间的链路经过它',
-    speedGbit: '1 Gbit',
+    speedGbit: '{{speed}} Gbit',
     speedMbit: '{{speed}} Mbit',
     noLink: '无',
     powerOn: '开',
@@ -572,6 +572,20 @@ export default {
     emptyText:
       '添加可管理的 PoE 交换机后，就能看到每个端口是否供电、是否有链路。这样可以区分摄像头卡死和线路中断，并且不必爬到摄像头处就能用断电重启它。',
     emptyAction: '搜索网络中的交换机',
+    kinds: {
+      sscpoe: 'PoE（SSC）',
+      openwrt: 'OpenWrt（SSH）',
+      webcgi: '网页界面',
+    },
+    manualTitle: '按地址添加交换机',
+    manualHint: '用于不响应网络搜索的设备：OpenWrt 交换机和带网页界面的交换机。类型会自动识别。',
+    manualIP: '地址，例如 192.168.1.54',
+    manualUser: '用户名（root / admin）',
+    manualName: '名称',
+    detect: '检查',
+    detecting: '检查中…',
+    detectFailed: '无法识别设备：请检查地址和密码',
+    detected: '已找到：{{kind}}',
   },
 
   cameraPage: {
@@ -1293,7 +1307,7 @@ export default {
     lPort: '端口',
     link: '链路',
     power: '供电',
-    speedGbit: '1 Gbit',
+    speedGbit: '{{speed}} Gbit',
     speedMbit: '{{speed}} Mbit',
     noLink: '无',
     powerOff: '已关闭',

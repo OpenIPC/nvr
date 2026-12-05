@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/repository/postgres"
 	"github.com/nvr/backend/internal/service/sscpoe"
+	"github.com/nvr/backend/internal/switchdrv"
 )
 
 // SwitchService — управление PoE-коммутаторами и мониторинг их портов.
@@ -223,6 +225,12 @@ func (s *SwitchService) PollByID(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 
+	// Коммутаторы других видов опрашиваются своими драйверами: у них нет
+	// ни серийного номера SSC, ни UDP-протокола, но есть порты и линки.
+	if drv := switchdrv.ByKind(sw.Kind); drv != nil {
+		return s.pollDriver(ctx, sw, drv)
+	}
+
 	det, err := s.client.DetailWithPassword(ctx, sw.SN, sw.Password)
 	now := time.Now()
 
@@ -290,6 +298,240 @@ func (s *SwitchService) PollByID(ctx context.Context, id uuid.UUID) error {
 	// коммутатор недоступным. Ошибки здесь только записываем в состояние.
 	s.pollMacTable(ctx, sw)
 	return nil
+}
+
+// pollDriver опрашивает коммутатор драйвером другого вида.
+//
+// Отличается от опроса SSC тем, что сразу получает готовые порты: у этих
+// устройств нет ни разворота нумерации, ни отдельных массивов PoE, поэтому
+// весь разбор заканчивается в драйвере.
+func (s *SwitchService) pollDriver(ctx context.Context, sw *domain.Switch, drv switchdrv.Driver) error {
+	target := switchdrv.Target{
+		IP:       sw.IP,
+		Username: sw.Username,
+		Password: sw.Password,
+	}
+
+	snap, err := drv.Poll(ctx, target)
+	now := time.Now()
+	if err != nil {
+		sw.Online = false
+		sw.LastError = describeDriverError(err)
+		if _, uerr := s.repo.UpsertSwitch(ctx, sw); uerr != nil {
+			return uerr
+		}
+		return err
+	}
+
+	sw.Online = true
+	sw.LastError = ""
+	sw.LastSeenAt = &now
+	if snap.Model != "" {
+		sw.Model = snap.Model
+	}
+	if snap.Firmware != "" {
+		sw.Firmware = snap.Firmware
+	}
+	if snap.MAC != "" {
+		sw.MAC = strings.ToUpper(snap.MAC)
+	}
+	// Питания на портах нет: число PoE-портов ноль, и интерфейс по этому
+	// признаку не показывает столбцы питания и не даёт кнопку перезагрузки
+	// питанием (см. fillPowerControl).
+	sw.PoeCount = 0
+	sw.PortCount = len(snap.Ports)
+
+	detail := snap.Detail
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	if snap.Uptime > 0 {
+		detail["uptime_seconds"] = int64(snap.Uptime.Seconds())
+	}
+	sw.Detail = detail
+
+	ports := make([]domain.SwitchPort, 0, len(snap.Ports))
+	for _, p := range snap.Ports {
+		ports = append(ports, domain.SwitchPort{
+			SwitchID:   sw.ID,
+			PortNumber: p.Number,
+			LinkUp:     p.LinkUp,
+			SpeedMbps:  p.SpeedMbps,
+			// PoeCapable намеренно false: устройства этого вида не питают
+			// порты, и любая команда питания должна быть отклонена заранее.
+			PoeCapable: false,
+			TxMB:       float64(p.TxBytes) / (1 << 20),
+			RxMB:       float64(p.RxBytes) / (1 << 20),
+		})
+	}
+
+	if _, err := s.repo.UpsertSwitch(ctx, sw); err != nil {
+		return err
+	}
+	if err := s.repo.SavePorts(ctx, sw.ID, ports); err != nil {
+		return err
+	}
+
+	s.pollDriverMacTable(ctx, sw, drv, target)
+	return nil
+}
+
+// pollDriverMacTable читает таблицу MAC драйвером.
+//
+// Ошибки не возвращаются: неумение отдать таблицу — свойство устройства,
+// а не повод считать коммутатор недоступным. Вместо ошибки записывается
+// состояние, по которому интерфейс решает, предлагать ли автопривязки.
+func (s *SwitchService) pollDriverMacTable(ctx context.Context, sw *domain.Switch,
+	drv switchdrv.Driver, target switchdrv.Target) {
+
+	tbl, err := drv.MacTable(ctx, target)
+	if err != nil {
+		sw.MacTableState = domain.MacTableUnknown
+		sw.MacTableNote = domain.MacNoteReadFailed
+		log.Warn().Err(err).Str("switch", sw.Name).Msg("не удалось прочитать таблицу MAC")
+		if _, uerr := s.repo.UpsertSwitch(ctx, sw); uerr != nil {
+			log.Warn().Err(uerr).Msg("не удалось сохранить состояние таблицы MAC")
+		}
+		return
+	}
+
+	entries := make([]domain.SwitchMacEntry, 0, len(tbl))
+	for _, e := range tbl {
+		entry := domain.SwitchMacEntry{SwitchID: sw.ID, MAC: e.MAC}
+		// Номер порта берём как есть: у этих устройств он совпадает с
+		// подписью на корпусе, разворота нумерации нет.
+		if e.Port > 0 {
+			port := e.Port
+			entry.PortNumber = &port
+		}
+		entries = append(entries, entry)
+	}
+
+	sw.MacTableState = domain.MacTableOK
+	sw.MacTableNote = ""
+	if _, uerr := s.repo.UpsertSwitch(ctx, sw); uerr != nil {
+		log.Warn().Err(uerr).Msg("не удалось сохранить состояние таблицы MAC")
+	}
+	if serr := s.repo.SaveMacEntries(ctx, sw.ID, entries); serr != nil {
+		log.Warn().Err(serr).Msg("не удалось сохранить таблицу MAC")
+	}
+}
+
+// AddManual добавляет коммутатор по адресу.
+//
+// Нужно для устройств, которые не умеют наш широковещательный поиск: у них
+// нет серийного номера SSC, а адрес знает оператор. Серийным номером
+// служит сам адрес с видом устройства — так сохраняется уникальность и не
+// ломаются привязки камер, которые ссылаются на идентификатор строки.
+func (s *SwitchService) AddManual(ctx context.Context, kind domain.SwitchKind,
+	ip, username, password, name, location string) (*domain.Switch, error) {
+
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return nil, errors.New("не указан адрес коммутатора")
+	}
+	drv := switchdrv.ByKind(kind)
+	if drv == nil {
+		return nil, fmt.Errorf("неизвестный вид коммутатора: %q", kind)
+	}
+
+	sn := string(kind) + "@" + ip
+	if _, err := s.repo.GetSwitchBySN(ctx, sn); err == nil {
+		return nil, postgres.ErrSwitchExists
+	} else if !errors.Is(err, postgres.ErrSwitchNotFound) {
+		return nil, err
+	}
+
+	if name == "" {
+		name = ip
+	}
+	if username == "" {
+		username = defaultSwitchUser(kind)
+	}
+
+	sw := &domain.Switch{
+		SN:       sn,
+		Kind:     kind,
+		Username: username,
+		Password: password,
+		IP:       ip,
+		Name:     name,
+		Location: location,
+		Manual:   true,
+	}
+
+	id, err := s.repo.UpsertSwitch(ctx, sw)
+	if err != nil {
+		return nil, err
+	}
+
+	// Первый опрос сразу: оператор должен увидеть, что адрес и пароль
+	// верны, а не пустую карточку с «недоступен» через минуту.
+	if err := s.PollByID(ctx, id); err != nil {
+		log.Warn().Err(err).Str("ip", ip).Msg("первый опрос коммутатора не удался")
+	}
+	return s.repo.GetSwitch(ctx, id)
+}
+
+// DetectSwitchKind определяет вид коммутатора по адресу.
+//
+// Оператору не нужно знать, что за устройство он добавляет: достаточно
+// адреса и пароля. Если вид определить не удалось — это ошибка с
+// пояснением, а не добавление «наугад».
+func (s *SwitchService) DetectSwitchKind(ctx context.Context, ip, username, password string) (domain.SwitchKind, error) {
+	return switchdrv.Detect(ctx, switchdrv.Target{
+		IP:       strings.TrimSpace(ip),
+		Username: username,
+		Password: password,
+	})
+}
+
+// defaultSwitchUser — логин по умолчанию для вида устройства.
+func defaultSwitchUser(kind domain.SwitchKind) string {
+	switch kind {
+	case domain.SwitchKindOpenWrt:
+		return "root"
+	case domain.SwitchKindWebCGI:
+		return "admin"
+	default:
+		return ""
+	}
+}
+
+// describeDriverError переводит ошибку драйвера в код для интерфейса.
+//
+// Код, а не фраза: подпись ставит интерфейс на языке оператора, а причина
+// одна на все языки.
+func describeDriverError(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, switchdrv.ErrBadCredentials):
+		return "wrong_password"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() {
+			return "timeout"
+		}
+		return "no_route"
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "connection refused"):
+		return "no_route"
+	case strings.Contains(msg, "no route to host"):
+		return "no_route"
+	case strings.Contains(msg, "unable to authenticate"),
+		strings.Contains(msg, "handshake failed"),
+		strings.Contains(msg, "permission denied"):
+		return "wrong_password"
+	case strings.Contains(msg, "i/o timeout"):
+		return "timeout"
+	case strings.Contains(msg, "context deadline exceeded"):
+		return "timeout"
+	}
+	return "device_error"
 }
 
 // buildPorts превращает ответ устройства в список портов.

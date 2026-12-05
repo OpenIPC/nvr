@@ -13,14 +13,29 @@ import (
 // прошивкой. Всё, что нужно для работы интерфейса — порты с их состоянием
 // — лежит в SwitchPort, а прочее остаётся в Detail.
 type Switch struct {
-	ID       uuid.UUID `json:"id"`
-	SN       string    `json:"sn"`
-	MAC      string    `json:"mac"`
-	IP       string    `json:"ip"`
-	Model    string    `json:"model"`
-	Firmware string    `json:"firmware"`
-	Name     string    `json:"name"`
-	Location string    `json:"location"`
+	ID uuid.UUID `json:"id"`
+	// Kind — вид коммутатора: каким драйвером его опрашивать.
+	//
+	// Нужен, потому что устройства разговаривают по-разному: SSC PoE —
+	// своим UDP-протоколом с серийным номером, коммутатор на OpenWrt —
+	// по SSH, веб-коммутатор — через CGI-страницы. Поле хранится в базе,
+	// а не вычисляется на каждом опросе: определять вид заново значило бы
+	// стучаться по трём протоколам подряд при каждой ошибке связи.
+	Kind SwitchKind `json:"kind"`
+	// Username — логин для входа на устройство. У SSC PoE пустой: там
+	// только пароль. В JSON отдаётся: это не секрет, а часть адреса
+	// устройства, и оператору нужно видеть, под кем сервер входит.
+	Username string `json:"username,omitempty"`
+	// Manual — коммутатор добавлен вручную по адресу. Такие нельзя найти
+	// широковещательным поиском и нельзя опознать по серийному номеру.
+	Manual   bool   `json:"manual"`
+	SN       string `json:"sn"`
+	MAC      string `json:"mac"`
+	IP       string `json:"ip"`
+	Model    string `json:"model"`
+	Firmware string `json:"firmware"`
+	Name     string `json:"name"`
+	Location string `json:"location"`
 	// PortCount — сколько портов показывать. Может быть больше, чем
 	// сохранённых строк SwitchPort, если коммутатор только что добавлен и
 	// опрос ещё не прошёл.
@@ -239,6 +254,40 @@ type SwitchPortEvent struct {
 	Message    string     `json:"message"`
 	Actor      string     `json:"actor"`
 	CreatedAt  time.Time  `json:"created_at"`
+}
+
+// SwitchKind — вид коммутатора: каким драйвером его опрашивать.
+type SwitchKind string
+
+const (
+	// SwitchKindSSCPoE — семейство SSC PoE (PS204, GPS204V3, PS208GV3).
+	// Свой UDP-протокол, поиск в мультикасте, управление питанием портов.
+	SwitchKindSSCPoE SwitchKind = "sscpoe"
+	// SwitchKindOpenWrt — коммутатор под управлением OpenWrt (например
+	// XikeStor SKS8300-8X на Realtek RTL9303). Опрос по SSH, порты DSA:
+	// lan1…lanN. Питания портов нет.
+	SwitchKindOpenWrt SwitchKind = "openwrt"
+	// SwitchKindWebCGI — коммутатор с веб-интерфейсом на CGI-страницах
+	// (например LG-SG4T2). Вход по логину и паролю, состояние портов и
+	// MAC-таблица разбираются из HTML.
+	SwitchKindWebCGI SwitchKind = "webcgi"
+)
+
+// HasPoE сообщает, умеет ли коммутатор питать порты.
+//
+// От этого зависит, показывать ли столбцы питания и разрешать ли
+// перезагрузку питанием: на коммутаторе без PoE кнопка означала бы
+// действие, которого устройство не умеет.
+func (k SwitchKind) HasPoE() bool {
+	return k == "" || k == SwitchKindSSCPoE
+}
+
+// String — для журналов и сообщений.
+func (k SwitchKind) String() string {
+	if k == "" {
+		return string(SwitchKindSSCPoE)
+	}
+	return string(k)
 }
 
 // MacTableState — способность модели сообщать порт для MAC-адреса.

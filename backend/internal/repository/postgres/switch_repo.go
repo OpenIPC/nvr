@@ -38,7 +38,8 @@ func NewSwitchRepo(db *pgxpool.Pool) *SwitchRepo {
 // поле легко забыть в одном из мест, и коммутатор читался бы неполным.
 const switchColumns = `id, sn, mac, ip, model, firmware, name, location,
 	port_count, poe_count, ports_reversed, password, online, last_seen_at, last_error,
-	mac_table_state, mac_table_note, voltage, temperature, created_at, updated_at`
+	mac_table_state, mac_table_note, voltage, temperature, created_at, updated_at,
+	kind, username, manual`
 
 // scanSwitch читает строку коммутатора.
 //
@@ -53,7 +54,7 @@ func scanSwitch(row interface {
 		&s.Name, &s.Location, &s.PortCount, &s.PoeCount, &s.PortsReversed, &s.Password,
 		&s.Online, &s.LastSeenAt, &s.LastError,
 		&s.MacTableState, &s.MacTableNote, &s.Voltage, &s.Temperature,
-		&s.CreatedAt, &s.UpdatedAt)
+		&s.CreatedAt, &s.UpdatedAt, &s.Kind, &s.Username, &s.Manual)
 	// Наличие пароля вычисляем здесь, а не в базе: булево поле в выборке
 	// было бы лишним столбцом ради одного бита, а решение лежит ровно в
 	// одном месте.
@@ -137,7 +138,7 @@ func scanSwitchWithCameraCount(row interface {
 		&s.Name, &s.Location, &s.PortCount, &s.PoeCount, &s.PortsReversed, &s.Password,
 		&s.Online, &s.LastSeenAt, &s.LastError,
 		&s.MacTableState, &s.MacTableNote, &s.Voltage, &s.Temperature,
-		&s.CreatedAt, &s.UpdatedAt, &s.CameraCount)
+		&s.CreatedAt, &s.UpdatedAt, &s.Kind, &s.Username, &s.Manual, &s.CameraCount)
 	s.HasPassword = s.Password != ""
 	return s, err
 }
@@ -157,7 +158,7 @@ func (r *SwitchRepo) GetSwitch(ctx context.Context, id uuid.UUID) (*domain.Switc
 		&s.Name, &s.Location, &s.PortCount, &s.PoeCount, &s.PortsReversed, &s.Password,
 		&s.Online, &s.LastSeenAt, &s.LastError,
 		&s.MacTableState, &s.MacTableNote, &s.Voltage, &s.Temperature,
-		&s.CreatedAt, &s.UpdatedAt, &s.CameraCount, &detail)
+		&s.CreatedAt, &s.UpdatedAt, &s.Kind, &s.Username, &s.Manual, &s.CameraCount, &detail)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrSwitchNotFound
 	}
@@ -272,8 +273,9 @@ func (r *SwitchRepo) UpsertSwitch(ctx context.Context, s *domain.Switch) (uuid.U
 		`INSERT INTO switches (sn, mac, ip, model, firmware, name, location, password,
 		                       port_count, poe_count, ports_reversed, online, last_seen_at,
 		                       last_error, mac_table_state, mac_table_note,
-		                       voltage, temperature, detail)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+		                       voltage, temperature, detail, kind, username, manual)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
+		         $20, $21, $22)
 		 ON CONFLICT (sn) DO UPDATE SET
 		     mac = EXCLUDED.mac,
 		     ip = EXCLUDED.ip,
@@ -289,12 +291,18 @@ func (r *SwitchRepo) UpsertSwitch(ctx context.Context, s *domain.Switch) (uuid.U
 		     voltage = EXCLUDED.voltage,
 		     temperature = EXCLUDED.temperature,
 		     detail = EXCLUDED.detail,
+		     -- Вид устройства задаётся при добавлении и дальше не меняется:
+		     -- смена вида означала бы другое устройство. Пустое значение не
+		     -- должно затирать уже сохранённое.
+		     kind = CASE WHEN EXCLUDED.kind <> '' THEN EXCLUDED.kind ELSE switches.kind END,
+		     username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE switches.username END,
 		     updated_at = now()
 		 RETURNING id`,
 		s.SN, s.MAC, s.IP, s.Model, s.Firmware, s.Name, s.Location, s.Password,
 		s.PortCount, s.PoeCount, s.PortsReversed, s.Online, s.LastSeenAt,
 		s.LastError, s.MacTableState, s.MacTableNote,
-		s.Voltage, s.Temperature, detail).Scan(&id)
+		s.Voltage, s.Temperature, detail,
+		string(s.Kind), s.Username, s.Manual).Scan(&id)
 	if err != nil {
 		return uuid.Nil, err
 	}

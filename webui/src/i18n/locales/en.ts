@@ -562,7 +562,7 @@ export default {
     thDevice: 'Device',
     thActions: 'Actions',
     uplinkHint: 'Uplink port: the link to the server goes through it',
-    speedGbit: '1 Gbit',
+    speedGbit: '{{speed}} Gbit',
     speedMbit: '{{speed}} Mbit',
     noLink: 'none',
     powerOn: 'on',
@@ -684,6 +684,20 @@ export default {
     emptyText:
       'Add managed PoE switches and you will see whether each port has power and link. That lets you tell a hung camera from a broken line and reboot a camera by power without climbing up to it.',
     emptyAction: 'Find switches on the network',
+    kinds: {
+      sscpoe: 'PoE (SSC)',
+      openwrt: 'OpenWrt (SSH)',
+      webcgi: 'web interface',
+    },
+    manualTitle: 'Switch by address',
+    manualHint: 'For devices that do not answer the network search: OpenWrt switches and web-interface ones. The kind is detected automatically.',
+    manualIP: 'Address, e.g. 192.168.1.54',
+    manualUser: 'Login (root / admin)',
+    manualName: 'Name',
+    detect: 'Check',
+    detecting: 'Checking…',
+    detectFailed: 'Device not recognised: check the address and password',
+    detected: 'Found: {{kind}}',
   },
 
   cameraPage: {
@@ -1439,7 +1453,7 @@ export default {
     lPort: 'Port',
     link: 'Link',
     power: 'Power',
-    speedGbit: '1 Gbit',
+    speedGbit: '{{speed}} Gbit',
     speedMbit: '{{speed}} Mbit',
     noLink: 'none',
     powerOff: 'off',

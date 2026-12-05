@@ -171,6 +171,12 @@ function SwitchList({ switches, selectedID, onSelect }: {
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3, paddingLeft: 16 }}>
                 {s.model} · {s.ip} · {t('switchesPage.portsCount', { count: s.port_count })}
+                {/* Вид устройства показываем только для тех, кто не из
+                    семейства SSC: у остальных это лишний шум, а здесь
+                    важно — у них нет питания портов. */}
+                {s.kind && s.kind !== 'sscpoe' && (
+                  <> · {t(`switchesPage.kinds.${s.kind}`)}</>
+                )}
               </div>
               {s.location && (
                 <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 1, paddingLeft: 16 }}>
@@ -320,6 +326,9 @@ function SwitchDetail({ device, onRefresh, onOpenSettings, onDeleted }: {
     }
   }
 
+  // Есть ли у коммутатора питание портов: у OpenWrt и веб-коммутаторов
+  // его нет, и все «нули» в сводке были бы неправдой.
+  const hasPoe = !current.kind || current.kind === 'sscpoe'
   const poePorts = ports.filter((p) => p.poe_capable)
   const totalWatts = poePorts.reduce((sum, p) => sum + p.poe_watts, 0)
   const activeLinks = ports.filter((p) => p.link_up).length
@@ -365,14 +374,24 @@ function SwitchDetail({ device, onRefresh, onOpenSettings, onDeleted }: {
         )}
 
         <div style={{ display: 'flex', gap: 20, marginTop: 14, flexWrap: 'wrap' }}>
-          <Metric icon={<Plug size={13} />} label={t('switchesPage.metricPoe')} value={portsReady ? String(poePorts.length) : '—'} />
+          {/* Столбцы питания показываем только тем коммутаторам, у которых
+              оно вообще есть: у OpenWrt и веб-коммутаторов из нулей и
+              прочерков складывается ложное впечатление, что питание
+              измеряется и просто равно нулю. */}
+          {hasPoe && (
+            <Metric icon={<Plug size={13} />} label={t('switchesPage.metricPoe')} value={portsReady ? String(poePorts.length) : '—'} />
+          )}
           <Metric
             icon={<Cable size={13} />}
             label={t('switchesPage.metricLinks')}
             value={portsReady ? t('switchesPage.metricLinksValue', { active: activeLinks, total: ports.length }) : '—'}
           />
-          <Metric icon={<Zap size={13} />} label={t('switchesPage.metricWatts')} value={portsReady ? `${totalWatts.toFixed(1)} ${t('switchesPage.unitWatt')}` : '—'} />
-          <Metric icon={<Gauge size={13} />} label={t('switchesPage.metricVoltage')} value={`${current.voltage.toFixed(1)} ${t('switchesPage.unitVolt')}`} />
+          {hasPoe && (
+            <>
+              <Metric icon={<Zap size={13} />} label={t('switchesPage.metricWatts')} value={portsReady ? `${totalWatts.toFixed(1)} ${t('switchesPage.unitWatt')}` : '—'} />
+              <Metric icon={<Gauge size={13} />} label={t('switchesPage.metricVoltage')} value={`${current.voltage.toFixed(1)} ${t('switchesPage.unitVolt')}`} />
+            </>
+          )}
           {current.temperature > 0 && (
             <Metric icon={<Thermometer size={13} />} label={t('switchesPage.metricTemp')} value={`${current.temperature.toFixed(1)} °C`} />
           )}
@@ -509,7 +528,12 @@ function PortRow({ port, busy, onAction }: {
       <td style={tdStyle}>
         {port.link_up ? (
           <span style={{ color: 'var(--success)' }}>
-            {port.speed_mbps >= 1000 ? t('switchesPage.speedGbit') : t('switchesPage.speedMbit', { speed: port.speed_mbps })}
+            {port.speed_mbps >= 1000
+              // Гбиты с десятой долей: на 10G-коммутаторе подпись «1 Гбит»
+              // была бы и неверной, и незаметной — а именно скорость
+              // линка оператор и проверяет.
+              ? t('switchesPage.speedGbit', { speed: +(port.speed_mbps / 1000).toFixed(1) })
+              : t('switchesPage.speedMbit', { speed: port.speed_mbps })}
           </span>
         ) : (
           <span style={{ color: 'var(--text-secondary)' }}>{t('switchesPage.noLink')}</span>
@@ -982,6 +1006,51 @@ function SearchModal({ onClose, onAdded }: {
     }
   }
 
+  // Добавление по адресу: устройства, которые не отвечают на наш
+  // широковещательный поиск, но умеют SSH или веб-интерфейс. Вид
+  // определяет сервер — оператору достаточно адреса и пароля.
+  const [manualIP, setManualIP] = useState('')
+  const [manualUser, setManualUser] = useState('')
+  const [manualPass, setManualPass] = useState('')
+  const [manualName, setManualName] = useState('')
+  const [detected, setDetected] = useState<string>('')
+  const [detectError, setDetectError] = useState('')
+  const [detecting, setDetecting] = useState(false)
+  const [manualBusy, setManualBusy] = useState(false)
+
+  const detect = async () => {
+    setDetecting(true)
+    setDetected('')
+    setDetectError('')
+    try {
+      const res = await switchAPI.detect(manualIP.trim(), manualUser.trim(), manualPass)
+      if (res.data.detected) setDetected(res.data.kind || '')
+      else setDetectError(res.data.error || t('switchesPage.detectFailed'))
+    } catch (e: any) {
+      setDetectError(e.response?.data?.error || t('switchesPage.detectFailed'))
+    } finally {
+      setDetecting(false)
+    }
+  }
+
+  const addManual = async () => {
+    setManualBusy(true)
+    try {
+      const res = await switchAPI.addManual({
+        ip: manualIP.trim(),
+        username: manualUser.trim(),
+        password: manualPass,
+        name: manualName.trim(),
+      })
+      toast.success(t('switchesPage.added', { name: res.data.name }))
+      onAdded(res.data.id)
+    } catch (e: any) {
+      toast.error(e.response?.data?.error || t('switchesPage.addFailed'))
+    } finally {
+      setManualBusy(false)
+    }
+  }
+
   return (
     <Overlay onClose={onClose} wide>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
@@ -1050,6 +1119,73 @@ function SearchModal({ onClose, onAdded }: {
           ))}
         </div>
       )}
+
+      {/* Добавление по адресу: для коммутаторов, которые не отвечают на
+          широковещательный поиск (OpenWrt, веб-интерфейсы). Вид устройства
+          определяет сервер, поэтому спрашивать его у оператора не нужно. */}
+      <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+        <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4 }}>
+          {t('switchesPage.manualTitle')}
+        </div>
+        <p style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 0 }}>
+          {t('switchesPage.manualHint')}
+        </p>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 2fr', gap: 8 }}>
+          <input
+            placeholder={t('switchesPage.manualIP')}
+            value={manualIP}
+            onChange={(e) => { setManualIP(e.target.value); setDetected(''); setDetectError('') }}
+            style={{ fontSize: 13 }}
+          />
+          <input
+            placeholder={t('switchesPage.manualUser')}
+            value={manualUser}
+            onChange={(e) => setManualUser(e.target.value)}
+            style={{ fontSize: 13 }}
+          />
+          <input
+            type="password"
+            placeholder={t('switchesPage.passwordPlaceholder')}
+            value={manualPass}
+            onChange={(e) => setManualPass(e.target.value)}
+            style={{ fontSize: 13 }}
+          />
+          <input
+            placeholder={t('switchesPage.manualName')}
+            value={manualName}
+            onChange={(e) => setManualName(e.target.value)}
+            style={{ fontSize: 13 }}
+          />
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10 }}>
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={detect}
+            disabled={detecting || !manualIP.trim()}
+          >
+            <Search size={13} />
+            {detecting ? t('switchesPage.detecting') : t('switchesPage.detect')}
+          </button>
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={addManual}
+            disabled={manualBusy || !manualIP.trim()}
+          >
+            <Plus size={13} />
+            {manualBusy ? t('switchesPage.adding') : t('switchesPage.add')}
+          </button>
+          {detected && (
+            <span style={{ fontSize: 12, color: 'var(--success, #22c55e)' }}>
+              {t('switchesPage.detected', { kind: t(`switchesPage.kinds.${detected}`) })}
+            </span>
+          )}
+          {detectError && (
+            <span style={{ fontSize: 12, color: 'var(--danger)' }}>{detectError}</span>
+          )}
+        </div>
+      </div>
     </Overlay>
   )
 }

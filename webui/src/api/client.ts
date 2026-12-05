@@ -1013,6 +1013,19 @@ export interface SwitchPort {
 export interface SwitchDevice {
   id: string
   sn: string
+  /**
+   * Вид коммутатора — каким драйвером его опрашивать.
+   *
+   * `sscpoe` — семейство SSC PoE (поиск в сети, управление питанием),
+   * `openwrt` — коммутатор на OpenWrt (опрос по SSH), `webcgi` — устройство
+   * с веб-интерфейсом на CGI-страницах. От вида зависит, показывать ли
+   * столбцы питания: у двух последних его нет.
+   */
+  kind?: 'sscpoe' | 'openwrt' | 'webcgi'
+  /** Логин для входа на устройство. У SSC PoE пустой. */
+  username?: string
+  /** Коммутатор добавлен вручную по адресу, а не найден в сети. */
+  manual?: boolean
   mac: string
   ip: string
   model: string
@@ -2504,6 +2517,34 @@ export const switchAPI = {
 
   create: (data: { sn: string; name?: string; location?: string; password?: string }) =>
     api.post<SwitchDevice>('/switches', data),
+
+  /**
+   * Добавляет коммутатор по адресу.
+   *
+   * Нужно для устройств, которые не умеют наш широковещательный поиск:
+   * коммутаторов на OpenWrt и с веб-интерфейсом в поиске не видно, адрес
+   * задаёт оператор. Вид устройства определяется на сервере, если не задан.
+   */
+  addManual: (data: {
+    ip: string
+    username?: string
+    password?: string
+    name?: string
+    location?: string
+    kind?: string
+  }) => api.post<SwitchDevice>('/switches/manual', data, { timeout: 20000 }),
+
+  /**
+   * Определяет вид коммутатора по адресу, ничего не добавляя.
+   *
+   * Форме добавления это нужно для кнопки «Проверить»: оператор видит, что
+   * за устройство найдено, до сохранения.
+   */
+  detect: (ip: string, username?: string, password?: string) =>
+    api.get<{ detected: boolean; kind?: string; error?: string }>('/switches/detect', {
+      params: { ip, username, password },
+      timeout: 20000,
+    }),
 
   /**
    * Изменение настроек коммутатора.

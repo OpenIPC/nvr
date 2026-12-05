@@ -108,6 +108,84 @@ func (h *SwitchHandler) Create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, sw)
 }
 
+// ManualRequest — тело запроса на добавление коммутатора по адресу.
+type ManualRequest struct {
+	// Kind — вид коммутатора. Пусто означает «определить самому»: оператор
+	// знает адрес и пароль, а что за устройство — это забота сервера.
+	Kind     string `json:"kind"`
+	IP       string `json:"ip"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Name     string `json:"name"`
+	Location string `json:"location"`
+}
+
+// AddManual добавляет коммутатор по адресу.
+//
+// Отдельный маршрут, а не расширение Create: там добавление идёт по
+// серийному номеру от широковещательного поиска, и смешивать два способа
+// в одном запросе значило бы гадать, что имел в виду клиент.
+func (h *SwitchHandler) AddManual(w http.ResponseWriter, r *http.Request) {
+	var req ManualRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "некорректное тело запроса"})
+		return
+	}
+	if strings.TrimSpace(req.IP) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "не указан адрес коммутатора"})
+		return
+	}
+
+	kind := domain.SwitchKind(strings.TrimSpace(req.Kind))
+	if kind == "" {
+		detected, err := h.svc.DetectSwitchKind(r.Context(), req.IP, req.Username, req.Password)
+		if err != nil {
+			// Ошибка определения — это не сбой сервера, а ответ «устройство
+			// не опознано». Показываем текст с причинами: он говорит, что
+			// именно не ответило, и оператор сразу видит, тот ли это адрес.
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error": "не удалось определить вид коммутатора: " + err.Error(),
+			})
+			return
+		}
+		kind = detected
+	}
+
+	sw, err := h.svc.AddManual(r.Context(), kind, req.IP, req.Username,
+		req.Password, req.Name, req.Location)
+	if errors.Is(err, postgres.ErrSwitchExists) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "коммутатор с таким адресом уже добавлен"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, sw)
+}
+
+// DetectKind определяет вид коммутатора по адресу, ничего не добавляя.
+//
+// Нужно форме добавления: оператор нажимает «Проверить» и видит, что за
+// устройство найдено, до сохранения. Тот же приём, что «Проверить связь»
+// при добавлении камеры.
+func (h *SwitchHandler) DetectKind(w http.ResponseWriter, r *http.Request) {
+	ip := r.URL.Query().Get("ip")
+	kind, err := h.svc.DetectSwitchKind(r.Context(), ip,
+		r.URL.Query().Get("username"), r.URL.Query().Get("password"))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"detected": false,
+			"error":    err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"detected": true,
+		"kind":     string(kind),
+	})
+}
+
 // UpdateRequest — тело запроса на изменение полей коммутатора.
 type UpdateRequest struct {
 	Name string `json:"name"`

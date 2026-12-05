@@ -1,0 +1,4 @@
+ALTER TABLE switches
+    DROP COLUMN IF EXISTS kind,
+    DROP COLUMN IF EXISTS username,
+    DROP COLUMN IF EXISTS manual;

@@ -466,7 +466,7 @@ export default {
     thDevice: '장치',
     thActions: '동작',
     uplinkHint: '업링크 포트: 서버와의 연결이 이 포트를 지납니다',
-    speedGbit: '1 Gbit',
+    speedGbit: '{{speed}} Gbit',
     speedMbit: '{{speed}} Mbit',
     noLink: '없음',
     powerOn: '켜짐',
@@ -584,6 +584,20 @@ export default {
     emptyText:
       '관리형 PoE 스위치를 추가하면 각 포트에 전원과 링크가 있는지 보입니다. 그래야 멈춘 카메라와 끊긴 회선을 구분하고, 카메라까지 올라가지 않고 전원으로 재부팅할 수 있습니다.',
     emptyAction: '네트워크에서 스위치 찾기',
+    kinds: {
+      sscpoe: 'PoE(SSC)',
+      openwrt: 'OpenWrt(SSH)',
+      webcgi: '웹 인터페이스',
+    },
+    manualTitle: '주소로 스위치 추가',
+    manualHint: '네트워크 검색에 응답하지 않는 장치용입니다: OpenWrt 스위치와 웹 인터페이스 스위치. 종류는 자동으로 판별합니다.',
+    manualIP: '주소, 예: 192.168.1.54',
+    manualUser: '로그인(root / admin)',
+    manualName: '이름',
+    detect: '확인',
+    detecting: '확인 중…',
+    detectFailed: '장치를 인식하지 못했습니다: 주소와 비밀번호를 확인하세요',
+    detected: '발견: {{kind}}',
   },
 
   cameraPage: {
@@ -1315,7 +1329,7 @@ export default {
     lPort: '포트',
     link: '링크',
     power: '전원',
-    speedGbit: '1 Gbit',
+    speedGbit: '{{speed}} Gbit',
     speedMbit: '{{speed}} Mbit',
     noLink: '없음',
     powerOff: '꺼짐',

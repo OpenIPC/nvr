@@ -955,6 +955,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// отдельно от списка: список читается из базы мгновенно, а
 			// поиск ждёт ответа устройств несколько секунд.
 			r.Get("/switches/search", switchH.Search)
+			// Коммутаторы, которые не умеют наш широковещательный
+			// поиск (OpenWrt, веб-интерфейсы): добавляются по адресу,
+			// а вид определяется сам, если не задан.
+			r.Post("/switches/manual", switchH.AddManual)
+			r.Get("/switches/detect", switchH.DetectKind)
 			r.Get("/switches/events", switchH.Events)
 			r.Get("/switches/{id}", switchH.Get)
 			r.Put("/switches/{id}", switchH.Update)

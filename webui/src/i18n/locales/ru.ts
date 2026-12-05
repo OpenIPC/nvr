@@ -584,7 +584,7 @@ export default {
     thDevice: 'Устройство',
     thActions: 'Действия',
     uplinkHint: 'Транзитный порт: через него идёт канал связи с сервером',
-    speedGbit: '1 Гбит',
+    speedGbit: '{{speed}} Гбит',
     speedMbit: '{{speed}} Мбит',
     noLink: 'нет',
     powerOn: 'вкл',
@@ -707,6 +707,20 @@ export default {
     emptyText:
       'Добавьте управляемые PoE-коммутаторы — и станет видно, есть ли питание и связь на каждом порту. Это позволит отличать зависшую камеру от обрыва линии и перезагружать камеру питанием, не поднимаясь к ней.',
     emptyAction: 'Найти коммутаторы в сети',
+    kinds: {
+      sscpoe: 'PoE (SSC)',
+      openwrt: 'OpenWrt (SSH)',
+      webcgi: 'веб-интерфейс',
+    },
+    manualTitle: 'Коммутатор по адресу',
+    manualHint: 'Для устройств, которые не отвечают на поиск в сети: коммутаторы на OpenWrt и с веб-интерфейсом. Вид определяется автоматически.',
+    manualIP: 'Адрес, например 192.168.1.54',
+    manualUser: 'Логин (root / admin)',
+    manualName: 'Название',
+    detect: 'Проверить',
+    detecting: 'Проверяю…',
+    detectFailed: 'Устройство не опознано: проверьте адрес и пароль',
+    detected: 'Найдено: {{kind}}',
   },
 
   cameraPage: {
@@ -1462,7 +1476,7 @@ export default {
     lPort: 'Порт',
     link: 'Связь',
     power: 'Питание',
-    speedGbit: '1 Гбит',
+    speedGbit: '{{speed}} Гбит',
     speedMbit: '{{speed}} Мбит',
     noLink: 'нет',
     powerOff: 'выключено',
