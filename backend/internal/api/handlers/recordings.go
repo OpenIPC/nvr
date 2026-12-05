@@ -1,10 +1,13 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -161,6 +164,137 @@ func (h *RecordingHandler) File(w http.ResponseWriter, r *http.Request) {
 // доверять ничему: кавычки и перевод строки сломали бы заголовок
 // Content-Disposition, а разделители пути — позволили бы записать
 // файл вне папки загрузок.
+// maxClipSeconds — предел длительности вырезаемого фрагмента.
+//
+// Вырезка идёт с ПЕРЕКОДИРОВАНИЕМ (см. ниже), и десять минут 1080p — это
+// минуты работы процессора. Фрагмент в архиве нужен, чтобы показать эпизод,
+// а не запись целиком: для целой записи есть скачивание файла.
+const maxClipSeconds = 600
+
+// Clip вырезает фрагмент записи между двумя кадрами и отдаёт его файлом.
+// GET /api/v1/recordings/clip?path=local%3A...&from=12.480&to=18.320&name=...
+//
+// Почему перекодирование, а не «-c copy». Копирование потока режет по
+// ключевым кадрам: у камеры с GOP в две секунды «фрагмент с 12.48» начинался
+// бы с 12.0 или 14.0, а конец уезжал бы на столько же. Оператору нужен ровно
+// тот кадр, который он отметил, поэтому поток декодируется и кодируется
+// заново — зато границы точные до кадра.
+//
+// Точность при этом не теряется от быстрой перемотки: ffmpeg запускается с
+// -ss на полторы секунды РАНЬШЕ начала (это дешёвый переход к ближайшему
+// ключевому кадру), а затем отбрасывает лишнее вторым -ss уже после входа.
+func (h *RecordingHandler) Clip(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	path := q.Get("path")
+	if path == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is required"})
+		return
+	}
+	from, errFrom := strconv.ParseFloat(q.Get("from"), 64)
+	to, errTo := strconv.ParseFloat(q.Get("to"), 64)
+	if errFrom != nil || errTo != nil || from < 0 || to <= from {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "неверные границы фрагмента"})
+		return
+	}
+	if to-from > maxClipSeconds {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("фрагмент длиннее %d с — скачайте запись целиком", maxClipSeconds)})
+		return
+	}
+	// Границы приходят в секундах с долями: кадр — это 1/25 или 1/30 секунды,
+	// и округлять до целых секунд означало бы терять как раз ту точность,
+	// ради которой всё делается.
+	if h.guard.User(r) == nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "требуется авторизация"})
+		return
+	}
+
+	var fileCameraID *uuid.UUID
+	if err := h.db.QueryRow(r.Context(),
+		`SELECT camera_id FROM recordings WHERE file_path = $1 LIMIT 1`, path).Scan(&fileCameraID); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "recording file not found"})
+		return
+	}
+	if fileCameraID == nil || !h.guard.Allows(r, *fileCameraID) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "recording file not found"})
+		return
+	}
+
+	if !strings.HasPrefix(path, "local:") {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error": "вырезка фрагмента из хранилища MinIO пока не поддерживается"})
+		return
+	}
+	full, err := service.LocalRecordingPath(path)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid path"})
+		return
+	}
+	if _, err := os.Stat(full); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "recording file not found"})
+		return
+	}
+
+	tmp, err := os.CreateTemp("", "nvr-clip-*.mp4")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "не удалось создать временный файл"})
+		return
+	}
+	tmpName := tmp.Name()
+	tmp.Close()
+	defer os.Remove(tmpName)
+
+	// Полторы секунды запаса до начала: столько ffmpeg декодирует, чтобы
+	// точно встать на нужный кадр, а лишнее отбрасывается вторым -ss.
+	const preroll = 1.5
+	start := from
+	seek := 0.0
+	if start > preroll {
+		seek = start - preroll
+	}
+	dur := to - from
+
+	// Общий предел на всю операцию: страховка от зависшего ffmpeg.
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "ffmpeg",
+		"-hide_banner", "-loglevel", "error",
+		"-ss", fmt.Sprintf("%.3f", seek),
+		"-i", full,
+		"-ss", fmt.Sprintf("%.3f", start-seek),
+		"-t", fmt.Sprintf("%.3f", dur),
+		"-map", "0:v:0", "-map", "0:a:0?",
+		// libx264 veryfast — компромисс: вырезка секундного фрагмента
+		// занимает меньше секунды, а качество не хуже исходного при crf 20.
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+		"-c:a", "aac", "-b:a", "96k",
+		"-movflags", "+faststart",
+		"-y", tmpName,
+	)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		log.Error().Err(err).Str("stderr", stderr.String()).Msg("вырезка фрагмента не удалась")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "ffmpeg не смог вырезать фрагмент"})
+		return
+	}
+
+	info, err := os.Stat(tmpName)
+	if err != nil || info.Size() == 0 {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "пустой фрагмент"})
+		return
+	}
+
+	name := recordingFileName(q.Get("name"))
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
+	// ServeFile отдаст файл целиком и не даст браузеру кешировать его как
+	// статику: имя временного файла одноразовое.
+	http.ServeFile(w, r, tmpName)
+}
+
+// recordingFileName оставляет в имени файла только безопасные символы.
 func recordingFileName(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

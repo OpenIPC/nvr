@@ -2241,6 +2241,60 @@ export const recordingsAPI = {
     a.click()
     a.remove()
   },
+
+  /**
+   * Ссылка на вырезанный фрагмент записи.
+   *
+   * from и to — секунды от начала записи, с долями: кадр это 1/25 или
+   * 1/30 секунды, и округление до целых секунд потеряло бы как раз ту
+   * точность, ради которой фрагмент вырезается.
+   *
+   * Сервер режет ffmpeg с перекодированием, поэтому границы точные, а не
+   * по ключевым кадрам.
+   */
+  clipUrl: (filePath: string, from: number, to: number, name: string) => {
+    const params = new URLSearchParams({
+      path: filePath,
+      from: from.toFixed(3),
+      to: to.toFixed(3),
+      name,
+    })
+    const token = authToken()
+    if (token) params.set('token', token)
+    return `/api/v1/recordings/clip?${params.toString()}`
+  },
+
+  /**
+   * Скачивание фрагмента.
+   *
+   * В отличие от целой записи фрагмент загружается через fetch: он короткий
+   * (секунды), а ответ нужно проверить — сервер может отказать (фрагмент
+   * длиннее предела, файл в MinIO). Со ссылкой в <a download> ошибка
+   * выглядела бы как «ничего не скачалось».
+   */
+  downloadClip: async (filePath: string, from: number, to: number, name: string) => {
+    const resp = await fetch(recordingsAPI.clipUrl(filePath, from, to, name))
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`
+      try {
+        const body = await resp.json()
+        if (body && typeof body.error === 'string') detail = body.error
+      } catch {
+        // Тело не JSON — оставляем код ответа.
+      }
+      throw new Error(detail)
+    }
+    const blob = await resp.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    a.rel = 'noopener'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 10000)
+  },
 }
 
 /** Одно найденное событие при поиске по описанию. */

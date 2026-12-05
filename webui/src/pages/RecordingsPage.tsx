@@ -1161,6 +1161,41 @@ export default function RecordingsPage() {
     )
   }, [toast, t])
 
+  /**
+   * Вырезает фрагмент между двумя отмеченными кадрами.
+   *
+   * Границы приходят в секундах от начала записи с долями: их поставил плеер
+   * по времени кадров, а не по целым секундам. Сервер режет ffmpeg с
+   * перекодированием, поэтому фрагмент начинается ровно с отмеченного кадра.
+   *
+   * Имя файла — камера и НАСТЕННЫЕ часы начала и конца фрагмента: по нему
+   * потом видно, что внутри, без открытия.
+   */
+  const saveClipFragment = useCallback(async (
+    from: number, to: number,
+  ) => {
+    const item = playing?.item
+    if (!item?.file_path) {
+      toast.error(t('recordingsPage.noFile'))
+      return
+    }
+    const pad = (n: number) => String(Math.floor(n)).padStart(2, '0')
+    const clock = (offset: number) => {
+      const d = new Date(new Date(item.start_time).getTime() + offset * 1000)
+      return `${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`
+    }
+    const cam = (item.camera_name || t('recordingsPage.cameraFallback'))
+      .replace(/[\\/:*?"<>|]/g, '_')
+    const name = `${cam}_${clock(from)}_${clock(to)}.mp4`
+    try {
+      await recordingsAPI.downloadClip(item.file_path, from, to, name)
+      toast.success(t('recordingsPage.clipSaved'))
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      toast.error(t('recordingsPage.clipSaveFailed', { error: msg }))
+    }
+  }, [playing, toast, t])
+
   // Детекции за время записи: их запрашиваем один раз, а по ходу
   // воспроизведения остаётся показать нужные. Ограничение в 100 событий —
   // защита от длинной записи: важнее не затормозить интерфейс, чем показать
@@ -1981,6 +2016,7 @@ export default function RecordingsPage() {
                 onPrev={adjacentClip(-1)}
                 onNext={adjacentClip(1)}
                 onDownload={() => exportClip(playing.item)}
+                onSaveClip={saveClipFragment}
               />
             </div>
           )}

@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import type { DetectionEvent } from '../api/client'
 import ArchiveDetectionOverlay from './ArchiveDetectionOverlay'
-import ArchiveFilmstrip from './ArchiveFilmstrip'
+import ArchiveFilmstrip, { FilmstripModal } from './ArchiveFilmstrip'
 
 /**
  * Плеер архивной записи.
@@ -52,6 +52,11 @@ interface Props {
    * Пусто — сохраним «cadr_<время>.jpg», это лучше, чем ничего.
    */
   fileNameBase?: string
+  /**
+   * Вырезать и сохранить фрагмент между двумя отмеченными кадрами.
+   * Границы — секунды от начала записи, с долями секунды.
+   */
+  onSaveClip?: (fromSec: number, toSec: number) => Promise<void> | void
 }
 
 /** Шаг перемотки кнопками и стрелками клавиатуры, секунды. */
@@ -96,6 +101,20 @@ function fmtClock(totalSeconds: number): string {
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
 }
 
+/**
+ * Секунды в «мм:сс,дд» — для границ фрагмента.
+ *
+ * Обычный fmtClock округляет до целых секунд, а фрагмент по кадрам живёт в
+ * десятых: «00:04 — 00:05» при длине 0,12 с читается как ошибка.
+ */
+function fmtClockFine(totalSeconds: number): string {
+  if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return '00:00,00'
+  const s = Math.floor(totalSeconds % 60)
+  const m = Math.floor(totalSeconds / 60)
+  const frac = Math.round((totalSeconds - Math.floor(totalSeconds)) * 100)
+  return `${pad(m)}:${pad(s)},${pad(frac)}`
+}
+
 /** Время на записи: начало плюс позиция, по местным часам. */
 function fmtWallClock(startMs: number, offsetSec: number): string {
   if (!Number.isFinite(startMs)) return '—'
@@ -132,6 +151,7 @@ export default function ArchivePlayer({
   onNext,
   onDownload,
   fileNameBase,
+  onSaveClip,
 }: Props) {
   const { t } = useTranslation()
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -158,6 +178,15 @@ export default function ArchivePlayer({
   const frameTimeRef = useRef(0)
   // Разницы времён соседних кадров: по медиане получаем длительность кадра.
   const frameDeltasRef = useRef<number[]>([])
+
+  // Границы фрагмента, отмеченные по кадрам: начало и конец, секунды от
+  // начала записи. Храним именно времена кадров, а не «позицию ползунка»:
+  // фрагмент должен начинаться с того кадра, который оператор видел.
+  const [markA, setMarkA] = useState<number | null>(null)
+  const [markB, setMarkB] = useState<number | null>(null)
+  const [savingClip, setSavingClip] = useState(false)
+  // Раскрытая лента кадров на весь экран.
+  const [bigStrip, setBigStrip] = useState(false)
 
   const startMs = useMemo(() => new Date(startTime).getTime(), [startTime])
 
@@ -273,6 +302,49 @@ export default function ArchivePlayer({
       setTimeout(() => URL.revokeObjectURL(url), 10000)
     }, 'image/jpeg', 0.92)
   }, [current, startMs, fileNameBase])
+
+  /**
+   * Время текущего кадра, секунды от начала записи.
+   *
+   * Именно кадра, а не currentTime: после перемотки браузер показывает кадр
+   * левее цели, и «начало фрагмента» уехало бы на полкадра вперёд.
+   */
+  const currentFrameTime = useCallback(() => {
+    const v = videoRef.current
+    const f = frameSecRef.current
+    const anchor = frameTimeRef.current
+    if (!v) return 0
+    return Math.abs(anchor - v.currentTime) < f * 6 ? anchor : v.currentTime
+  }, [])
+
+  const markStart = useCallback(() => {
+    setMarkA(currentFrameTime())
+  }, [currentFrameTime])
+
+  const markEnd = useCallback(() => {
+    setMarkB(currentFrameTime())
+  }, [currentFrameTime])
+
+  const clearMarks = useCallback(() => {
+    setMarkA(null)
+    setMarkB(null)
+  }, [])
+
+  // Границы в правильном порядке: оператор может отметить конец раньше
+  // начала, и это не ошибка — тогда просто меняем их местами.
+  const clipFrom = markA != null && markB != null ? Math.min(markA, markB) : null
+  const clipTo = markA != null && markB != null ? Math.max(markA, markB) : null
+  const clipValid = clipFrom != null && clipTo != null && clipTo - clipFrom >= frameSec
+
+  const saveClip = useCallback(async () => {
+    if (!onSaveClip || !clipValid || clipFrom == null || clipTo == null) return
+    setSavingClip(true)
+    try {
+      await onSaveClip(clipFrom, clipTo)
+    } finally {
+      setSavingClip(false)
+    }
+  }, [onSaveClip, clipValid, clipFrom, clipTo])
 
   const toggleFullscreen = useCallback(() => {
     const box = boxRef.current
@@ -400,6 +472,19 @@ export default function ArchivePlayer({
         case 'S':
           saveFrame()
           break
+        // I и O — начало и конец фрагмента, как в монтажных программах.
+        case 'i':
+        case 'I':
+          markStart()
+          break
+        case 'o':
+        case 'O':
+          markEnd()
+          break
+        case 'x':
+        case 'X':
+          clearMarks()
+          break
         case 'f':
         case 'F':
           toggleFullscreen()
@@ -414,7 +499,8 @@ export default function ArchivePlayer({
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [togglePlay, seekBy, stepFrame, saveFrame, toggleFullscreen, onClose, revealControls])
+  }, [togglePlay, seekBy, stepFrame, saveFrame, markStart, markEnd, clearMarks,
+      toggleFullscreen, onClose, revealControls])
 
   // Громкость и скорость применяем к самому элементу: React не управляет
   // ими через атрибуты после загрузки.
@@ -570,6 +656,7 @@ export default function ArchivePlayer({
             centerSec={current}
             duration={duration}
             onPick={(sec) => seekTo(sec)}
+            onExpand={() => setBigStrip(true)}
           />
         )}
 
@@ -627,6 +714,25 @@ export default function ArchivePlayer({
             />
           ))}
 
+          {/* Выделенный фрагмент: полоса между отмеченными кадрами. Видно,
+              что именно уйдёт в файл, ещё до нажатия «сохранить». */}
+          {clipFrom != null && clipTo != null && duration > 0 && (
+            <div
+              style={{
+                position: 'absolute',
+                left: `${(clipFrom / duration) * 100}%`,
+                width: `${Math.max(0.4, ((clipTo - clipFrom) / duration) * 100)}%`,
+                top: 2,
+                height: 14,
+                background: 'rgba(255,214,10,0.28)',
+                borderLeft: '2px solid #ffd60a',
+                borderRight: '2px solid #ffd60a',
+                borderRadius: 2,
+                pointerEvents: 'none',
+              }}
+            />
+          )}
+
           {/* Ползунок текущей позиции. */}
           <div
             style={{
@@ -673,6 +779,45 @@ export default function ArchivePlayer({
             <ChevronRight size={13} />
           </button>
 
+          {/* Фрагмент по двум кадрам. Отметки ставятся по времени кадра, а
+              не по позиции перемотки, поэтому и вырезается ровно то, что
+              оператор видел. */}
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={markStart}
+            title={t('recordingsPage.playerMarkStart')}
+            style={{ color: markA != null ? '#ffd60a' : undefined }}
+          >
+            A
+          </button>
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={markEnd}
+            title={t('recordingsPage.playerMarkEnd')}
+            style={{ color: markB != null ? '#ffd60a' : undefined }}
+          >
+            B
+          </button>
+          {(markA != null || markB != null) && (
+            <button
+              className="btn btn-outline btn-sm"
+              onClick={clearMarks}
+              title={t('recordingsPage.playerMarkClear')}
+            >
+              <X size={13} />
+            </button>
+          )}
+          {onSaveClip && clipValid && (
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={() => void saveClip()}
+              disabled={savingClip}
+              title={t('recordingsPage.playerSaveClip')}
+            >
+              {savingClip ? '…' : t('recordingsPage.playerSaveClipShort')}
+            </button>
+          )}
+
           {/* Два времени рядом: позиция в записи и настенные часы. Второе
               нужно, чтобы сопоставить кадр с журналом событий. */}
           <span style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
@@ -687,6 +832,16 @@ export default function ArchivePlayer({
                 n: Math.round(current / frameSec) + 1,
               })}
             </span>
+            {/* Границы фрагмента: что именно уйдёт в файл. */}
+            {clipFrom != null && clipTo != null && (
+              <span style={{ color: '#ffd60a', marginLeft: 8 }}>
+                {t('recordingsPage.clipRange', {
+                  from: fmtClockFine(clipFrom),
+                  to: fmtClockFine(clipTo),
+                  sec: Math.round((clipTo - clipFrom) * 100) / 100,
+                })}
+              </span>
+            )}
           </span>
 
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -723,6 +878,30 @@ export default function ArchivePlayer({
           </div>
         </div>
       </div>
+
+      {/* Полноэкранная лента: вся запись сеткой кадров, для длинных участков. */}
+      {bigStrip && (
+        <FilmstripModal
+          src={src}
+          centerSec={current}
+          duration={duration}
+          markA={markA}
+          markB={markB}
+          onPick={(sec) => {
+            seekTo(sec)
+            setBigStrip(false)
+          }}
+          onMarkStart={(sec) => {
+            setMarkA(sec)
+            seekTo(sec)
+          }}
+          onMarkEnd={(sec) => {
+            setMarkB(sec)
+            seekTo(sec)
+          }}
+          onClose={() => setBigStrip(false)}
+        />
+      )}
     </div>
   )
 }

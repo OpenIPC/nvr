@@ -345,7 +345,7 @@ cameras and working with the archive.
 | **Viewing** | Live video over MSE/WebRTC, switching the main and sub stream, pause, sound |
 | **Calls** | Intercom: the line is pinned to the account, calls to subscribers and groups, answering in the background and on the lock screen |
 | **Missed** | The server's log of unanswered calls: who called, where, when and how it ended. The daily counter is visible on the main screen |
-| **Archive** | A list of recordings with a filter by camera, a built-in player with seeking and **frame-by-frame stepping** (one frame back/forward, frame number, Shift+←/→ and comma/period, a filmstrip around the current spot, saving the current frame as JPEG), loading more on scroll. The reason for the recording is visible at once: plate, face, object |
+| **Archive** | A list of recordings with a filter by camera, a built-in player with seeking and **frame-by-frame stepping** (one frame back/forward, frame number, Shift+←/→ and comma/period, a filmstrip around the current spot, saving the current frame as JPEG, a fragment between two frames cut with frame accuracy), loading more on scroll. The reason for the recording is visible at once: plate, face, object |
 
 | Servers | Cameras | Archive: plates | Archive: objects |
 |---|---|---|---|
