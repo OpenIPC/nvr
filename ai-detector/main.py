@@ -866,6 +866,75 @@ async def main():
 
         logger.info(f"[{camera_id[:8]}] распознано {kind}: {len(probes)}")
 
+    async def publish_tracks(nc, camera_id, raw_events, face_probes,
+                             plate_probes, frame_size):
+        """Публикует все рамки текущего кадра отдельным каналом.
+
+        Зачем отдельно от событий. События пишутся эпизодами: один раз на
+        появление объекта (иначе стоящий человек давал бы событие четыре
+        раза в секунду). Из-за этого наложение поверх видео по событиям
+        показывало рамку один раз за весь проход человека через кадр — то
+        есть почти никогда, а если и показывало, то с опозданием на
+        сохранение события.
+
+        Здесь же уходят все рамки, которые есть в кадре сейчас: объекты
+        трекера, найденные лица и номера. Это и есть несколько триггеров
+        в одном кадре — человек и его лицо, машина и её номер показываются
+        одновременно, а не вытесняют друг друга по приоритету.
+        """
+        if frame_size is None:
+            return
+
+        boxes = []
+        for ev in raw_events or []:
+            bbox = ev.get("bbox")
+            if not bbox:
+                continue
+            boxes.append({
+                "class": ev.get("object_class"),
+                "track_id": ev.get("track_id"),
+                "conf": round(float(ev.get("confidence") or 0.0), 3),
+                "bbox": bbox,
+            })
+        for probe in face_probes or []:
+            bbox = getattr(probe, "bbox", None)
+            if not bbox:
+                continue
+            boxes.append({
+                "class": "face",
+                "conf": round(float(getattr(probe, "det_score", 0.0) or 0.0), 3),
+                "bbox": bbox,
+            })
+        for probe in plate_probes or []:
+            # Рамка номера, прочитанного по вырезанной зоне, задана в
+            # координатах этой зоны и на полный кадр не переносится.
+            # Такие номера идут отдельным конвейером (cameras.*.plate_frame)
+            # и в этот список не попадают.
+            bbox = getattr(probe, "bbox", None)
+            if not bbox:
+                continue
+            boxes.append({
+                "class": "plate",
+                "conf": round(float(getattr(probe, "confidence", 0.0) or 0.0), 3),
+                "bbox": bbox,
+                "text": getattr(probe, "text", "") or "",
+            })
+
+        if not boxes:
+            # Пустой кадр не публикуем: клиент гасит рамки сам по устареванию,
+            # а поток пустых сообщений только занимал бы сеть.
+            return
+
+        payload = {
+            "camera_id": camera_id,
+            "timestamp": time.time(),
+            "frame_w": frame_size[0],
+            "frame_h": frame_size[1],
+            "boxes": boxes,
+        }
+        await nc.publish(f"cameras.{camera_id}.tracks",
+                         json.dumps(payload).encode())
+
     # Очередь пакетной обработки и её настройки.
     #
     # BATCH_SIZE=1 по умолчанию: поведение прежнее, кадр за кадром. Пакет
@@ -1202,8 +1271,7 @@ async def main():
             return out
 
         async def emit(with_snapshot: bool):
-            snapshot_b64 = None
-            # Откуда взят снимок: "full" — основной поток, "detection" —
+            snapshot_b64 = None            # Откуда взят снимок: "full" — основной поток, "detection" —
             # кадр детекции. Пишется в метаданные события, чтобы после
             # обновления было видно, как часто срабатывает откат.
             snapshot_source = None
@@ -1244,6 +1312,13 @@ async def main():
                     if jpeg:
                         snapshot_b64 = base64.b64encode(jpeg).decode("ascii")
                         snapshot_source = "detection"
+
+            # Живые рамки кадра — своим каналом, не через события.
+            # События пишутся эпизодами (раз на появление объекта), и
+            # наложение по ним показывало рамку один раз за проход
+            # человека через кадр — почти никогда.
+            await publish_tracks(nc, camera_id, raw_events, face_probes,
+                                 plate_probes, frame_size)
 
             if events:
                 # Векторы кадров для поиска по смыслу. Считаем пакетом:

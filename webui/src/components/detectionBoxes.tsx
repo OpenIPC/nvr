@@ -22,6 +22,11 @@ export const CLASS_KEYS: Record<string, string> = {
   cat: 'detectionPanel.classCat',
   backpack: 'detectionPanel.classBackpack',
   suitcase: 'detectionPanel.classSuitcase',
+  // Лицо и номер приходят от движка распознавания: это не классы YOLO, но
+  // рисуются той же рамкой — объект, лицо и номер бывают в кадре
+  // одновременно, и оператор должен видеть все три.
+  face: 'detectionPanel.classFace',
+  plate: 'detectionPanel.classPlate',
 }
 
 /** Цвет рамки по классу: человек и транспорт различаются с одного взгляда. */
@@ -34,6 +39,8 @@ export const CLASS_COLORS: Record<string, string> = {
   truck: '#0a84ff',
   dog: '#ff9f0a',
   cat: '#ff9f0a',
+  face: '#af52de',
+  plate: '#ff9500',
 }
 
 /** Рамка события, готовая к отрисовке в долях кадра. */

@@ -82,6 +82,9 @@ type DetectionSubscriber struct {
 	// captioner — описания событий зрячей моделью. nil допустим: подписи
 	// выключены, и событие сохраняется без описания.
 	captioner CaptionSink
+	// tracks — последние рамки кадра по камерам. Из них рисуется наложение
+	// поверх видео: события пишутся эпизодами и для наложения не годятся.
+	tracks *live.TrackStore
 }
 
 // CaptionSink принимает кадры событий на текстовое описание.
@@ -164,6 +167,15 @@ func (s *DetectionSubscriber) WithRecording(rec EventRecorder) *DetectionSubscri
 // WithSavedSearch подключает сохранённые поиски.
 func (s *DetectionSubscriber) WithSavedSearch(matcher SavedSearchMatcher) *DetectionSubscriber {
 	s.savedSearch = matcher
+	return s
+}
+
+// WithTracks подключает хранилище живых рамок кадра.
+//
+// Без него наложение в живом просмотре работает по событиям — как раньше:
+// рамка появляется один раз за появление объекта, с задержкой.
+func (s *DetectionSubscriber) WithTracks(store *live.TrackStore) *DetectionSubscriber {
+	s.tracks = store
 	return s
 }
 
@@ -291,7 +303,73 @@ func (s *DetectionSubscriber) Start(ctx context.Context) error {
 	}
 
 	log.Info().Msg("audio subscriber started (cameras.*.audio)")
+
+	// Живые рамки кадра: их рисует наложение в просмотре. Отдельная тема,
+	// потому что частота другая — кадры детекции идут несколько раз в
+	// секунду, а события пишутся эпизодами.
+	if s.tracks != nil {
+		if _, err := s.nc.Subscribe("cameras.*.tracks", s.saveTracks); err != nil {
+			return err
+		}
+		log.Info().Msg("tracks subscriber started (cameras.*.tracks)")
+	}
+
 	return nil
+}
+
+// saveTracks раскладывает рамки кадра по камерам.
+//
+// Ошибки разбора только пишутся в журнал: рамки — украшение поверх видео,
+// и сбой в них не должен влиять ни на события, ни на запись.
+func (s *DetectionSubscriber) saveTracks(msg *nats.Msg) {
+	var frame struct {
+		CameraID  string  `json:"camera_id"`
+		Timestamp float64 `json:"timestamp"`
+		FrameW    int     `json:"frame_w"`
+		FrameH    int     `json:"frame_h"`
+		Boxes     []struct {
+			Class   string  `json:"class"`
+			TrackID int     `json:"track_id"`
+			Conf    float64 `json:"conf"`
+			BBox    struct {
+				X float64 `json:"x"`
+				Y float64 `json:"y"`
+				W float64 `json:"w"`
+				H float64 `json:"h"`
+			} `json:"bbox"`
+			Text string `json:"text"`
+		} `json:"boxes"`
+	}
+	if err := json.Unmarshal(msg.Data, &frame); err != nil {
+		log.Debug().Err(err).Msg("рамки кадра: не разобраны")
+		return
+	}
+	if frame.CameraID == "" || len(frame.Boxes) == 0 {
+		return
+	}
+
+	boxes := make([]live.TrackBox, 0, len(frame.Boxes))
+	for _, box := range frame.Boxes {
+		if box.Class == "" {
+			continue
+		}
+		boxes = append(boxes, live.TrackBox{
+			Class: box.Class, TrackID: box.TrackID, Conf: box.Conf,
+			X: box.BBox.X, Y: box.BBox.Y, W: box.BBox.W, H: box.BBox.H,
+			Text: box.Text,
+		})
+	}
+	timestamp := time.Now()
+	if frame.Timestamp > 0 {
+		timestamp = time.Unix(int64(frame.Timestamp), 0)
+	}
+	s.tracks.Put(live.TracksSnapshot{
+		CameraID: frame.CameraID,
+		Time:     timestamp,
+		FrameW:   frame.FrameW,
+		FrameH:   frame.FrameH,
+		Boxes:    boxes,
+	})
 }
 
 // AudioEventMessage — событие от детектора звука.

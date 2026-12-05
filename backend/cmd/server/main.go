@@ -153,6 +153,9 @@ func main() {
 	// и приём событий СКУД, и она же передаётся в роутер для потока.
 	// Источники не знают, кто слушает, а клиенты — откуда пришло событие.
 	liveHub := live.NewHub()
+	// Последние рамки кадра по камерам: наложение в просмотре рисуется
+	// по ним, а не по событиям (события пишутся эпизодами).
+	trackStore := live.NewTrackStore()
 
 	// NATS Detection Subscriber (сохраняет AI детекции в БД)
 	// Объявлен заранее: хранилище снимков появится после инициализации MinIO.
@@ -173,6 +176,8 @@ func main() {
 				}
 			}()
 			detSubscriber = detSub
+			// Живые рамки кадра: наложение в просмотре рисуется по ним.
+			detSubscriber.WithTracks(trackStore)
 		}
 	}
 
@@ -770,6 +775,7 @@ func main() {
 		CardCapture:      cardCapture,
 		ACSPlanSvc:       acsPlanSvc,
 		LiveHub:          liveHub,
+		TrackStore:       trackStore,
 		SwitchSvc:        switchSvc,
 		CameraAPISvc:     cameraAPISvc,
 		FirmwareSvc:      firmwareSvc,

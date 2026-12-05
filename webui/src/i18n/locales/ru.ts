@@ -1404,6 +1404,8 @@ export default {
     classTruck: 'Грузовики',
     classDog: 'Собаки',
     classCat: 'Кошки',
+    classFace: 'Лицо',
+    classPlate: 'Номер',
     classBackpack: 'Рюкзаки',
     classSuitcase: 'Чемоданы',
     noClasses: 'Не выбран ни один класс — события создаваться не будут',

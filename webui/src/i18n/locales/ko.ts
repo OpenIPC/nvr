@@ -1269,6 +1269,8 @@ export default {
     classTruck: '화물차',
     classDog: '개',
     classCat: '고양이',
+    classFace: '얼굴',
+    classPlate: '번호판',
     classBackpack: '배낭',
     classSuitcase: '여행 가방',
     noClasses: '선택된 클래스가 없습니다. 이벤트가 만들어지지 않습니다',

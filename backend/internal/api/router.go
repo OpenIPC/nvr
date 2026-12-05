@@ -60,6 +60,9 @@ type RouterConfig struct {
 	// Передаётся сюда, а не создаётся внутри: в неё публикуют события
 	// источники вне роутера — подписчик детекций, служба здоровья камер.
 	LiveHub *live.Hub
+	// TrackStore — последние рамки кадра по камерам: из них рисуется
+	// наложение в живом просмотре. nil допустим: тогда рамок нет.
+	TrackStore *live.TrackStore
 	// SwitchSvc — PoE-коммутаторы: питание портов и мониторинг.
 	//
 	// Отдельный сервис, а не часть камер: коммутатор живёт сам по себе
@@ -273,6 +276,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	// (долгоживущий HTTP-ответ) и своя проверка токена.
 	liveH := handlers.NewLiveHandler(cfg.LiveHub, tokenAuth, userSvc)
 	liveH = liveH.WithAPIKeys(apiKeySvc)
+	liveH = liveH.WithTracks(cfg.TrackStore)
 	// Коммутаторы: питание портов и мониторинг.
 	switchH := handlers.NewSwitchHandler(cfg.SwitchSvc)
 	// Доступ к камерам по их собственным протоколам.
@@ -470,6 +474,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		// заголовок Authorization, поэтому токен приходит параметром,
 		// а право проверяет сам обработчик. Тот же приём, что у снимков.
 		r.Get("/events/stream", liveH.Stream)
+		// Живые рамки кадра для наложения поверх видео. Отдельный поток:
+		// события пишутся эпизодами, а рамки нужны каждый кадр.
+		r.Get("/cameras/{id}/tracks", liveH.Tracks)
 
 		// Снимок события детекции — тоже вне JWT-группы: показывается
 		// в теге <img> без возможности передать заголовок.

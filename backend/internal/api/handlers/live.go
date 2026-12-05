@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/jwtauth/v5"
 	"github.com/google/uuid"
 	"github.com/nvr/backend/internal/domain"
@@ -52,6 +53,9 @@ type LiveHandler struct {
 	// поток отдавал тревоги со ВСЕХ камер любому, кому разрешён журнал —
 	// и «скрытая» камера всплывала названием в событии.
 	guard *AccessGuard
+	// tracks — последние рамки кадра по камерам. nil допустим: тогда
+	// поток рамок отвечает «недоступно», а просмотр живёт без наложения.
+	tracks *live.TrackStore
 }
 
 // WithAPIKeys подключает проверку ключей доступа в потоке событий.
@@ -67,6 +71,12 @@ func NewLiveHandler(hub *live.Hub, tokenAuth *jwtauth.JWTAuth, users *service.Us
 // WithGuard подключает проверку доступа к камерам и контроллерам СКУД.
 func (h *LiveHandler) WithGuard(guard *AccessGuard) *LiveHandler {
 	h.guard = guard
+	return h
+}
+
+// WithTracks подключает хранилище живых рамок кадра.
+func (h *LiveHandler) WithTracks(store *live.TrackStore) *LiveHandler {
+	h.tracks = store
 	return h
 }
 
@@ -282,4 +292,134 @@ func (h *LiveHandler) Publish(ev live.Event) {
 		return
 	}
 	h.hub.Publish(ev)
+}
+
+// tracksPoll — как часто поток проверяет, не появились ли новые рамки.
+//
+// Сто пятьдесят миллисекунд: кадры детекции приходят реже (четыре раза в
+// секунду), и опрос чаще просто будил бы горутину впустую. При этом
+// задержка на экране остаётся незаметной — объект движется плавно за счёт
+// самого видео, а рамка «догоняет» его в пределах одного кадра.
+const tracksPoll = 150 * time.Millisecond
+
+// tracksStale — через сколько набор рамок считается устаревшим.
+//
+// Кадры детекции идут непрерывно, пока в поле зрения кто-то есть. Если
+// рамок нет полторы секунды, объект ушёл, и рамку надо погасить: держать
+// её до следующего события значило бы показывать призрак.
+const tracksStale = 1500 * time.Millisecond
+
+// Tracks отдаёт поток живых рамок кадра.
+//
+// GET /api/v1/cameras/{id}/tracks?token=...
+//
+// Зачем отдельный поток, а не поля в событиях. События пишутся эпизодами:
+// одно на появление объекта. Наложение поверх видео по событиям показывало
+// рамку один раз за весь проход человека через кадр — то есть почти никогда,
+// а если показывало, то с задержкой на сохранение события. Детектор знает
+// рамки каждого кадра, и здесь они отдаются без записи в базу.
+//
+// Транспорт тот же SSE, что у потока событий: односторонний канал, обычный
+// HTTP-ответ, читается браузером, клиентом и телефоном без библиотек.
+func (h *LiveHandler) Tracks(w http.ResponseWriter, r *http.Request) {
+	if h.tracks == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "поток рамок недоступен",
+		})
+		return
+	}
+
+	cameraID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid camera id"})
+		return
+	}
+
+	if _, ok := h.authorize(r); !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "требуется авторизация"})
+		return
+	}
+	// Рамки — это картинка с камеры: тот же доступ, что и на просмотр.
+	if !h.guard.Allows(r, cameraID) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "нет доступа к камере"})
+		return
+	}
+
+	controller := http.NewResponseController(w)
+	// Поток живёт, пока открыт просмотр, — срок записи снимаем, иначе
+	// соединение рвалось бы каждые полминуты.
+	if err := controller.SetWriteDeadline(time.Time{}); err != nil {
+		log.Warn().Err(err).Msg("поток рамок: не удалось снять срок записи")
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	// nginx копит ответ в буфере: без этого заголовка рамки пришли бы
+	// пачкой через несколько секунд, то есть с той же задержкой, от которой
+	// мы уходим.
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	flush := func() {
+		if err := controller.Flush(); err != nil {
+			log.Debug().Err(err).Msg("поток рамок: не удалось отправить")
+		}
+	}
+
+	key := cameraID.String()
+	lastVersion := uint64(0)
+	cleared := true
+	poll := time.NewTicker(tracksPoll)
+	defer poll.Stop()
+	keepAlive := time.NewTicker(liveKeepAlive)
+	defer keepAlive.Stop()
+
+	// Сразу отдаём то, что уже есть: иначе первый кадр пришёл бы через
+	// полторы секунды молчания, и это выглядело бы как «рамки не работают».
+	if snapshot, ok := h.tracks.Get(key); ok {
+		if data, err := json.Marshal(snapshot); err == nil {
+			fmt.Fprintf(w, "event: tracks\ndata: %s\n\n", data)
+			lastVersion = snapshot.Version
+			cleared = false
+			flush()
+		}
+	}
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepAlive.C:
+			fmt.Fprint(w, ": keep-alive\n\n")
+			flush()
+		case <-poll.C:
+			snapshot, ok := h.tracks.Get(key)
+			if !ok {
+				continue
+			}
+			if snapshot.Version == lastVersion {
+				// Новых рамок нет. Если последние устарели — гасим их один раз.
+				if !cleared && time.Since(snapshot.Time) > tracksStale {
+					stale := live.TracksSnapshot{
+						CameraID: key, Time: time.Now(),
+						FrameW: snapshot.FrameW, FrameH: snapshot.FrameH,
+						Boxes: []live.TrackBox{},
+					}
+					if data, err := json.Marshal(stale); err == nil {
+						fmt.Fprintf(w, "event: tracks\ndata: %s\n\n", data)
+						cleared = true
+						flush()
+					}
+				}
+				continue
+			}
+			lastVersion = snapshot.Version
+			cleared = false
+			if data, err := json.Marshal(snapshot); err == nil {
+				fmt.Fprintf(w, "event: tracks\ndata: %s\n\n", data)
+				flush()
+			}
+		}
+	}
 }

@@ -1383,6 +1383,8 @@ export default {
     classTruck: 'Trucks',
     classDog: 'Dogs',
     classCat: 'Cats',
+    classFace: 'Face',
+    classPlate: 'Plate',
     classBackpack: 'Backpacks',
     classSuitcase: 'Suitcases',
     noClasses: 'No class is selected — no events will be created',

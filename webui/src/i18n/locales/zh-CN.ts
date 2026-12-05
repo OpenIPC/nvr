@@ -1250,6 +1250,8 @@ export default {
     classTruck: '货车',
     classDog: '狗',
     classCat: '猫',
+    classFace: '人脸',
+    classPlate: '号牌',
     classBackpack: '背包',
     classSuitcase: '行李箱',
     noClasses: '没有选中任何类别——不会产生事件',
