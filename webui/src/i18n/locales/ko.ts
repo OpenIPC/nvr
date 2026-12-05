@@ -1021,6 +1021,18 @@ export default {
     plateMergeAction: '병합 ({{count}})',
     plateMergeDone: '병합된 기록: {{count}}, 옮긴 화면: {{events}}',
     plateMergeFailed: '번호판 기록을 병합하지 못했습니다',
+    cameraThresholdsSection: '카메라별 임계값',
+    cameraThresholdsHint:
+      '카메라마다 각도와 조명이 다릅니다. 어떤 카메라는 정면에 가깝게, 어떤 카메라는 비스듬히 작게 보입니다. 임계값이 하나면 다른 사람을 합치거나 한 사람을 수십 개 그룹으로 나누게 됩니다',
+    cameraThresholdsOpen: '카메라별 설정',
+    cameraThresholdsTitle: '카메라별 인식 임계값',
+    cameraThresholdsIntro:
+      '빈 칸은 공통 설정을 따릅니다. 군집 임계값은 이 카메라의 미확인 얼굴에, 검색 임계값은 이 카메라 화면의 의미 검색에 적용됩니다',
+    cameraThresholdsFace: '얼굴 군집',
+    thCamera: '카메라',
+    cameraThresholdsSearch: '의미 검색',
+    cameraThresholdsSaved: '“{{camera}}” 임계값을 저장했습니다',
+    cameraThresholdsRange: '임계값은 0에서 1 사이의 숫자입니다',
     confirmDeleteFace: '«{{name}}»을(를) 목록에서 삭제할까요?',
     entryDeleted: '기록을 삭제했습니다',
 

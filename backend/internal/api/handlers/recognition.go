@@ -403,6 +403,77 @@ func (h *RecognitionHandler) PlatePhoto(w http.ResponseWriter, r *http.Request) 
 	h.servePhoto(w, r, "plates")
 }
 
+// --- Пороги на камеру ---
+
+// CameraThresholds отдаёт пороги, заданные на камеру.
+//
+// GET /api/v1/recognition/camera-thresholds
+//
+// Отдаются только камеры с переопределением: остальные работают по общим
+// настройкам, и присылать их сюда значило бы заставлять интерфейс
+// догадываться, где настройка есть, а где нет.
+func (h *RecognitionHandler) CameraThresholds(w http.ResponseWriter, r *http.Request) {
+	overrides, err := h.repo.CameraThresholds(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	items := make([]map[string]any, 0, len(overrides))
+	for id, over := range overrides {
+		items = append(items, map[string]any{
+			"camera_id":    id.String(),
+			"face_cluster": over.FaceCluster,
+			"search":       over.Search,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"thresholds": items, "total": len(items)})
+}
+
+// SetCameraThresholds сохраняет пороги одной камеры.
+//
+// PUT /api/v1/recognition/camera-thresholds/{id}
+// {"face_cluster": 0.52, "search": null}
+//
+// Запрос заменяет оба порога целиком, а не дополняет: null означает
+// «как в общих настройках». Так у интерфейса нет способа оставить
+// настройку в неопределённом состоянии («поле не прислали — не трогаем»),
+// из-за которого ползунок и база расходятся.
+func (h *RecognitionHandler) SetCameraThresholds(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+
+	var req struct {
+		FaceCluster *float64 `json:"face_cluster"`
+		Search      *float64 `json:"search"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	for name, value := range map[string]*float64{"face_cluster": req.FaceCluster, "search": req.Search} {
+		if value != nil && (*value < 0 || *value > 1) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "порог " + name + " должен быть в диапазоне 0..1"})
+			return
+		}
+	}
+
+	if err := h.repo.SetCameraThresholds(r.Context(), id, req.FaceCluster, req.Search); err != nil {
+		writeRecognitionError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"camera_id":    id.String(),
+		"face_cluster": req.FaceCluster,
+		"search":       req.Search,
+	})
+}
+
 // --- Настройки распознавания ---
 
 // GetSettings возвращает настройки распознавания лиц и номеров.

@@ -81,12 +81,22 @@ func (h *RecognitionHandler) UnknownFaces(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	clusters := clusterFaces(faces, threshold, limit)
+	// Пороги, заданные на камеру. Ошибка чтения не повод отказывать: без
+	// переопределений список строится по общему порогу, то есть работает
+	// ровно так, как до появления настройки.
+	perCamera, err := h.repo.CameraThresholds(r.Context())
+	if err != nil {
+		log.Warn().Err(err).Msg("неопознанные лица: не удалось прочитать пороги по камерам")
+		perCamera = nil
+	}
+
+	clusters := clusterFaces(faces, threshold, perCamera, limit)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"clusters":    clusters,
-		"total":       len(clusters),
-		"threshold":   threshold,
-		"period_days": days,
+		"clusters":         clusters,
+		"total":            len(clusters),
+		"threshold":        threshold,
+		"cameras_override": len(perCamera),
+		"period_days":      days,
 	})
 }
 
@@ -573,7 +583,14 @@ func (h *RecognitionHandler) backfillFaceName(ctx context.Context,
 // чей представитель похож на него не меньше порога, иначе становится
 // представителем новой. Порог — тот же, что у распознавания: одна и та
 // же мера похожести не должна давать разные ответы в разных местах.
-func clusterFaces(faces []postgres.FaceEvent, threshold float64, limit int) []unknownFaceCluster {
+//
+// Исключение — камера со своим порогом. Ракурс и свет у камер разные, и
+// один порог на всех либо склеивает разных людей на «лёгкой» камере,
+// либо дробит одного человека на «трудной». Поэтому лицо сравнивается с
+// соседом по своей камере её порогом, а с лицом с ДРУГОЙ камеры — общим:
+// чужой ракурс местной настройкой не описывается.
+func clusterFaces(faces []postgres.FaceEvent, threshold float64,
+	perCamera map[uuid.UUID]postgres.CameraThresholds, limit int) []unknownFaceCluster {
 	type group struct {
 		rep      postgres.FaceEvent
 		first    time.Time
@@ -589,7 +606,13 @@ func clusterFaces(faces []postgres.FaceEvent, threshold float64, limit int) []un
 			if len(g.rep.Embedding) != len(face.Embedding) {
 				continue
 			}
-			if float64(vector.Cosine(face.Embedding, g.rep.Embedding)) >= threshold {
+			limit := threshold
+			if face.CameraID == g.rep.CameraID {
+				if over, ok := perCamera[face.CameraID]; ok && over.FaceCluster != nil {
+					limit = *over.FaceCluster
+				}
+			}
+			if float64(vector.Cosine(face.Embedding, g.rep.Embedding)) >= limit {
 				target = g
 				break
 			}

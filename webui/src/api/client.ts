@@ -3473,6 +3473,19 @@ export const recognitionAPI = {
   updateSettings: (data: Partial<RecognitionSettings>) =>
     api.patch<RecognitionSettings>('/settings/recognition', data),
   stats: () => api.get<{ faces: number; plates: number }>('/recognition/stats'),
+  /** Пороги, заданные на камеру: только те, где переопределение есть. */
+  cameraThresholds: () =>
+    api.get<{ thresholds: CameraThreshold[]; total: number }>('/recognition/camera-thresholds'),
+  /** Заменить оба порога камеры; null — вернуть к общим настройкам. */
+  setCameraThresholds: (id: string, data: { face_cluster: number | null; search: number | null }) =>
+    api.put(`/recognition/camera-thresholds/${id}`, data),
+}
+
+/** Пороги распознавания, заданные на одну камеру. */
+export interface CameraThreshold {
+  camera_id: string
+  face_cluster: number | null
+  search: number | null
 }
 
 // --- Движки видеоаналитики ---

@@ -1132,6 +1132,18 @@ export default {
     plateMergeAction: 'Merge ({{count}})',
     plateMergeDone: 'Records merged: {{count}}, frames moved: {{events}}',
     plateMergeFailed: 'Could not merge the plates',
+    cameraThresholdsSection: 'Per-camera thresholds',
+    cameraThresholdsHint:
+      'Angle and light differ between cameras: on one a face is seen straight on and large, on another tilted and small. A single threshold either merges different people or splits one person into dozens of groups',
+    cameraThresholdsOpen: 'Set per camera',
+    cameraThresholdsTitle: 'Per-camera recognition thresholds',
+    cameraThresholdsIntro:
+      'An empty field means the general setting. The clustering threshold applies to unknown faces from this camera. The search threshold applies to this camera’s frames in semantic search',
+    cameraThresholdsFace: 'Face clustering',
+    thCamera: 'Camera',
+    cameraThresholdsSearch: 'Semantic search',
+    cameraThresholdsSaved: 'Thresholds for “{{camera}}” saved',
+    cameraThresholdsRange: 'A threshold is a number from 0 to 1',
     confirmDeleteFace: 'Delete «{{name}}» from the directory?',
     entryDeleted: 'Record deleted',
 

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nvr/backend/internal/llm"
+        "github.com/nvr/backend/internal/repository/postgres"
 	"github.com/nvr/backend/internal/vector"
 	"github.com/rs/zerolog/log"
 )
@@ -325,6 +326,12 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+        // Пороги, заданные на камеру. Косинус CLIP зависит от того, что
+        // вообще попадает в кадр: в тёмном коридоре он ниже, и общий порог
+        // отсекает там всё. Порог из запроса (min_score) сильнее настройки
+        // камеры — оператор, двигающий ползунок, должен видеть эффект.
+        cameraScores := h.cameraSearchThresholds(r.Context())
+
 	// Сколько кандидатов просить у векторной выдачи: страница плюс смещение,
 	// с запасом на отсев по порогу. Верхняя граница держит память и время
 	// ответа, когда порог низкий и подходящих событий тысячи.
@@ -344,7 +351,7 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		if !byName {
 			var vecErr error
 			vectorHits, vecErr = h.vectorHits(r.Context(), windowStart, windowEnd, cameraFilter,
-				model, queryVector, parsed, minScore, calibrated, modelScale, modelBias, want)
+                                model, queryVector, parsed, minScore, cameraScores, calibrated, modelScale, modelBias, want)
 			if vecErr != nil {
 				return nil, vecErr
 			}
@@ -869,12 +876,12 @@ const pgVectorDims = 512
 // не ломается, если индекс не построен.
 func (h *ArchiveSearchHandler) vectorHits(ctx context.Context,
 	from, to time.Time, cameras []uuid.UUID, model string, queryVector []float32,
-	search archiveSearch, minScore float32, calibrated bool, scale, bias float64,
-	want int,
+	search archiveSearch, minScore float32, perCamera searchThresholds,
+	calibrated bool, scale, bias float64, want int,
 ) ([]SemanticResult, error) {
 	if h.pgVectorReady(ctx) && len(queryVector) == pgVectorDims {
 		hits, err := h.pgVectorHits(ctx, from, to, cameras, model, queryVector,
-			search, minScore, calibrated, scale, bias, want)
+			search, minScore, perCamera, calibrated, scale, bias, want)
 		if err == nil && len(hits) > 0 {
 			return hits, nil
 		}
@@ -910,7 +917,7 @@ func (h *ArchiveSearchHandler) vectorHits(ctx context.Context,
 		if calibrated {
 			score = float32(sigmoid(scale*float64(cos) + bias))
 		}
-		if score < minScore {
+		if score < perCamera.threshold(candidate.cameraID, minScore) {
 			continue
 		}
 		hits = append(hits, SemanticResult{
@@ -937,8 +944,8 @@ func (h *ArchiveSearchHandler) vectorHits(ctx context.Context,
 // путает), и дешевле — индекс ищет уже внутри подходящего подмножества.
 func (h *ArchiveSearchHandler) pgVectorHits(ctx context.Context,
 	from, to time.Time, cameras []uuid.UUID, model string, queryVector []float32,
-	search archiveSearch, minScore float32, calibrated bool, scale, bias float64,
-	want int,
+	search archiveSearch, minScore float32, perCamera searchThresholds,
+	calibrated bool, scale, bias float64, want int,
 ) ([]SemanticResult, error) {
 	query := `
 		SELECT e.id, e.camera_id, COALESCE(c.name, ''), e.timestamp,
@@ -995,7 +1002,7 @@ func (h *ArchiveSearchHandler) pgVectorHits(ctx context.Context,
 		if calibrated {
 			score = float32(sigmoid(scale*cos + bias))
 		}
-		if score < minScore {
+		if score < perCamera.threshold(hit.CameraID, minScore) {
 			continue
 		}
 		hit.Timestamp = ts.In(localZone()).Format(time.RFC3339)
@@ -1024,6 +1031,43 @@ func (h *ArchiveSearchHandler) pgVectorReady(ctx context.Context) bool {
 		}
 	})
 	return h.vecOK
+}
+
+// searchThresholds — пороги поиска по смыслу, заданные на камеру.
+//
+// Ключ — UUID камеры строкой: в выдаче камера приходит строкой, и
+// переводить её в UUID на каждой строке незачем.
+type searchThresholds map[string]float32
+
+// threshold возвращает порог для камеры или общий, если камера его не
+// задавала.
+func (s searchThresholds) threshold(cameraID string, fallback float32) float32 {
+	if v, ok := s[cameraID]; ok {
+		return v
+	}
+	return fallback
+}
+
+// cameraSearchThresholds читает пороги поиска по камерам.
+//
+// Ошибка не валит поиск: без переопределений он работает по общему порогу,
+// то есть ровно так, как до появления настройки.
+func (h *ArchiveSearchHandler) cameraSearchThresholds(ctx context.Context) searchThresholds {
+	if h.db == nil {
+		return nil
+	}
+	overrides, err := postgres.CameraThresholdOverrides(ctx, h.db)
+	if err != nil {
+		log.Warn().Err(err).Msg("поиск по смыслу: не удалось прочитать пороги по камерам")
+		return nil
+	}
+	out := make(searchThresholds, len(overrides))
+	for id, over := range overrides {
+		if over.Search != nil {
+			out[id.String()] = float32(*over.Search)
+		}
+	}
+	return out
 }
 
 // semanticCandidate — событие с вектором, ещё без оценки.

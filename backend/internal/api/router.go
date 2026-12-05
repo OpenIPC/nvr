@@ -683,6 +683,12 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/settings/recognition", recogH.GetSettings)
 			r.Patch("/settings/recognition", recogH.UpdateSettings)
 
+			// Пороги распознавания на камеру: ракурс и свет у камер разные,
+			// и один порог на всех либо склеивает людей, либо дробит одного
+			// человека на десятки групп.
+			r.Get("/recognition/camera-thresholds", recogH.CameraThresholds)
+			r.Put("/recognition/camera-thresholds/{id}", recogH.SetCameraThresholds)
+
 			// Движки видеоаналитики: что поднято, на процессоре или на
 			// видеокарте, с какими моделями и порогами. Отдельно от настроек
 			// распознавания: там справочники и правила отбора событий, здесь —

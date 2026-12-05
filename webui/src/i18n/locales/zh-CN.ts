@@ -1005,6 +1005,18 @@ export default {
     plateMergeAction: '合并（{{count}}）',
     plateMergeDone: '已合并记录：{{count}}，转移画面：{{events}}',
     plateMergeFailed: '无法合并号牌记录',
+    cameraThresholdsSection: '按摄像机设置阈值',
+    cameraThresholdsHint:
+      '各摄像机的角度和光线不同：有的正对且距离近，有的倾斜且很小。全系统一个阈值不是把不同的人合并，就是把同一个人拆成几十组',
+    cameraThresholdsOpen: '按摄像机设置',
+    cameraThresholdsTitle: '按摄像机的识别阈值',
+    cameraThresholdsIntro:
+      '留空表示使用通用设置。聚类阈值作用于本摄像机的未识别人脸，搜索阈值作用于本摄像机画面在语义搜索中的筛选',
+    cameraThresholdsFace: '人脸聚类',
+    thCamera: '摄像机',
+    cameraThresholdsSearch: '语义搜索',
+    cameraThresholdsSaved: '已保存「{{camera}}」的阈值',
+    cameraThresholdsRange: '阈值应为 0 到 1 之间的数字',
     confirmDeleteFace: '要从库中删除「{{name}}」吗？',
     entryDeleted: '记录已删除',
 

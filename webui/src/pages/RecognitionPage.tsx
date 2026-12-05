@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import {
-  archiveAPI, facesAPI, platesAPI, recognitionAPI,
-  FaceAppearance, KnownFace, KnownPlate, RecognitionSettings, SeenPlate, UnknownFaceCluster,
+  archiveAPI, camerasAPI, facesAPI, platesAPI, recognitionAPI,
+  Camera, CameraThreshold, FaceAppearance, KnownFace, KnownPlate, RecognitionSettings,
+  SeenPlate, UnknownFaceCluster,
 } from '../api/client'
 import { useAsync } from '../hooks/useApi'
 import { useToast } from '../context/ToastContext'
@@ -1315,6 +1316,7 @@ function RecognitionSettingsPanel() {
   const { success, error } = useToast()
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  const [cameraModal, setCameraModal] = useState(false)
 
   const { data, loading, refetch } = useAsync<any>(() => recognitionAPI.getSettings(), [])
 
@@ -1396,9 +1398,167 @@ function RecognitionSettingsPanel() {
               onChange={(v) => update({ plates: { ...settings.plates, alert_blocked: v } })}
             />
           </section>
+
+          <section>
+            <h4 style={{ fontSize: 13, marginBottom: 10 }}>{t('recognitionPage.cameraThresholdsSection')}</h4>
+            <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 10px' }}>
+              {t('recognitionPage.cameraThresholdsHint')}
+            </p>
+            <button className="btn btn-outline btn-sm" onClick={() => setCameraModal(true)}>
+              {t('recognitionPage.cameraThresholdsOpen')}
+            </button>
+          </section>
         </div>
       )}
+
+      {cameraModal && settings && (
+        <CameraThresholdsModal
+          globalFace={settings.faces.threshold}
+          onClose={() => setCameraModal(false)}
+        />
+      )}
     </div>
+  )
+}
+
+/**
+ * Пороги по камерам.
+ *
+ * Пустое поле значит «как в общих настройках»: порог 0 — тоже осмысленное
+ * значение («показывать всё»), и путать его с «не задано» нельзя.
+ * Сохранение идёт построчно: оператор меняет одну камеру и не ждёт,
+ * пока до сохранится весь список.
+ */
+function CameraThresholdsModal({ globalFace, onClose }: {
+  globalFace: number
+  onClose: () => void
+}) {
+  const { success, error } = useToast()
+  const { t } = useTranslation()
+  const [saving, setSaving] = useState<string | null>(null)
+
+  const cameras = useAsync<Camera[]>(() => camerasAPI.list(), [])
+  const overrides = useAsync<{ thresholds: CameraThreshold[] }>(
+    () => recognitionAPI.cameraThresholds(), [],
+  )
+
+  const [draft, setDraft] = useState<Record<string, { face: string; search: string }>>({})
+
+  // Черновик собирается из ответа один раз: иначе каждое обновление списка
+  // затирало бы то, что оператор уже ввёл.
+  useEffect(() => {
+    const saved = overrides.data?.thresholds || []
+    const next: Record<string, { face: string; search: string }> = {}
+    for (const item of saved) {
+      next[item.camera_id] = {
+        face: item.face_cluster == null ? '' : String(item.face_cluster),
+        search: item.search == null ? '' : String(item.search),
+      }
+    }
+    setDraft(next)
+  }, [overrides.data])
+
+  const parse = (raw: string): number | null => {
+    const trimmed = raw.trim().replace(',', '.')
+    if (trimmed === '') return null
+    const value = Number(trimmed)
+    if (!Number.isFinite(value) || value < 0 || value > 1) return NaN
+    return value
+  }
+
+  const save = async (camera: Camera) => {
+    const row = draft[camera.id] || { face: '', search: '' }
+    const face = parse(row.face)
+    const search = parse(row.search)
+    if (Number.isNaN(face) || Number.isNaN(search)) {
+      error(t('recognitionPage.cameraThresholdsRange'))
+      return
+    }
+    setSaving(camera.id)
+    try {
+      await recognitionAPI.setCameraThresholds(camera.id, { face_cluster: face, search })
+      success(t('recognitionPage.cameraThresholdsSaved', { camera: camera.name }))
+      overrides.refetch()
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('recognitionPage.settingsSaveFailed'))
+    } finally {
+      setSaving(null)
+    }
+  }
+
+  const list = cameras.data || []
+
+  return (
+    <ModalShell title={t('recognitionPage.cameraThresholdsTitle')} onClose={onClose} wide>
+      <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>
+        {t('recognitionPage.cameraThresholdsIntro')}
+      </p>
+
+      {cameras.loading ? (
+        <div className="spinner" />
+      ) : (
+        <div className="table-wrap" style={{ maxHeight: '50vh', overflowY: 'auto' }}>
+          <table>
+            <thead>
+              <tr>
+                <th>{t('recognitionPage.thCamera')}</th>
+                <th>{t('recognitionPage.cameraThresholdsFace')}</th>
+                <th>{t('recognitionPage.cameraThresholdsSearch')}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((camera) => {
+                const row = draft[camera.id] || { face: '', search: '' }
+                return (
+                  <tr key={camera.id}>
+                    <td style={{ fontSize: 13 }}>{camera.name}</td>
+                    <td>
+                      <input
+                        className="input"
+                        style={{ width: 90 }}
+                        inputMode="decimal"
+                        value={row.face}
+                        placeholder={globalFace.toFixed(2)}
+                        onChange={(e) => setDraft({
+                          ...draft,
+                          [camera.id]: { ...row, face: e.target.value },
+                        })}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        className="input"
+                        style={{ width: 90 }}
+                        inputMode="decimal"
+                        value={row.search}
+                        onChange={(e) => setDraft({
+                          ...draft,
+                          [camera.id]: { ...row, search: e.target.value },
+                        })}
+                      />
+                    </td>
+                    <td>
+                      <button
+                        className="btn btn-outline btn-sm"
+                        disabled={saving === camera.id}
+                        onClick={() => void save(camera)}
+                      >
+                        {saving === camera.id ? t('common.saving') : t('common.save')}
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <button className="btn btn-outline btn-sm" onClick={onClose}>{t('common.close')}</button>
+      </div>
+    </ModalShell>
   )
 }
 

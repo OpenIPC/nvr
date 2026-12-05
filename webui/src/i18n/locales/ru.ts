@@ -1152,6 +1152,18 @@ export default {
     plateMergeAction: 'Объединить ({{count}})',
     plateMergeDone: 'Объединено записей: {{count}}, перенесено кадров: {{events}}',
     plateMergeFailed: 'Не удалось объединить номера',
+    cameraThresholdsSection: 'Пороги на камеру',
+    cameraThresholdsHint:
+      'Ракурс и свет у камер разные: на одной лицо видно анфас и крупно, на другой — наклонённым и мелким. Один порог на всех либо склеивает разных людей, либо дробит одного человека на десятки групп',
+    cameraThresholdsOpen: 'Настроить по камерам',
+    cameraThresholdsTitle: 'Пороги распознавания по камерам',
+    cameraThresholdsIntro:
+      'Пустое поле — как в общих настройках. Порог группировки — для неопознанных лиц этой камеры. Порог поиска — для кадров этой камеры в поиске по смыслу',
+    cameraThresholdsFace: 'Группировка лиц',
+    thCamera: 'Камера',
+    cameraThresholdsSearch: 'Поиск по смыслу',
+    cameraThresholdsSaved: 'Пороги камеры «{{camera}}» сохранены',
+    cameraThresholdsRange: 'Порог — число от 0 до 1',
     confirmDeleteFace: 'Удалить «{{name}}» из справочника?',
     entryDeleted: 'Запись удалена',
 
