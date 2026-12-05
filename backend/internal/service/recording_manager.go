@@ -34,6 +34,10 @@ type SavedClip struct {
 	// TriggerType — что вызвало запись: object, line, face, plate, always.
 	// Нужен для поиска в архиве: по нему видно, почему появилась запись.
 	TriggerType domain.TriggerType
+	// Triggers — все срабатывания события: человек и его лицо, машина и номер.
+	// В записи архива видно, из-за чего клип собран целиком, а не только
+	// главную причину.
+	Triggers []domain.EventTrigger
 	// TriggerDetail — расшифровка: класс объекта, имя человека или номер авто.
 	TriggerDetail string
 }
@@ -312,7 +316,28 @@ func (m *RecordingManager) stopOrphans(ctx context.Context, want map[string]bool
 func (m *RecordingManager) HandleEvent(ctx context.Context, cameraID uuid.UUID,
 	eventTime time.Time, triggerType domain.TriggerType, triggerDetail string) {
 
-	m.handleEvent(ctx, cameraID, eventTime, triggerType, triggerDetail, false)
+	m.handleEvent(ctx, cameraID, eventTime,
+		singleTrigger(triggerType, triggerDetail), false)
+}
+
+// HandleEventTriggers собирает клип по событию с полным списком триггеров.
+//
+// Событие часто вызвано несколькими срабатываниями (человек, лицо, номер), и
+// в журнале записей нужно видеть их все. Главный триггер (первый) по-прежнему
+// попадает в trigger_type — его читают уведомления и интеграции.
+func (m *RecordingManager) HandleEventTriggers(ctx context.Context, cameraID uuid.UUID,
+	eventTime time.Time, triggers []domain.EventTrigger) {
+
+	m.handleEvent(ctx, cameraID, eventTime, triggers, false)
+}
+
+// singleTrigger оборачивает один триггер в массив: у вызывающих мест, где
+// причина одна (событие СКУД, ручная запись), список не нужен.
+func singleTrigger(t domain.TriggerType, detail string) []domain.EventTrigger {
+	if t == "" {
+		return nil
+	}
+	return []domain.EventTrigger{{Type: t, Detail: detail}}
 }
 
 // HandleEventPriority собирает клип по событию, которое важнее фоновой
@@ -325,11 +350,12 @@ func (m *RecordingManager) HandleEvent(ctx context.Context, cameraID uuid.UUID,
 func (m *RecordingManager) HandleEventPriority(ctx context.Context, cameraID uuid.UUID,
 	eventTime time.Time, triggerType domain.TriggerType, triggerDetail string) {
 
-	m.handleEvent(ctx, cameraID, eventTime, triggerType, triggerDetail, true)
+	m.handleEvent(ctx, cameraID, eventTime,
+		singleTrigger(triggerType, triggerDetail), true)
 }
 
 func (m *RecordingManager) handleEvent(ctx context.Context, cameraID uuid.UUID,
-	eventTime time.Time, triggerType domain.TriggerType, triggerDetail string,
+	eventTime time.Time, triggers []domain.EventTrigger,
 	bypassCooldown bool) {
 
 	cfg, err := m.settingsFor(ctx, cameraID)
@@ -381,14 +407,20 @@ func (m *RecordingManager) handleEvent(ctx context.Context, cameraID uuid.UUID,
 		m.clipSem <- struct{}{}
 		defer func() { <-m.clipSem }()
 		m.collectAndSave(saveCtx, cameraID, eventTime, cfg.PrebufferSec, cfg.PostbufferSec,
-			triggerType, triggerDetail)
+			triggers)
 	}()
 }
 
 // collectAndSave собирает клип и сохраняет его в хранилище.
 // Выполняется в отдельной горутине: сборка занимает время ожидания постбуфера.
 func (m *RecordingManager) collectAndSave(ctx context.Context, cameraID uuid.UUID,
-	eventTime time.Time, pre, post int, triggerType domain.TriggerType, triggerDetail string) {
+	eventTime time.Time, pre, post int, triggers []domain.EventTrigger) {
+
+	// Разбор для логов: причина одна, даже если срабатываний было несколько.
+	triggerType, triggerDetail := domain.TriggerType(""), ""
+	if len(triggers) > 0 {
+		triggerType, triggerDetail = triggers[0].Type, triggers[0].Detail
+	}
 
 	clip, startTime, clipDuration, err := m.recorder.CollectClip(cameraID, eventTime, pre, post)
 	if err != nil {
@@ -443,6 +475,7 @@ func (m *RecordingManager) collectAndSave(ctx context.Context, cameraID uuid.UUI
 			Codec:         codec,
 			TriggerType:   triggerType,
 			TriggerDetail: triggerDetail,
+			Triggers:      triggers,
 		})
 	}
 	log.Info().

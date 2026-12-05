@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -319,14 +320,19 @@ func main() {
 		// относительно видео целиком.
 		clipEnd := clip.StartTime.Add(time.Duration(clip.DurationSec) * time.Second)
 		recordingID := uuid.New()
+		// Массив триггеров: клип по событию «человек с лицом и номером»
+		// объясняется тремя причинами сразу, и журнал записей показывает их все.
+		// trigger_type хранит только главную — её читают уведомления, вебхуки
+		// и старые клиенты.
+		triggersJSON, _ := json.Marshal(clip.Triggers)
 		if _, err := db.Exec(context.Background(), `
 			INSERT INTO recordings (id, camera_id, start_time, end_time, file_path, file_size,
-			                        resolution, codec, event_triggered, trigger_type, trigger_detail)
-			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), NULLIF($8, ''), $11, $9, $10)`,
+			                        resolution, codec, event_triggered, trigger_type, trigger_detail, triggers)
+			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), NULLIF($8, ''), $11, $9, $10, $12)`,
 			recordingID, clip.CameraID,
 			clip.StartTime, clipEnd,
 			clip.Path, clip.Size, clip.Resolution, clip.Codec,
-			triggerTypeOrDefault(clip.TriggerType), clip.TriggerDetail,
+			triggerTypeOrDefault(clip.TriggerType), clip.TriggerDetail, triggersJSON,
 			// event_triggered — «запись вызвана событием». У фрагмента
 			// непрерывной записи это не так, и архив не должен помечать его
 			// как реакцию на тревогу.

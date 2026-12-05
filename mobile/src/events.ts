@@ -25,6 +25,14 @@ export interface DetectionEvent {
   bbox?: { x: number; y: number; w: number; h: number };
   /** Причина события: object, line, face, plate, audio, camera. */
   trigger_type?: string;
+  /**
+   * Все срабатывания события, от важного к общему.
+   *
+   * Один кадр часто даёт несколько причин сразу: человек (object), его лицо
+   * (face) и номер машины (plate). trigger_type при этом содержит только
+   * главную — для совместимости с серверами прежних версий.
+   */
+  triggers?: { type: string; detail?: string }[];
   matched_name?: string;
   /**
    * Описание кадра зрячей моделью на сервере.
@@ -112,6 +120,36 @@ export function describeTrigger(event: DetectionEvent, t: TFunction): string {
     default:
       return t('events.triggerObject');
   }
+}
+
+/**
+ * Перечень всех причин события одной строкой: «Лицо, номер».
+ *
+ * Класс объекта не повторяем: он уже показан заголовком карточки, и вторая
+ * такая же подпись только мешает. Если массив пуст (сервер прежней версии),
+ * работает прежнее описание по trigger_type.
+ */
+export function describeTriggers(event: DetectionEvent, t: TFunction): string {
+  const extra = (event.triggers ?? [])
+    .filter((tr) => tr.type !== 'object')
+    .map((tr) => {
+      switch (tr.type) {
+        case 'line':
+          return t('events.triggerLine');
+        case 'face':
+          return tr.detail ? `${t('events.triggerFace')}: ${tr.detail}` : t('events.triggerFace');
+        case 'plate':
+          return tr.detail ? `${t('events.triggerPlate')}: ${tr.detail}` : t('events.triggerPlate');
+        case 'audio':
+          return t('events.triggerAudio');
+        default:
+          return tr.detail || tr.type;
+      }
+    });
+  if (extra.length === 0) return describeTrigger(event, t);
+  // Повторы возможны: номер и лицо одного человека приходят разными
+  // кадрами, но в одной строке одинаковый текст выглядел бы ошибкой.
+  return Array.from(new Set(extra)).join(', ');
 }
 
 /** Совпадение со справочником: имя владельца лица или номер машины. */

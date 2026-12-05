@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nvr/backend/internal/domain"
 	"github.com/rs/zerolog/log"
 )
 
@@ -439,6 +441,8 @@ func (h *RecordingHandler) DayTimeline(w http.ResponseWriter, r *http.Request) {
 		SELECT r.id, r.camera_id, COALESCE(c.name, '') AS camera_name,
 		       r.start_time, r.end_time,
 		       COALESCE(r.trigger_type, '') AS trigger_type,
+		       COALESCE(r.trigger_detail, '') AS trigger_detail,
+		       COALESCE(r.triggers, '[]') AS triggers,
 		       COALESCE(r.file_path, '') AS file_path
 		FROM recordings r
 		LEFT JOIN cameras c ON c.id = r.camera_id
@@ -469,6 +473,13 @@ func (h *RecordingHandler) DayTimeline(w http.ResponseWriter, r *http.Request) {
 		StartTime   string `json:"start_time"`
 		EndTime     string `json:"end_time"`
 		TriggerType string `json:"trigger_type"`
+		// TriggerDetail — расшифровка главного триггера: имя человека,
+		// номер машины, класс объекта.
+		TriggerDetail string `json:"trigger_detail,omitempty"`
+		// Triggers — все причины, из-за которых собран клип: на шкале и в
+		// плеере видно, что запись вызвана, например, и человеком, и
+		// номером машины сразу.
+		Triggers []domain.EventTrigger `json:"triggers,omitempty"`
 		// FilePath — путь к файлу записи в хранилище. Без него шкала
 		// не сможет воспроизвести клип: File принимает path, не id.
 		FilePath string `json:"file_path"`
@@ -483,11 +494,13 @@ func (h *RecordingHandler) DayTimeline(w http.ResponseWriter, r *http.Request) {
 
 	for rows.Next() {
 		var (
-			id, cameraID, cameraName, trigger, filePath string
-			startTime, endTime                          time.Time
+			id, cameraID, cameraName, trigger, triggerDetail, filePath string
+			startTime, endTime                                         time.Time
+			triggersJSON                                               []byte
 		)
 
-		if scanErr := rows.Scan(&id, &cameraID, &cameraName, &startTime, &endTime, &trigger, &filePath); scanErr != nil {
+		if scanErr := rows.Scan(&id, &cameraID, &cameraName, &startTime, &endTime,
+			&trigger, &triggerDetail, &triggersJSON, &filePath); scanErr != nil {
 			log.Error().Err(scanErr).Msg("не удалось прочитать запись дня")
 			continue
 		}
@@ -519,14 +532,21 @@ func (h *RecordingHandler) DayTimeline(w http.ResponseWriter, r *http.Request) {
 			endRatio = 1
 		}
 
+		var triggers []domain.EventTrigger
+		if len(triggersJSON) > 0 {
+			json.Unmarshal(triggersJSON, &triggers)
+		}
+
 		items = append(items, TimelineItem{
-			ID:          id,
-			CameraID:    cameraID,
-			CameraName:  cameraName,
+			ID:            id,
+			CameraID:      cameraID,
+			CameraName:    cameraName,
 			StartTime:   startTime.In(localZone()).Format(time.RFC3339),
 			EndTime:     endTime.In(localZone()).Format(time.RFC3339),
-			TriggerType: trigger,
-			FilePath:    filePath,
+			TriggerType:   trigger,
+			TriggerDetail: triggerDetail,
+			Triggers:      triggers,
+			FilePath:      filePath,
 			StartRatio:  startRatio,
 			EndRatio:    endRatio,
 		})

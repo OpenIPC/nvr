@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -387,7 +388,8 @@ func (h *RecordingHandler) List(w http.ResponseWriter, r *http.Request) {
 		EXTRACT(EPOCH FROM (r.end_time - r.start_time))::float as duration,
 		r.file_path, r.file_size, COALESCE(r.resolution,'') AS resolution,
 		COALESCE(r.codec,'') AS codec, r.event_triggered, COALESCE(r.metadata,'{}') AS metadata,
-		COALESCE(r.trigger_type,'') AS trigger_type, COALESCE(r.trigger_detail,'') AS trigger_detail
+		COALESCE(r.trigger_type,'') AS trigger_type, COALESCE(r.trigger_detail,'') AS trigger_detail,
+		COALESCE(r.triggers, '[]') AS triggers
 		FROM recordings r LEFT JOIN cameras c ON c.id = r.camera_id WHERE 1=1`
 	countQuery := `SELECT COUNT(*) FROM recordings WHERE 1=1`
 	args := []interface{}{}
@@ -478,13 +480,17 @@ func (h *RecordingHandler) List(w http.ResponseWriter, r *http.Request) {
 	urls := make([]string, 0, 20)
 	for rows.Next() {
 		var rec domain.Recording
+		var triggers []byte
 		if err := rows.Scan(
 			&rec.ID, &rec.CameraID, &rec.CameraName, &rec.StartTime, &rec.EndTime,
 			&rec.Duration, &rec.FilePath, &rec.FileSize,
 			&rec.Resolution, &rec.Codec, &rec.EventTriggered, &rec.Metadata,
-			&rec.TriggerType, &rec.TriggerDetail,
+			&rec.TriggerType, &rec.TriggerDetail, &triggers,
 		); err != nil {
 			continue
+		}
+		if len(triggers) > 0 {
+			json.Unmarshal(triggers, &rec.Triggers)
 		}
 		recordings = append(recordings, rec)
 		urls = append(urls, h.signedURL(rec.FilePath))
@@ -529,19 +535,21 @@ func (h *RecordingHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var rec domain.Recording
+	var triggersJSON []byte
 	err = h.db.QueryRow(r.Context(),
 		`SELECT r.id, r.camera_id, COALESCE(c.name,'') AS camera_name,
 		r.start_time, r.end_time,
 		EXTRACT(EPOCH FROM (r.end_time - r.start_time))::float as duration,
 		r.file_path, r.file_size, COALESCE(r.resolution,'') AS resolution,
 		COALESCE(r.codec,'') AS codec, r.event_triggered, COALESCE(r.metadata,'{}') AS metadata,
-		COALESCE(r.trigger_type,'') AS trigger_type, COALESCE(r.trigger_detail,'') AS trigger_detail
+		COALESCE(r.trigger_type,'') AS trigger_type, COALESCE(r.trigger_detail,'') AS trigger_detail,
+		COALESCE(r.triggers, '[]') AS triggers
 		FROM recordings r LEFT JOIN cameras c ON c.id = r.camera_id WHERE r.id = $1`, id.String(),
 	).Scan(
 		&rec.ID, &rec.CameraID, &rec.CameraName, &rec.StartTime, &rec.EndTime,
 		&rec.Duration, &rec.FilePath, &rec.FileSize,
 		&rec.Resolution, &rec.Codec, &rec.EventTriggered, &rec.Metadata,
-		&rec.TriggerType, &rec.TriggerDetail,
+		&rec.TriggerType, &rec.TriggerDetail, &triggersJSON,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "recording not found"})
@@ -575,6 +583,9 @@ func recordingResponse(rec domain.Recording, url string) map[string]any {
 		"event_triggered": rec.EventTriggered,
 		"trigger_type":    rec.TriggerType,
 		"trigger_detail":  rec.TriggerDetail,
+		// Массив всех срабатываний: в ленте архива видно, что клип вызван,
+		// например, и человеком, и номером.
+		"triggers": rec.Triggers,
 		"metadata":        rec.Metadata,
 		"url":             url,
 	}

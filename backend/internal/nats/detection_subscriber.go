@@ -158,6 +158,17 @@ type EventRecorder interface {
 		triggerType domain.TriggerType, triggerDetail string)
 }
 
+// EventTriggersRecorder — запись архива с полным списком триггеров.
+//
+// Отдельный интерфейс, а не расширение EventRecorder: подписчик не должен
+// ломаться, если запись подключат другой реализацией (например, заглушкой в
+// тестах). Реализует его RecordingManager, и тогда в запись архива попадают
+// все срабатывания события, а не только главное.
+type EventTriggersRecorder interface {
+	HandleEventTriggers(ctx context.Context, cameraID uuid.UUID,
+		eventTime time.Time, triggers []domain.EventTrigger)
+}
+
 // WithRecording подключает запись видео по событиям.
 func (s *DetectionSubscriber) WithRecording(rec EventRecorder) *DetectionSubscriber {
 	s.recorder = rec
@@ -521,14 +532,22 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 
 	// Определяем, что именно вызвало событие: это попадёт в запись архива,
 	// чтобы потом было понятно, почему она появилась.
-	trigger, detail := s.triggerFor(ev, match)
+	//
+	// Триггеров может быть несколько (человек + лицо + номер): в журнал
+	// пишутся все, а главный используется уведомлениями и вебхуками.
+	triggers := s.triggersFor(ev, match)
+	trigger, detail := domain.TriggerObject, ev.ObjectClass
+	if len(triggers) > 0 {
+		trigger, detail = triggers[0].Type, triggers[0].Detail
+	}
+	triggersJSON, _ := json.Marshal(triggers)
 
 	_, err = s.db.Exec(ctx, `
-		INSERT INTO detection_events (id, camera_id, timestamp, object_class, confidence, bbox, track_id, snapshot_path, metadata, match_type, matched_id, matched_name)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		INSERT INTO detection_events (id, camera_id, timestamp, object_class, confidence, bbox, track_id, snapshot_path, metadata, match_type, matched_id, matched_name, triggers)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`, eventID, cameraID, eventTime, ev.ObjectClass, ev.Confidence, bboxJSON, ev.TrackID,
 		nullIfEmpty(snapshotPath), metaJSON, string(match.Type),
-		nullIfZeroUUID(match.ID), nullIfEmpty(match.Name))
+		nullIfZeroUUID(match.ID), nullIfEmpty(match.Name), triggersJSON)
 
 	if err != nil {
 		return err
@@ -569,7 +588,11 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 	// Вызов асинхронный — сборка клипа ждёт постбуфер и не должна
 	// задерживать обработку следующих событий.
 	if s.recorder != nil {
-		go s.recorder.HandleEvent(context.Background(), cameraID, eventTime, trigger, detail)
+		if full, ok := s.recorder.(EventTriggersRecorder); ok {
+			go full.HandleEventTriggers(context.Background(), cameraID, eventTime, triggers)
+		} else {
+			go s.recorder.HandleEvent(context.Background(), cameraID, eventTime, trigger, detail)
+		}
 	}
 
 	// Имя камеры нужно двум получателям — вебхуку и потоку событий для
@@ -726,37 +749,86 @@ func (s *DetectionSubscriber) matchEvent(ctx context.Context, ev *DetectionEvent
 	return domain.MatchResult{Type: domain.MatchUnknown}
 }
 
-// triggerFor определяет тип и расшифровку триггера для записи архива.
+// triggersFor собирает ВСЕ причины срабатывания события, от важной к общей.
 //
-// Приоритет отдаётся распознаванию: если сработало лицо или номер,
-// это важнее для поиска, чем общий класс объекта.
-func (s *DetectionSubscriber) triggerFor(ev *DetectionEvent, match domain.MatchResult) (domain.TriggerType, string) {
-	if match.Type != domain.MatchUnknown && match.Name != "" {
+// Один кадр часто даёт несколько триггеров сразу: человек (object), его лицо
+// (face) и номер машины (plate), на которой он приехал. Раньше в запись
+// попадал только первый по приоритету, и журнал терял остальные — по событию
+// нельзя было понять, что в кадре было ещё и лицо.
+//
+// Порядок задаёт важность для оператора и поиска: номер и лицо важнее
+// пересечения линии, а пересечение важнее общего класса объекта. Первый
+// элемент остаётся «главным» триггером для уведомлений, вебхуков и
+// trigger_type — так старые получатели видят то же, что и раньше.
+func (s *DetectionSubscriber) triggersFor(ev *DetectionEvent,
+	match domain.MatchResult) []domain.EventTrigger {
+
+	out := make([]domain.EventTrigger, 0, 4)
+	add := func(t domain.TriggerType, detail string) {
+		for _, existing := range out {
+			if existing.Type == t && existing.Detail == detail {
+				return
+			}
+		}
+		out = append(out, domain.EventTrigger{Type: t, Detail: detail})
+	}
+
+	// Справочник отвечает по одному срабатыванию: если в кадре и номер, и
+	// лицо, совпадение относится к номеру — его проверяют первым.
+	matchedPlate := match.Type != domain.MatchUnknown && ev.RecognizePlate != nil
+	matchedFace := match.Type != domain.MatchUnknown && !matchedPlate &&
+		ev.RecognizeFace != nil
+
+	if ev.RecognizePlate != nil && ev.RecognizePlate.Text != "" {
 		switch {
-		case match.Type == domain.MatchBlocked && ev.RecognizePlate != nil:
-			return domain.TriggerPlate, "заблокирован: " + match.Name
-		case match.Type == domain.MatchBlocked && ev.RecognizeFace != nil:
-			return domain.TriggerFace, "заблокирован: " + match.Name
-		case ev.RecognizePlate != nil:
-			return domain.TriggerPlate, match.Name
-		case ev.RecognizeFace != nil:
-			return domain.TriggerFace, match.Name
+		case matchedPlate && match.Type == domain.MatchBlocked && match.Name != "":
+			add(domain.TriggerPlate, "заблокирован: "+match.Name)
+		case matchedPlate && match.Name != "":
+			add(domain.TriggerPlate, match.Name)
+		default:
+			// Номер без записи в справочнике — всё равно триггер: оператор
+			// должен видеть, что камера прочитала номер.
+			add(domain.TriggerPlate, "неизвестный: "+ev.RecognizePlate.Text)
 		}
 	}
 
-	// Номер без записи в справочнике
-	if ev.RecognizePlate != nil && ev.RecognizePlate.Text != "" {
-		return domain.TriggerPlate, "неизвестный: " + ev.RecognizePlate.Text
+	if ev.RecognizeFace != nil {
+		switch {
+		case matchedFace && match.Type == domain.MatchBlocked && match.Name != "":
+			add(domain.TriggerFace, "заблокирован: "+match.Name)
+		case matchedFace && match.Name != "":
+			add(domain.TriggerFace, match.Name)
+		default:
+			add(domain.TriggerFace, "неизвестное лицо")
+		}
 	}
 
-	// Пересечение линии: детектор помечает это в метаданных
+	// Пересечение линии: детектор помечает это в метаданных.
 	if ev.Metadata != nil {
 		if crossing, ok := ev.Metadata["crossing"].(string); ok && crossing != "" {
-			return domain.TriggerLine, ev.ObjectClass + " (" + crossing + ")"
+			add(domain.TriggerLine, ev.ObjectClass+" ("+crossing+")")
 		}
 	}
 
-	return domain.TriggerObject, ev.ObjectClass
+	if ev.ObjectClass != "" {
+		add(domain.TriggerObject, ev.ObjectClass)
+	}
+
+	return out
+}
+
+// triggerFor — главный триггер события: первый из массива.
+//
+// Оставлен для уведомлений, вебхуков и trigger_type: получателю нужна одна
+// причина, а полный список лежит в triggers.
+func (s *DetectionSubscriber) triggerFor(ev *DetectionEvent,
+	match domain.MatchResult) (domain.TriggerType, string) {
+
+	triggers := s.triggersFor(ev, match)
+	if len(triggers) == 0 {
+		return domain.TriggerObject, ev.ObjectClass
+	}
+	return triggers[0].Type, triggers[0].Detail
 }
 
 // nullIfZeroUUID возвращает nil для пустого UUID: в БД попадёт NULL.

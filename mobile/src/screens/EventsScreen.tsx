@@ -18,7 +18,7 @@ import {
   describeEventTime,
   describeMatch,
   describeObjectClass,
-  describeTrigger,
+  describeTriggers,
   type DetectionEvent,
 } from '../events';
 
@@ -151,7 +151,7 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
 
             <Text style={styles.details} numberOfLines={2}>
               {item.camera_name || t('events.unknownCamera')} ·{' '}
-              {describeTrigger(item, t)}
+              {describeTriggers(item, t)}
               {item.confidence > 0
                 ? ` · ${Math.round(item.confidence * 100)}%`
                 : ''}

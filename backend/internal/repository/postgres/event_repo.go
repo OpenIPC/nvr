@@ -105,7 +105,7 @@ func (r *EventRepo) List(ctx context.Context, cameraID *uuid.UUID, cameraIDs []u
 		COALESCE(e.metadata,'{}'),
 		COALESCE(c.name, '') as camera_name,
 		COALESCE(e.match_type,'unknown'), e.matched_id, COALESCE(e.matched_name,''),
-		COALESCE(ec.text, '')
+		COALESCE(ec.text, ''), COALESCE(e.triggers, '[]')
 		FROM detection_events e
 		LEFT JOIN cameras c ON c.id = e.camera_id
 		LEFT JOIN event_captions ec ON ec.event_id = e.id ` + where +
@@ -121,11 +121,11 @@ func (r *EventRepo) List(ctx context.Context, cameraID *uuid.UUID, cameraIDs []u
 	events := make([]domain.DetectionEvent, 0)
 	for rows.Next() {
 		var ev domain.DetectionEvent
-		var bbox, metadata []byte
+		var bbox, metadata, triggers []byte
 		if err := rows.Scan(&ev.ID, &ev.CameraID, &ev.Timestamp, &ev.ObjectClass,
 			&ev.Confidence, &bbox, &ev.TrackID, &ev.SnapshotPath, &ev.ThumbnailPath,
 			&metadata, &ev.CameraName, &ev.MatchType, &ev.MatchedID, &ev.MatchedName,
-			&ev.Caption); err != nil {
+			&ev.Caption, &triggers); err != nil {
 			// Ошибку не глотаем молча: без лога причина «пустого списка»
 			// при ненулевом total неочевидна.
 			log.Warn().Err(err).Msg("не удалось прочитать событие детекции")
@@ -136,6 +136,9 @@ func (r *EventRepo) List(ctx context.Context, cameraID *uuid.UUID, cameraIDs []u
 		}
 		if metadata != nil {
 			json.Unmarshal(metadata, &ev.Metadata)
+		}
+		if len(triggers) > 0 {
+			json.Unmarshal(triggers, &ev.Triggers)
 		}
 		events = append(events, ev)
 	}
@@ -163,14 +166,14 @@ func (r *EventRepo) CrossingStats(ctx context.Context, cameraID uuid.UUID,
 
 func (r *EventRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.DetectionEvent, error) {
 	var ev domain.DetectionEvent
-	var bbox, metadata []byte
+	var bbox, metadata, triggers []byte
 	err := r.db.QueryRow(ctx, `
 		SELECT e.id, e.camera_id, e.timestamp, e.object_class, e.confidence,
 		e.bbox, e.track_id, COALESCE(e.snapshot_path,''), COALESCE(e.thumbnail_path,''),
 		COALESCE(e.metadata,'{}'),
 		COALESCE(c.name, '') as camera_name,
 		COALESCE(e.match_type,'unknown'), e.matched_id, COALESCE(e.matched_name,''),
-		COALESCE(ec.text, '')
+		COALESCE(ec.text, ''), COALESCE(e.triggers, '[]')
 		FROM detection_events e
 		LEFT JOIN cameras c ON c.id = e.camera_id
 		LEFT JOIN event_captions ec ON ec.event_id = e.id
@@ -178,7 +181,7 @@ func (r *EventRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Detectio
 	`, id).Scan(&ev.ID, &ev.CameraID, &ev.Timestamp, &ev.ObjectClass,
 		&ev.Confidence, &bbox, &ev.TrackID, &ev.SnapshotPath, &ev.ThumbnailPath,
 		&metadata, &ev.CameraName, &ev.MatchType, &ev.MatchedID, &ev.MatchedName,
-		&ev.Caption)
+		&ev.Caption, &triggers)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +190,9 @@ func (r *EventRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Detectio
 	}
 	if metadata != nil {
 		json.Unmarshal(metadata, &ev.Metadata)
+	}
+	if len(triggers) > 0 {
+		json.Unmarshal(triggers, &ev.Triggers)
 	}
 	return &ev, nil
 }

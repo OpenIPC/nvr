@@ -37,8 +37,12 @@ func TestShrinkForCaptionDownscales(t *testing.T) {
 		t.Errorf("ширина после уменьшения: %d, предел %d", w, maxCaptionSide)
 	}
 	// Пропорции должны сохраниться: искажённый кадр модель опишет неверно.
-	if w, h := img.Bounds().Dx(), img.Bounds().Dy(); w != 800 || h != 450 {
-		t.Errorf("получено %dx%d, ожидалось 800x450", w, h)
+	// Размер считаем от предела, а не числом: предел подбирается по
+	// качеству описаний, и тест не должен падать от его изменения.
+	wantW := maxCaptionSide
+	wantH := maxCaptionSide * 9 / 16
+	if w, h := img.Bounds().Dx(), img.Bounds().Dy(); w != wantW || h != wantH {
+		t.Errorf("получено %dx%d, ожидалось %dx%d", w, h, wantW, wantH)
 	}
 }
 

@@ -2064,6 +2064,14 @@ export default function RecordingsPage() {
                 events={archiveEvents}
                 title={`${playing.item.camera_name} · ${fmtTime(playing.item.start_time)} — ${fmtTime(playing.item.end_time)}${
                   playing.item.trigger_type ? ` · ${triggerLabel(playing.item.trigger_type)}` : ''
+                }${
+                  // Полный список причин: клип мог быть собран сразу из-за
+                  // человека, его лица и номера машины.
+                  playing.item.triggers?.length
+                    ? ` · ${playing.item.triggers
+                        .map((tr) => (tr.detail ? `${triggerLabel(tr.type)}: ${tr.detail}` : triggerLabel(tr.type)))
+                        .join(', ')}`
+                    : ''
                 }`}
                 color={playing.color}
                 // Имя для сохранённого кадра: камера, а время кадра

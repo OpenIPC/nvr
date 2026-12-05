@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { camerasAPI, eventsAPI, DetectionEvent, TriggerType } from '../api/client'
 import { useAsync } from '../hooks/useApi'
 import { useLiveEvents } from '../hooks/useLiveEvents'
+import { TriggerBadges } from '../components/TriggerBadges'
 import { AlertTriangle, Car, User, Dog, Package, Eye, X, Download } from 'lucide-react'
 import { authToken } from '../host/hostBridge'
 
@@ -322,6 +323,10 @@ export default function EventsPage() {
                               и понять, что сработала линия, невозможно. */}
                           {/* Распознанный номер показываем рядом с классом:
                               искать по нему можно, а увидеть его было негде. */}
+                          {/* Все срабатывания события: лицо, номер, линия.
+                              Класс объекта показан рядом иконкой, поэтому
+                              его бейдж скрыт. */}
+                          <TriggerBadges triggers={ev.triggers} objectClass={ev.object_class} />
                           {ev.metadata?.plate_text && (
                             <span style={{
                               fontFamily: 'monospace', fontWeight: 700,

@@ -221,6 +221,11 @@ type DetectionEvent struct {
 	// Caption — описание кадра зрячей моделью. Пусто, если подписи
 	// выключены или модель ещё не обработала событие.
 	Caption string `json:"caption,omitempty"`
+	// Triggers — все срабатывания этого события, от важного к общему:
+	// номер, лицо, пересечение линии, класс объекта. Одно событие часто
+	// вызвано сразу несколькими (человек и его лицо, машина и её номер), и
+	// журнал должен показывать их все, а не только главное.
+	Triggers []EventTrigger `json:"triggers,omitempty"`
 }
 
 // ACSEvent — событие СКУД
@@ -433,8 +438,12 @@ type Recording struct {
 	// Без этого в архиве неясно, почему запись появилась.
 	TriggerType TriggerType `json:"trigger_type"`
 	// TriggerDetail — расшифровка триггера: класс объекта, имя человека, номер авто.
-	TriggerDetail string         `json:"trigger_detail,omitempty"`
-	Metadata      map[string]any `json:"metadata,omitempty"`
+	TriggerDetail string `json:"trigger_detail,omitempty"`
+	// Triggers — все срабатывания, из-за которых собрана запись. Клип по
+	// событию «человек с лицом и номером» объясняется тремя причинами сразу,
+	// а trigger_type хранит только главную — для уведомлений и интеграций.
+	Triggers []EventTrigger `json:"triggers,omitempty"`
+	Metadata map[string]any  `json:"metadata,omitempty"`
 }
 
 // User — пользователь системы
@@ -1148,6 +1157,16 @@ const (
 	// кнопка выхода или датчик двери.
 	TriggerACS TriggerType = "acs"
 )
+
+// EventTrigger — одно срабатывание события.
+//
+// Массив таких записей хранится у события и у записи архива: подробности
+// (имя человека, номер машины, направление пересечения) нужны журналу, а
+// тип — фильтрам и поиску.
+type EventTrigger struct {
+	Type   TriggerType `json:"type"`
+	Detail string      `json:"detail,omitempty"`
+}
 
 // UpdateServerSettingsRequest — частичное обновление настроек сервера.
 type UpdateServerSettingsRequest struct {
