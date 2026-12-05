@@ -1990,6 +1990,7 @@ export default {
     semanticModeWhy_noVectors: '画面没有向量',
     semanticModeWhy_threshold: '相似度低于阈值',
     semanticFoundByWords: '按关键词',
+    semanticFoundByCaption: '按描述',
     semanticTitle: '按描述找到的结果',
     semanticEmpty: '没有找到相似画面——请换一个描述',
     semanticUnavailable: '语义搜索模型不可用：仍在加载或 AI 检测已关闭',

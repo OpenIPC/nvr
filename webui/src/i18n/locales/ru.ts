@@ -2187,6 +2187,7 @@ export default {
     semanticModeWhy_noVectors: 'у кадров нет векторов',
     semanticModeWhy_threshold: 'сходство ниже порога',
     semanticFoundByWords: 'по словам',
+    semanticFoundByCaption: 'по подписи',
     semanticTitle: 'Найдено по описанию',
     semanticEmpty: 'Похожих кадров не нашлось — попробуйте другое описание',
     semanticUnavailable:

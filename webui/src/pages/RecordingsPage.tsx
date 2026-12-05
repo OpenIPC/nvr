@@ -1888,7 +1888,9 @@ export default function RecordingsPage() {
                           здесь его просто нет. */}
                       {match.score > 0
                         ? ` · ${Math.round(match.score * 100)}%`
-                        : ` · ${t('recordingsPage.semanticFoundByWords')}`}
+                        : match.by_caption
+                          ? ` · ${t('recordingsPage.semanticFoundByCaption')}`
+                          : ` · ${t('recordingsPage.semanticFoundByWords')}`}
                     </span>
                     <button
                       onClick={(e) => { e.stopPropagation(); void runSimilar(match) }}

@@ -117,6 +117,12 @@ type SemanticResult struct {
 	Score float32 `json:"score"`
 	// Lexical — событие совпало по точным признакам.
 	Lexical      bool   `json:"lexical,omitempty"`
+	// ByCaption — событие нашлось по тексту подписи, а не по классу, номеру
+	// или имени. Подпись считает маленькая зрячая модель, и она может
+	// ошибиться в цвете или предмете. Оператор должен видеть, что кадр
+	// нашёлся по описанию, а не по факту — поверить подписи легче, чем
+	// кадру за ней.
+	ByCaption    bool   `json:"by_caption,omitempty"`
 	SnapshotPath string `json:"snapshot_path,omitempty"`
 	// Caption — описание кадра, посчитанное зрячей моделью. Есть, только
 	// когда подписи включены и модель успела обработать событие.
@@ -1277,28 +1283,46 @@ func (h *ArchiveSearchHandler) lexicalCandidates(
 		return nil, nil
 	}
 
+	args := []any{from.UTC(), to.UTC()}
+	nextArg := 3
+
+	cameraCondition := ""
+	if cameras != nil {
+		cameraCondition = ` AND e.camera_id = ANY($` + strconv.Itoa(nextArg) + `::uuid[])`
+		args = append(args, cameras)
+		nextArg++
+	}
+
+	condition, searchArgs := search.where("e.", nextArg)
+	args = append(args, searchArgs...)
+	nextArg += len(searchArgs)
+
+	// Отдельно считаем, чем именно совпал кадр: точными признаками или
+	// текстом подписи. Подпись — не факт, а описание, и оператор должен
+	// видеть разницу: «нашлось по подписи» поверит меньше, чем «нашлось по
+	// номеру».
+	pattern := "%" + search.Query + "%"
+	textArg := nextArg
+	args = append(args, pattern)
+	nextArg++
+	captionArg := nextArg
+	args = append(args, search.Query)
+	nextArg++
+
 	query := `
 		SELECT e.id, e.camera_id, COALESCE(c.name, ''), e.timestamp,
 		       e.object_class, COALESCE(e.snapshot_path, ''),
 		       COALESCE(e.metadata->>'color', ''),
-		       COALESCE(e.matched_name, '')
+		       COALESCE(e.matched_name, ''),
+		       (COALESCE(e.object_class, '') ILIKE $` + strconv.Itoa(textArg) + `
+		        OR COALESCE(e.matched_name, '') ILIKE $` + strconv.Itoa(textArg) + `
+		        OR COALESCE(e.metadata->>'plate_text', '') ILIKE $` + strconv.Itoa(textArg) + `) AS text_hit,
+		       EXISTS (SELECT 1 FROM event_captions ec WHERE ec.event_id = e.id
+		               AND ec.fts @@ websearch_to_tsquery('russian', $` + strconv.Itoa(captionArg) + `)) AS caption_hit
 		FROM detection_events e
 		LEFT JOIN cameras c ON c.id = e.camera_id
-		WHERE e.timestamp >= $1 AND e.timestamp < $2`
-	args := []any{from.UTC(), to.UTC()}
-	nextArg := 3
-
-	if cameras != nil {
-		query += ` AND e.camera_id = ANY($` + strconv.Itoa(nextArg) + `::uuid[])`
-		args = append(args, cameras)
-		nextArg++
-	}
-	if condition, searchArgs := search.where("e.", nextArg); condition != "" {
-		query += condition
-		args = append(args, searchArgs...)
-		nextArg += len(searchArgs)
-	}
-	query += ` ORDER BY e.timestamp DESC LIMIT ` + strconv.Itoa(limit*3)
+		WHERE e.timestamp >= $1 AND e.timestamp < $2` + cameraCondition + condition +
+		` ORDER BY e.timestamp DESC LIMIT ` + strconv.Itoa(limit*3)
 
 	rows, err := h.db.Query(ctx, query, args...)
 	if err != nil {
@@ -1309,16 +1333,21 @@ func (h *ArchiveSearchHandler) lexicalCandidates(
 	hits := make([]SemanticResult, 0, limit)
 	for rows.Next() {
 		var (
-			hit       SemanticResult
-			timestamp time.Time
+			hit                 SemanticResult
+			timestamp           time.Time
+			textHit, captionHit bool
 		)
 		if scanErr := rows.Scan(&hit.EventID, &hit.CameraID, &hit.CameraName, &timestamp,
 			&hit.ObjectClass, &hit.SnapshotPath, &hit.Color,
-			&hit.MatchedName); scanErr != nil {
+			&hit.MatchedName, &textHit, &captionHit); scanErr != nil {
 			continue
 		}
 		hit.Timestamp = timestamp.In(localZone()).Format(time.RFC3339)
 		hit.Lexical = true
+		// По подписи — только если точные признаки не совпали: кадр мог
+		// совпасть и по классу, и по описанию сразу, и тогда честнее
+		// считать его найденным по факту.
+		hit.ByCaption = captionHit && !textHit
 		hits = append(hits, hit)
 	}
 	return hits, rows.Err()

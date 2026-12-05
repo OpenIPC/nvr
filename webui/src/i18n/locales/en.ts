@@ -2155,6 +2155,7 @@ export default {
     semanticModeWhy_noVectors: 'frames have no vectors',
     semanticModeWhy_threshold: 'similarity is below the threshold',
     semanticFoundByWords: 'by words',
+    semanticFoundByCaption: 'by caption',
     semanticTitle: 'Found by description',
     semanticEmpty: 'No similar frames found — try another description',
     semanticUnavailable:

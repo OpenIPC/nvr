@@ -2022,6 +2022,7 @@ export default {
     semanticModeWhy_noVectors: '화면에 벡터가 없음',
     semanticModeWhy_threshold: '유사도가 임계값 미만',
     semanticFoundByWords: '키워드',
+    semanticFoundByCaption: '설명 기준',
     semanticTitle: '설명으로 찾은 결과',
     semanticEmpty: '유사한 장면이 없습니다 — 다른 설명을 시도하세요',
     semanticColorRelaxed: '색상 일치가 없어 색상 필터 없이 검색했습니다.',
