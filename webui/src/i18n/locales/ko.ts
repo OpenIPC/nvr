@@ -1011,6 +1011,16 @@ export default {
     mergeAction: '병합 ({{count}})',
     mergeDone: '병합된 기록: {{count}}, 옮긴 화면: {{events}}',
     mergeFailed: '기록을 병합하지 못했습니다',
+    plateMergeHint: '중복 병합: 같은 차량의 다른 기록',
+    plateMergeTitle: '"{{plate}}"와 병합',
+    plateMergeIntro:
+      '같은 차량의 기록을 선택하세요. 해당 기록의 화면은 이쪽으로 옮겨지고 기록 자체는 삭제됩니다. 현재 기록의 번호판, 소유자, 차단 표시는 그대로 유지됩니다.',
+    plateMergeTwins: '정규화된 번호가 같은 기록: {{count}}건 — 보통 중복입니다',
+    plateMergeOwner: '소유자가 같은 기록: {{count}}건 — 같은 차량인지 확인하세요',
+    plateMergeEmpty: '번호판 목록에 다른 기록이 없습니다',
+    plateMergeAction: '병합 ({{count}})',
+    plateMergeDone: '병합된 기록: {{count}}, 옮긴 화면: {{events}}',
+    plateMergeFailed: '번호판 기록을 병합하지 못했습니다',
     confirmDeleteFace: '«{{name}}»을(를) 목록에서 삭제할까요?',
     entryDeleted: '기록을 삭제했습니다',
 

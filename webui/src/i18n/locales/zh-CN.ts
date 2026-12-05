@@ -995,6 +995,16 @@ export default {
     mergeAction: '合并（{{count}}）',
     mergeDone: '已合并记录：{{count}}，转移画面：{{events}}',
     mergeFailed: '无法合并记录',
+    plateMergeHint: '合并重复项：同一辆车的另一条记录',
+    plateMergeTitle: '与「{{plate}}」合并',
+    plateMergeIntro:
+      '选择属于同一辆车的记录：这些记录的画面将转到当前记录，记录本身将被删除。当前记录的号牌、车主和锁定标记保持不变。',
+    plateMergeTwins: '规范化号牌相同的记录：{{count}} 条，通常就是重复项',
+    plateMergeOwner: '车主相同的记录：{{count}} 条，请确认是否为同一辆车',
+    plateMergeEmpty: '号牌库中没有其他记录',
+    plateMergeAction: '合并（{{count}}）',
+    plateMergeDone: '已合并记录：{{count}}，转移画面：{{events}}',
+    plateMergeFailed: '无法合并号牌记录',
     confirmDeleteFace: '要从库中删除「{{name}}」吗？',
     entryDeleted: '记录已删除',
 

@@ -315,6 +315,73 @@ func (h *RecognitionHandler) UpdatePlate(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, plate)
 }
 
+// MergePlates объединяет записи справочника номеров.
+//
+// POST /api/v1/plates/{id}/merge {ids: [...]}
+//
+// Один автомобиль заводят дважды (с другим написанием, с пробелом, латиницей
+// вместо кириллицы), и в справочнике появляются две строки. У лиц такое
+// объединение было, у номеров — нет: дубли приходилось удалять вручную, теряя
+// связь с уже случившимися событиями. Здесь события дублей переезжают на
+// основную запись, а лишние строки удаляются.
+func (h *RecognitionHandler) MergePlates(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	sources := make([]uuid.UUID, 0, len(req.IDs))
+	for _, raw := range req.IDs {
+		src, err := uuid.Parse(strings.TrimSpace(raw))
+		if err != nil || src == id {
+			// Свой же id и мусор пропускаем: объединять запись саму с собой
+			// нечего, а отказывать из-за этого — только злить оператора.
+			continue
+		}
+		sources = append(sources, src)
+	}
+	if len(sources) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "нужно выбрать хотя бы один номер для объединения"})
+		return
+	}
+
+	target, err := h.repo.GetPlate(r.Context(), id)
+	if err != nil {
+		writeRecognitionError(w, err)
+		return
+	}
+
+	// Подпись события — то же, что и при распознавании: владелец, если он
+	// есть, иначе сам номер. Иначе после объединения в архиве появилось бы
+	// имя, которого оператор не видит в справочнике.
+	name := target.Plate
+	if strings.TrimSpace(target.Owner) != "" {
+		name = target.Owner
+	}
+
+	matched, err := h.repo.MergePlates(r.Context(), id, name, sources)
+	if err != nil {
+		writeRecognitionError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"plate":   target,
+		"merged":  len(sources),
+		"matched": matched,
+	})
+}
+
 // DeletePlate удаляет номер из справочника.
 // DELETE /api/v1/plates/{id}
 func (h *RecognitionHandler) DeletePlate(w http.ResponseWriter, r *http.Request) {

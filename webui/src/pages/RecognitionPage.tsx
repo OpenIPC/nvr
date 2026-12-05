@@ -978,6 +978,7 @@ function PlatesTab() {
   const [showDisabled, setShowDisabled] = useState(false)
   const [editing, setEditing] = useState<KnownPlate | null>(null)
   const [creating, setCreating] = useState(false)
+  const [merging, setMerging] = useState<KnownPlate | null>(null)
 
   const { data, loading, refetch } = useAsync<any>(
     () => platesAPI.list(showDisabled),
@@ -985,6 +986,20 @@ function PlatesTab() {
   )
 
   const plates: KnownPlate[] = data?.plates || []
+
+  const handleMerge = async (target: KnownPlate, ids: string[]): Promise<boolean> => {
+    try {
+      const res = await platesAPI.merge(target.id, ids)
+      success(t('recognitionPage.plateMergeDone', {
+        count: res.data.merged, events: res.data.matched,
+      }))
+      refetch()
+      return true
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('recognitionPage.plateMergeFailed'))
+      return false
+    }
+  }
 
   const handleDelete = async (p: KnownPlate) => {
     if (!confirm(t('recognitionPage.confirmDeletePlate', { plate: p.plate }))) return
@@ -1064,6 +1079,9 @@ function PlatesTab() {
                         <button className="btn btn-outline btn-sm btn-icon" title={t('recognitionPage.editHint')} onClick={() => setEditing(p)}>
                           <Pencil size={13} />
                         </button>
+                        <button className="btn btn-outline btn-sm btn-icon" title={t('recognitionPage.plateMergeHint')} onClick={() => setMerging(p)}>
+                          <Merge size={13} />
+                        </button>
                         <button className="btn btn-outline btn-sm btn-icon" title={p.enabled ? t('recognitionPage.disableHint') : t('recognitionPage.enableHint')} onClick={() => handleToggle(p)}>
                           {p.enabled ? <ToggleRight size={13} /> : <ToggleLeft size={13} />}
                         </button>
@@ -1091,7 +1109,136 @@ function PlatesTab() {
       {editing && (
         <PlateModal plate={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); refetch() }} />
       )}
+      {merging && (
+        <MergePlateModal
+          plate={merging}
+          plates={plates}
+          onClose={() => setMerging(null)}
+          onMerge={(ids) => handleMerge(merging, ids)}
+        />
+      )}
     </div>
+  )
+}
+
+/**
+ * Объединение дублей номеров.
+ *
+ * Два одинаковых автомобиля в справочнике появляются из разного написания:
+ * латиница вместо кириллицы, пробел внутри, нуль вместо буквы «O».
+ * Сравнение идёт по нормализованному номеру (`plate_norm`), поэтому записи с
+ * одинаковой нормой показываются первыми — обычно это и есть дубли. Совпадение
+ * владельца — второй признак: один человек с двумя машинами тоже бывает, но
+ * такой случай реже, и его видно по номеру. Обычная причина дубля — кириллица
+ * вместо латиницы: нормализатор такие номера не склеивает, и без второго
+ * признака они разъехались бы по алфавиту.
+ */
+function MergePlateModal({ plate, plates, onClose, onMerge }: {
+  plate: KnownPlate
+  plates: KnownPlate[]
+  onClose: () => void
+  onMerge: (ids: string[]) => Promise<boolean>
+}) {
+  const { t } = useTranslation()
+  const [selected, setSelected] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+
+  const ownerKey = plate.owner.trim().toLowerCase()
+  const rank = (p: KnownPlate) => {
+    if (p.plate_norm === plate.plate_norm) return 0
+    if (ownerKey && p.owner.trim().toLowerCase() === ownerKey) return 1
+    return 2
+  }
+
+  const others = plates
+    .filter((p) => p.id !== plate.id)
+    .slice()
+    .sort((a, b) => {
+      const byRank = rank(a) - rank(b)
+      if (byRank !== 0) return byRank
+      return a.plate.localeCompare(b.plate)
+    })
+  const twins = others.filter((p) => p.plate_norm === plate.plate_norm).length
+  const sameOwner = others.filter((p) => rank(p) === 1).length
+
+  const toggle = (id: string) => setSelected((prev) => (
+    prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+  ))
+
+  const run = async () => {
+    if (selected.length === 0) return
+    setBusy(true)
+    const ok = await onMerge(selected)
+    setBusy(false)
+    if (ok) onClose()
+  }
+
+  return (
+    <ModalShell title={t('recognitionPage.plateMergeTitle', { plate: plate.plate })} onClose={onClose} wide>
+      <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>
+        {t('recognitionPage.plateMergeIntro')}
+      </p>
+      {twins > 0 && (
+        <p style={{ fontSize: 12, color: 'var(--warning, #f59e0b)', margin: 0 }}>
+          {t('recognitionPage.plateMergeTwins', { count: twins })}
+        </p>
+      )}
+      {twins === 0 && sameOwner > 0 && (
+        <p style={{ fontSize: 12, color: 'var(--warning, #f59e0b)', margin: 0 }}>
+          {t('recognitionPage.plateMergeOwner', { count: sameOwner })}
+        </p>
+      )}
+
+      {others.length === 0 ? (
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          {t('recognitionPage.plateMergeEmpty')}
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gap: 6, maxHeight: '50vh', overflowY: 'auto' }}>
+          {others.map((p) => {
+            const checked = selected.includes(p.id)
+            return (
+              <label
+                key={p.id}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer',
+                  border: `1px solid ${checked ? 'var(--accent)' : 'var(--border)'}`,
+                  borderRadius: 8, padding: 8,
+                  opacity: p.enabled ? 1 : 0.6,
+                }}
+              >
+                <input type="checkbox" checked={checked} onChange={() => toggle(p.id)} />
+                <span style={{ minWidth: 0, flex: 1 }}>
+                  <span style={{ display: 'block', fontSize: 13, fontWeight: 600, fontFamily: 'monospace' }}>
+                    {p.plate}
+                  </span>
+                  <span style={{
+                    display: 'block', fontSize: 11, color: 'var(--text-secondary)',
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  }}>
+                    {p.owner || '—'}
+                    {p.note ? ` · ${p.note}` : ''}
+                  </span>
+                </span>
+              </label>
+            )
+          })}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+        <button className="btn btn-outline btn-sm" onClick={onClose}>
+          {t('common.cancel')}
+        </button>
+        <button
+          className="btn btn-primary btn-sm"
+          disabled={busy || selected.length === 0}
+          onClick={() => void run()}
+        >
+          <Merge size={13} /> {t('recognitionPage.plateMergeAction', { count: selected.length })}
+        </button>
+      </div>
+    </ModalShell>
   )
 }
 

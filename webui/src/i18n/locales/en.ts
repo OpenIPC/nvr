@@ -1122,6 +1122,16 @@ export default {
     mergeAction: 'Merge ({{count}})',
     mergeDone: 'Records merged: {{count}}, frames moved: {{events}}',
     mergeFailed: 'Could not merge the records',
+    plateMergeHint: 'Merge duplicates: the same car in another entry',
+    plateMergeTitle: 'Merge with “{{plate}}”',
+    plateMergeIntro:
+      'Pick the entries for this same car: their frames move here and the entries themselves are deleted. The plate, owner and block flag of the current entry are kept.',
+    plateMergeTwins: 'Entries with the same normalised plate: {{count}} — usually these are the duplicates',
+    plateMergeOwner: 'Entries with the same owner: {{count}} — check that this is the same car',
+    plateMergeEmpty: 'No other plates in the registry',
+    plateMergeAction: 'Merge ({{count}})',
+    plateMergeDone: 'Records merged: {{count}}, frames moved: {{events}}',
+    plateMergeFailed: 'Could not merge the plates',
     confirmDeleteFace: 'Delete «{{name}}» from the directory?',
     entryDeleted: 'Record deleted',
 

@@ -172,6 +172,44 @@ func (r *RecognitionRepo) MergeFaces(ctx context.Context, target uuid.UUID,
 	return tag.RowsAffected(), nil
 }
 
+// MergePlates переносит события дублей на основную запись и удаляет дубли.
+//
+// Дубли номеров появляются иначе, чем у лиц: один и тот же автомобиль
+// заносят дважды с разным написанием (латиница и кириллица, лишний пробел),
+// либо два разных номера оказываются одним и тем же по ошибке распознавания.
+// Объединение делает то же, что и для лиц: события переезжают на основную
+// запись с её подписью, лишние строки удаляются.
+func (r *RecognitionRepo) MergePlates(ctx context.Context, target uuid.UUID,
+	name string, sources []uuid.UUID) (int64, error) {
+	if len(sources) == 0 {
+		return 0, nil
+	}
+
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("merge plates: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE detection_events
+		SET matched_id = $1, matched_name = $2
+		WHERE matched_id = ANY($3)`, target, name, sources)
+	if err != nil {
+		return 0, fmt.Errorf("merge plates events: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM known_plates WHERE id = ANY($1)`, sources); err != nil {
+		return 0, fmt.Errorf("merge plates delete: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("merge plates commit: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // UpdateFacePhoto сохраняет путь к эталонному снимку лица.
 func (r *RecognitionRepo) UpdateFacePhoto(ctx context.Context, id uuid.UUID, photoPath string) error {
 	tag, err := r.db.Exec(ctx,

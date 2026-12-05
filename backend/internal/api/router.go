@@ -802,6 +802,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Post("/plates", recogH.CreatePlate)
 			r.Patch("/plates/{id}", recogH.UpdatePlate)
 			r.Delete("/plates/{id}", recogH.DeletePlate)
+                        // Объединение дублей номеров: тот же автомобиль,
+                        // занесённый дважды с разным написанием
+                        r.Post("/plates/{id}/merge", recogH.MergePlates)
 
 			// Номера, которые встречались в кадре: из этого
 			// списка владелец и записывается в справочник

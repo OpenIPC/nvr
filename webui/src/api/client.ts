@@ -3454,6 +3454,10 @@ export const platesAPI = {
   update: (id: string, data: Partial<{ plate: string; owner: string; note: string; is_blocked: boolean; enabled: boolean }>) =>
     api.patch<KnownPlate>(`/plates/${id}`, data),
   delete: (id: string) => api.delete(`/plates/${id}`),
+  /** Объединить дубли: события переезжают на основную запись, дубли удаляются. */
+  merge: (id: string, ids: string[]) =>
+    api.post<{ plate: KnownPlate; merged: number; matched: number }>(
+      `/plates/${id}/merge`, { ids }),
   photoURL: (id: string) => `/api/v1/plates/${id}/photo`,
   /** Номера, которые встречались в кадре: из этого списка и называют владельца. */
   seen: (days = 30, limit = 100) =>
