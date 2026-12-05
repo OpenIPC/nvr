@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Play, Pause, Volume2, VolumeX, Maximize, Minimize, RotateCcw, RotateCw,
-  SkipBack, SkipForward, Download, X, ChevronLeft, ChevronRight,
+  SkipBack, SkipForward, Download, X, ChevronLeft, ChevronRight, Camera,
 } from 'lucide-react'
 import type { DetectionEvent } from '../api/client'
 import ArchiveDetectionOverlay from './ArchiveDetectionOverlay'
+import ArchiveFilmstrip from './ArchiveFilmstrip'
 
 /**
  * Плеер архивной записи.
@@ -46,6 +47,11 @@ interface Props {
   onPrev?: () => void
   onNext?: () => void
   onDownload?: () => void
+  /**
+   * Основа имени файла для сохранённого кадра: камера и время записи.
+   * Пусто — сохраним «cadr_<время>.jpg», это лучше, чем ничего.
+   */
+  fileNameBase?: string
 }
 
 /** Шаг перемотки кнопками и стрелками клавиатуры, секунды. */
@@ -125,6 +131,7 @@ export default function ArchivePlayer({
   onPrev,
   onNext,
   onDownload,
+  fileNameBase,
 }: Props) {
   const { t } = useTranslation()
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -229,6 +236,43 @@ export default function ArchivePlayer({
     const target = dir > 0 ? base + f * 1.5 : base - f * 0.5
     seekTo(target)
   }, [seekTo])
+
+  /**
+   * Сохраняет текущий кадр в JPEG.
+   *
+   * Берём его из самого <video>, а не через сервер: браузер уже держит
+   * декодированный кадр, и снимок получается ровно тот, который видит
+   * оператор — без ещё одного запроса и без ffmpeg на сервере. Кадр
+   * сохраняется в натуральном размере записи, а не в размере окна.
+   */
+  const saveFrame = useCallback(() => {
+    const v = videoRef.current
+    if (!v || v.videoWidth === 0) return
+    const canvas = document.createElement('canvas')
+    canvas.width = v.videoWidth
+    canvas.height = v.videoHeight
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.drawImage(v, 0, 0, canvas.width, canvas.height)
+    canvas.toBlob((blob) => {
+      if (!blob) return
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      const stamp = Number.isFinite(startMs)
+        ? new Date(startMs + current * 1000)
+            .toLocaleString('sv-SE', { hour12: false })
+            .replace(/[: ]/g, '-')
+        : String(Math.round(current))
+      a.href = url
+      a.download = `${fileNameBase || 'kadr'}_${stamp}.jpg`
+      a.rel = 'noopener'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      // Отзываем ссылку после клика: иначе blob висит в памяти вкладки.
+      setTimeout(() => URL.revokeObjectURL(url), 10000)
+    }, 'image/jpeg', 0.92)
+  }, [current, startMs, fileNameBase])
 
   const toggleFullscreen = useCallback(() => {
     const box = boxRef.current
@@ -351,6 +395,11 @@ export default function ArchivePlayer({
         case 'M':
           setMuted((m) => !m)
           break
+        // Снимок кадра — как «s» в плеерах: то, что видно, в файл.
+        case 's':
+        case 'S':
+          saveFrame()
+          break
         case 'f':
         case 'F':
           toggleFullscreen()
@@ -365,7 +414,7 @@ export default function ArchivePlayer({
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [togglePlay, seekBy, stepFrame, toggleFullscreen, onClose, revealControls])
+  }, [togglePlay, seekBy, stepFrame, saveFrame, toggleFullscreen, onClose, revealControls])
 
   // Громкость и скорость применяем к самому элементу: React не управляет
   // ими через атрибуты после загрузки.
@@ -480,6 +529,13 @@ export default function ArchivePlayer({
               <SkipForward size={13} />
             </button>
           )}
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={saveFrame}
+            title={t('recordingsPage.playerSaveFrame')}
+          >
+            <Camera size={13} />
+          </button>
           {onDownload && (
             <button className="btn btn-outline btn-sm" onClick={onDownload} title={t('recordingsPage.downloadHint')}>
               <Download size={13} />
@@ -505,6 +561,18 @@ export default function ArchivePlayer({
           pointerEvents: controlsVisible ? 'auto' : 'none',
         }}
       >
+        {/* Лента кадров вокруг текущего места — только на паузе: во время
+            воспроизведения она менялась бы каждую секунду и жгла процессор
+            на перемотках скрытого <video>. */}
+        {!playing && duration > 0 && (
+          <ArchiveFilmstrip
+            src={src}
+            centerSec={current}
+            duration={duration}
+            onPick={(sec) => seekTo(sec)}
+          />
+        )}
+
         {/* Шкала. Клик по любому месту перематывает: это привычнее, чем
             тянуть маленький ползунок. Отметки — кнопки поверх шкалы. */}
         <div

@@ -1971,6 +1971,10 @@ export default function RecordingsPage() {
                   playing.item.trigger_type ? ` · ${triggerLabel(playing.item.trigger_type)}` : ''
                 }`}
                 color={playing.color}
+                // Имя для сохранённого кадра: камера, а время кадра
+                // подставит сам плеер — он знает секунду, а страница нет.
+                fileNameBase={playing.item.camera_name
+                  || t('recordingsPage.cameraFallback')}
                 detectionFilter={detectionFilter}
                 startAtSec={playing.startAt ?? 0}
                 onClose={() => setPlaying(null)}

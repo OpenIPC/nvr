@@ -1904,6 +1904,8 @@ export default {
     playerFrameBack: '이전 프레임 (Shift+←, 쉼표), 간격 ≈{{fps}}fps',
     playerFrameForward: '다음 프레임 (Shift+→, 마침표), 간격 ≈{{fps}}fps',
     playerFrameNumber: '{{n}}번째 프레임',
+    playerSaveFrame: '현재 프레임을 파일로 저장 (S)',
+    filmstripHint: '현재 위치 주변의 프레임 — 클릭하면 이동합니다',
     playerMute: '소리',
     playerSpeed: '속도',
     playerFullscreen: '전체 화면',

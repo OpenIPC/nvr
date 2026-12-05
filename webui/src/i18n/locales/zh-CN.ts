@@ -1873,6 +1873,8 @@ export default {
     playerFrameBack: '上一帧（Shift+←、逗号），步长 ≈{{fps}} 帧/秒',
     playerFrameForward: '下一帧（Shift+→、句号），步长 ≈{{fps}} 帧/秒',
     playerFrameNumber: '第 {{n}} 帧',
+    playerSaveFrame: '将当前帧保存为文件 (S)',
+    filmstripHint: '此位置附近的帧——点击可跳转',
     playerMute: '声音',
     playerSpeed: '速度',
     playerFullscreen: '全屏',

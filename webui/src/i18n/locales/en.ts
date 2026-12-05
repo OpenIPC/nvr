@@ -2037,6 +2037,8 @@ export default {
     playerFrameBack: 'Previous frame (Shift+←, comma), step ≈{{fps}} fps',
     playerFrameForward: 'Next frame (Shift+→, period), step ≈{{fps}} fps',
     playerFrameNumber: 'frame {{n}}',
+    playerSaveFrame: 'Save current frame to file (S)',
+    filmstripHint: 'Frames around this spot — click to jump',
     playerMute: 'Sound',
     playerSpeed: 'Speed',
     playerFullscreen: 'Fullscreen',

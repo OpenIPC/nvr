@@ -2069,6 +2069,8 @@ export default {
     playerFrameBack: 'Предыдущий кадр (Shift+←, запятая), шаг ≈{{fps}} к/с',
     playerFrameForward: 'Следующий кадр (Shift+→, точка), шаг ≈{{fps}} к/с',
     playerFrameNumber: 'кадр {{n}}',
+    playerSaveFrame: 'Сохранить кадр в файл (S)',
+    filmstripHint: 'Кадры вокруг этого места — щёлкните, чтобы перейти',
     playerMute: 'Звук',
     playerSpeed: 'Скорость',
     playerFullscreen: 'На весь экран',
