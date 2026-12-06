@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/rs/zerolog/log"
 
 	"github.com/nvr/backend/internal/domain"
@@ -50,6 +52,10 @@ type Store interface {
 	Cameras(ctx context.Context) ([]Camera, error)
 	Summary(ctx context.Context, since time.Time) (Summary, error)
 	RecentEvents(ctx context.Context, since time.Time, limit int) ([]Event, error)
+	// LatestClip и LatestSnapshot — для просьб «пришли видео с камеры».
+	// nil без ошибки означает «за период ничего не было».
+	LatestClip(ctx context.Context, cameraID uuid.UUID, since time.Time) (*clipRef, error)
+	LatestSnapshot(ctx context.Context, cameraID uuid.UUID, since time.Time) (*snapshotRef, error)
 }
 
 // Transcriber превращает голосовое сообщение в текст.
@@ -69,9 +75,26 @@ type Answerer interface {
 
 // Camera — камера в сводке.
 type Camera struct {
+	ID      uuid.UUID
 	Name    string
 	Status  string
 	Enabled bool
+	// IP — адрес камеры. Нужен, чтобы понимать запрос «пришли видео с
+	// 192.168.1.164»: человек часто помнит адрес, а не название.
+	IP string
+}
+
+// FileReader читает сохранённый файл (запись или снимок).
+//
+// Реализация — служба хранилища: она знает и локальные пути, и MinIO.
+type FileReader interface {
+	ReadStoredFile(ctx context.Context, storedPath string) ([]byte, int64, error)
+}
+
+// Captioner описывает кадр. Может быть nil — тогда отправляем подпись,
+// которая уже есть у события.
+type Captioner interface {
+	CaptionImage(ctx context.Context, jpeg []byte, model string) (string, error)
 }
 
 // ClassCount — сколько событий такого класса.
@@ -127,6 +150,13 @@ type Bot struct {
 	asr      Transcriber
 	tts      Speaker
 	llm      Answerer
+
+	// files и captioner нужны, чтобы присылать записи и снимки по
+	// запросу. Могут быть nil: установка без хранилища отвечает, что
+	// медиа недоступны, а не молчит.
+	files        FileReader
+	captioner    Captioner
+	captionModel string
 
 	// botCfg — настройки, прочитанные циклом опроса. Кэш на один-два
 	// десятка секунд: читать базу на каждое сообщение незачем, а
@@ -199,6 +229,17 @@ func (b *Bot) loadBotSettings(ctx context.Context) domain.TelegramBotSettings {
 	cfg.Normalize()
 	b.botCfg.Store(*cfg)
 	return *cfg
+}
+
+// WithMedia подключает хранилище и модель описания кадров.
+//
+// Отдельным методом, а не аргументом New: медиа — необязательная
+// возможность, и старые вызовы не должны из-за неё меняться.
+func (b *Bot) WithMedia(files FileReader, captioner Captioner, captionModel string) *Bot {
+	b.files = files
+	b.captioner = captioner
+	b.captionModel = captionModel
+	return b
 }
 
 // Run опрашивает Telegram, пока не отменят контекст.

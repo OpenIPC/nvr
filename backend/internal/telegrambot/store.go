@@ -32,7 +32,8 @@ func (s *PGStore) Cameras(ctx context.Context) ([]Camera, error) {
 	defer cancel()
 
 	rows, err := s.db.Query(ctx,
-		`SELECT name, COALESCE(status, ''), enabled FROM cameras ORDER BY name`)
+		`SELECT id, name, COALESCE(status, ''), enabled, COALESCE(ip, '')
+		   FROM cameras ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +42,7 @@ func (s *PGStore) Cameras(ctx context.Context) ([]Camera, error) {
 	var cameras []Camera
 	for rows.Next() {
 		var c Camera
-		if err := rows.Scan(&c.Name, &c.Status, &c.Enabled); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.Status, &c.Enabled, &c.IP); err != nil {
 			return nil, err
 		}
 		cameras = append(cameras, c)

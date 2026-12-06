@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/notify"
 )
@@ -38,6 +40,8 @@ type fakeStore struct {
 	cameras []Camera
 	summary Summary
 	events  []Event
+	clip    *clipRef
+	snap    *snapshotRef
 }
 
 func (f fakeStore) Cameras(context.Context) ([]Camera, error) { return f.cameras, nil }
@@ -46,6 +50,14 @@ func (f fakeStore) Summary(context.Context, time.Time) (Summary, error) {
 }
 func (f fakeStore) RecentEvents(context.Context, time.Time, int) ([]Event, error) {
 	return f.events, nil
+}
+
+func (f fakeStore) LatestClip(context.Context, uuid.UUID, time.Time) (*clipRef, error) {
+	return f.clip, nil
+}
+
+func (f fakeStore) LatestSnapshot(context.Context, uuid.UUID, time.Time) (*snapshotRef, error) {
+	return f.snap, nil
 }
 
 // fakeASR возвращает заданный текст.

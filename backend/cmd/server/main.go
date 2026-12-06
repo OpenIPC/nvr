@@ -779,6 +779,15 @@ func main() {
 			MaxVoiceSeconds: cfg.TelegramBotMaxVoiceSec,
 		}, detectionSettingsRepo, telegrambot.NewPGStore(db), transcriber, tgSpeaker, answerer)
 
+		// Записи и снимки по запросу: «пришли видео с курятника».
+		// Хранилище знает и локальные пути, и MinIO; описание кадра даёт
+		// та же зрячая модель, что пишет подписи событий.
+		var captioner telegrambot.Captioner
+		if llmClient != nil {
+			captioner = llmClient
+		}
+		tgBot.WithMedia(storageSvc, captioner, cfg.CaptionModel)
+
 		// Опрос идёт в своей горутине: он не должен ни задерживать старт
 		// сервера, ни падать вместе с ошибкой связи.
 		botCtx, stopBot := context.WithCancel(context.Background())

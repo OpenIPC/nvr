@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/notify"
 )
@@ -27,6 +29,15 @@ type fakeTelegram struct {
 		Caption string
 		Bytes   int
 	}
+	// media — отправленные записи и снимки («пришли видео с камеры»).
+	media []media
+}
+
+// media — отправленный файл: видео или снимок.
+type media struct {
+	Kind    string
+	Caption string
+	Bytes   int
 }
 
 func (f *fakeTelegram) handler(t *testing.T) http.HandlerFunc {
@@ -52,6 +63,27 @@ func (f *fakeTelegram) handler(t *testing.T) http.HandlerFunc {
 			f.sent = append(f.sent, r.FormValue("text"))
 			f.mu.Unlock()
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+		case strings.HasSuffix(path, "/sendVideo"), strings.HasSuffix(path, "/sendPhoto"):
+			if err := r.ParseMultipartForm(64 << 20); err != nil {
+				t.Errorf("медиа пришло не multipart: %v", err)
+				return
+			}
+			field := "video"
+			if strings.HasSuffix(path, "/sendPhoto") {
+				field = "photo"
+			}
+			var size int
+			if fh, _, err := r.FormFile(field); err == nil {
+				buf := make([]byte, 2048)
+				n, _ := fh.Read(buf)
+				size = n
+				fh.Close()
+			}
+			m := media{Kind: field, Caption: r.FormValue("caption"), Bytes: size}
+			f.mu.Lock()
+			f.media = append(f.media, m)
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":3}}`))
 		case strings.HasSuffix(path, "/sendVoice"):
 			if err := r.ParseMultipartForm(8 << 20); err != nil {
 				t.Errorf("голосовое пришло не multipart: %v", err)
@@ -264,6 +296,127 @@ func TestDisabledBotIgnoresMessages(t *testing.T) {
 	// опрашивает; проверяем сам признак.
 	if bot.loadBotSettings(context.Background()).Enabled {
 		t.Error("настройка «выключен» не прочиталась")
+	}
+}
+
+// fakeFiles отдаёт заранее заданные файлы по пути.
+type fakeFiles struct {
+	files map[string][]byte
+}
+
+func (f fakeFiles) ReadStoredFile(_ context.Context, storedPath string) ([]byte, int64, error) {
+	data, ok := f.files[storedPath]
+	if !ok {
+		return nil, 0, errors.New("файла нет")
+	}
+	return data, int64(len(data)), nil
+}
+
+// TestMediaVideoRequest: «пришли 10-секундное видео с курятника» —
+// отправляется запись с подписью, где есть камера, время и описание.
+func TestMediaVideoRequest(t *testing.T) {
+	cam := Camera{ID: uuid.New(), Name: "Курятник", Status: "online", Enabled: true, IP: "192.168.1.164"}
+	start := time.Now().Add(-10 * time.Minute)
+
+	store := fakeStore{
+		cameras: []Camera{cam},
+		clip:    &clipRef{Path: "local:/rec/a.mp4", Start: start, Duration: 10, Size: 900_000},
+		snap:    &snapshotRef{Path: "local:/rec/a.jpg", Time: start, Class: "person", Caption: "В курятнике стоит человек."},
+	}
+	files := fakeFiles{files: map[string][]byte{
+		"local:/rec/a.mp4": []byte("MP4DATA"),
+		"local:/rec/a.jpg": []byte("JPEGDATA"),
+	}}
+
+	tg := &fakeTelegram{}
+	srv := httptest.NewServer(tg.handler(t))
+	defer srv.Close()
+	restore := notify.UseAPIBase(srv.URL)
+	defer restore()
+
+	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, store, nil, nil, nil).
+		WithMedia(files, nil, "")
+
+	question := "пришли 10-секундное видео с курятника (192.168.1.164) и опиши что там видно"
+	if !bot.mediaReply(context.Background(), mustClient(t), "TOKEN", 42, question) {
+		t.Fatal("просьба про видео не распознана")
+	}
+
+	if len(tg.media) != 1 {
+		t.Fatalf("медиа отправлено %d раз: %+v", len(tg.media), tg.media)
+	}
+	if tg.media[0].Kind != "video" {
+		t.Errorf("отправлено %q вместо видео", tg.media[0].Kind)
+	}
+	if !strings.Contains(tg.media[0].Caption, "Курятник") {
+		t.Errorf("в подписи нет камеры: %q", tg.media[0].Caption)
+	}
+	if !strings.Contains(tg.media[0].Caption, "10 с") {
+		t.Errorf("в подписи нет длительности: %q", tg.media[0].Caption)
+	}
+	if !strings.Contains(tg.media[0].Caption, "стоит человек") {
+		t.Errorf("в подписи нет описания события: %q", tg.media[0].Caption)
+	}
+}
+
+// TestMediaPhotoByName: просьба «фото с курятника» без IP находит камеру
+// по имени.
+func TestMediaPhotoByName(t *testing.T) {
+	cam := Camera{ID: uuid.New(), Name: "Курятник-1", Status: "online", Enabled: true}
+	store := fakeStore{
+		cameras: []Camera{cam},
+		snap:    &snapshotRef{Path: "local:/rec/b.jpg", Time: time.Now(), Class: "cat", Caption: "Кошка у кормушки."},
+	}
+	files := fakeFiles{files: map[string][]byte{"local:/rec/b.jpg": []byte("JPEG")}}
+
+	tg := &fakeTelegram{}
+	srv := httptest.NewServer(tg.handler(t))
+	defer srv.Close()
+	restore := notify.UseAPIBase(srv.URL)
+	defer restore()
+
+	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, store, nil, nil, nil).
+		WithMedia(files, nil, "")
+
+	if !bot.mediaReply(context.Background(), mustClient(t), "TOKEN", 42, "скинь фото с курятника") {
+		t.Fatal("просьба про фото не распознана")
+	}
+	if len(tg.media) != 1 || tg.media[0].Kind != "photo" {
+		t.Fatalf("отправлено: %+v", tg.media)
+	}
+	if !strings.Contains(tg.media[0].Caption, "Кошка у кормушки") {
+		t.Errorf("подпись = %q", tg.media[0].Caption)
+	}
+}
+
+// TestMediaNoCameraAsksWhich: камера не названа — бот перечисляет доступные.
+func TestMediaNoCameraAsksWhich(t *testing.T) {
+	cam := Camera{ID: uuid.New(), Name: "Двор", Enabled: true}
+	store := fakeStore{cameras: []Camera{cam}}
+
+	tg := &fakeTelegram{}
+	srv := httptest.NewServer(tg.handler(t))
+	defer srv.Close()
+	restore := notify.UseAPIBase(srv.URL)
+	defer restore()
+
+	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, store, nil, nil, nil).
+		WithMedia(fakeFiles{}, nil, "")
+
+	if !bot.mediaReply(context.Background(), mustClient(t), "TOKEN", 42, "пришли видео") {
+		t.Fatal("просьба про видео не распознана")
+	}
+	if len(tg.sent) != 1 || !strings.Contains(tg.sent[0], "Двор") {
+		t.Errorf("ожидался список камер: %v", tg.sent)
+	}
+}
+
+// TestMediaNotAMediaQuestion: обычный вопрос медиа-путём не обрабатывается.
+func TestMediaNotAMediaQuestion(t *testing.T) {
+	bot := New(Config{}, fakeSettings{}, fakeStore{}, nil, nil, nil).WithMedia(fakeFiles{}, nil, "")
+
+	if bot.mediaReply(context.Background(), nil, "TOKEN", 42, "что происходит во дворе") {
+		t.Error("обычный вопрос не должен уходить в медиа")
 	}
 }
 

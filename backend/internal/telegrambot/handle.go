@@ -72,6 +72,12 @@ func (b *Bot) handleMessage(ctx context.Context, tg *notify.Telegram, token stri
 		return
 	}
 
+	// «Пришли видео с курятника» — отправляем запись или снимок. Проверяем
+	// после подсчёта: «сколько видео» — это вопрос о числе, а не просьба.
+	if b.mediaReply(ctx, tg, token, m.Chat.ID, question) {
+		return
+	}
+
 	_ = tg.SendChatAction(ctx, token, formatChatID(m.Chat.ID), "typing")
 	b.reply(ctx, tg, token, m.Chat.ID, b.answer(ctx, question, botCfg))
 }
