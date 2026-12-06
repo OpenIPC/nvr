@@ -27,6 +27,7 @@ export default {
     access: 'Access',
     externalAccess: 'External access',
     notifications: 'Notifications',
+    telegramBot: 'Voice chat',
     server: 'Server',
     settings: 'Settings',
     users: 'Users',
@@ -2781,6 +2782,61 @@ export default {
     errRebootFailed: 'the camera reboot failed, see the server log for details',
   },
 
+
+  telegramBot: {
+    title: 'Voice chat in Telegram',
+    subtitle:
+      'The bot answers questions about the system by voice or text. It uses the same bot as alerts: token and chat are set in notification settings.',
+    masterTitle: 'Talking to the system',
+    masterHint:
+      'Turning this off stops accepting questions but keeps event notifications: alerts keep coming.',
+    enabled: 'Accept questions',
+    enabledHint: 'While off, the bot does not fetch messages from Telegram.',
+    voiceReply: 'Reply by voice',
+    voiceReplyHint:
+      'The answer arrives as a voice message, duplicated as a caption. If synthesis fails, the reply is sent as text.',
+    voice: 'Voice',
+    voiceHint: 'Voices are synthesized on the server; no internet is needed.',
+    voices: {
+      aidar: 'Aidar (male)',
+      baya: 'Baya (female)',
+      kseniya: 'Kseniya (female)',
+      xenia: 'Xenia (female, soft)',
+      eugene: 'Eugene (male)',
+      random: 'Random',
+    },
+    accessTitle: 'Who may ask',
+    accessHint:
+      'By default only the notification chat is allowed: the system already sends alerts there, so the recipient is trusted.',
+    allowedChats: 'Additional chats',
+    allowedChatsHint:
+      'Comma-separated identifiers. Strangers get a refusal: telling them what happens on site is a leak.',
+    maxVoiceSeconds: 'Voice question length, seconds',
+    maxVoiceSecondsHint: 'A longer question gets a request to shorten it or write instead.',
+    historyLimit: 'Events in summary',
+    historyLimitHint: 'How many recent events the model sees when answering.',
+    promptTitle: 'How to answer',
+    promptHint:
+      'Empty means the built-in instruction. A custom one helps where the site has its own wording.',
+    promptPlaceholder: 'For example: name the cameras the way the guards do…',
+    promptNote:
+      'Numbers and facts come from the database, not from this text: the instruction changes tone and words, not counts.',
+    test: 'Test in chat',
+    testVoice: 'Voice message sent to chat {{chat}}',
+    testText: 'Message sent to chat {{chat}}',
+    testTextNote: 'Sent as text: {{note}}',
+    testFailed: 'Failed to send the test',
+    connected: 'Bot is reachable',
+    disconnected: 'Bot is not responding',
+    statusBot: 'Bot',
+    statusChat: 'Chat',
+    statusVoice: 'Voice replies',
+    voiceReady: 'available',
+    voiceOff: 'unavailable',
+    saved: 'Bot settings saved',
+    saveFailed: 'Failed to save settings',
+    unsaved: 'There are unsaved changes',
+  },
   detectionStats: {
     title: 'Detection statistics',
     subtitle: 'Triggers by hour and type, load per camera, and what is happening now',

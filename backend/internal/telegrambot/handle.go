@@ -9,6 +9,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/notify"
 )
 
@@ -29,8 +30,9 @@ func (b *Bot) handleMessage(ctx context.Context, tg *notify.Telegram, token stri
 		Int("chars", len([]rune(messageText(m)))).
 		Msg("Telegram-бот: входящее сообщение")
 
+	botCfg := b.botSettings(ctx)
 	settings := b.settingsNow(ctx)
-	if !b.chatAllowed(settings, m.Chat.ID) {
+	if !b.chatAllowed(settings, botCfg, m.Chat.ID) {
 		// Чужому не объясняем, что здесь есть: отвечаем коротко и
 		// одинаково, чтобы по ответам нельзя было выяснить состав системы.
 		log.Warn().Str("chat", describeChat(m)).Msg("Telegram-бот: сообщение из неразрешённого чата")
@@ -39,7 +41,7 @@ func (b *Bot) handleMessage(ctx context.Context, tg *notify.Telegram, token stri
 		return
 	}
 
-	question, err := b.question(ctx, tg, token, m)
+	question, err := b.question(ctx, tg, token, m, botCfg)
 	if err != nil {
 		_ = tg.SendMessage(ctx, token, formatChatID(m.Chat.ID), err.Error())
 		return
@@ -52,7 +54,13 @@ func (b *Bot) handleMessage(ctx context.Context, tg *notify.Telegram, token stri
 	// Локальные команды отвечают сразу и без модели: они нужны в тот
 	// момент, когда модель занята или недоступна.
 	if reply, ok := b.localReply(ctx, question); ok {
-		b.send(ctx, tg, token, m.Chat.ID, reply)
+		// Справку голосом не читаем: она длинная, и слушать список
+		// команд неудобно. Остальные ответы — как настроено.
+		if reply == helpText() {
+			b.send(ctx, tg, token, m.Chat.ID, reply)
+			return
+		}
+		b.reply(ctx, tg, token, m.Chat.ID, reply)
 		return
 	}
 
@@ -60,12 +68,49 @@ func (b *Bot) handleMessage(ctx context.Context, tg *notify.Telegram, token stri
 	// машинах модель путала события с уникальными машинами и теряла
 	// грузовики (см. countAnswer).
 	if reply, ok := b.countAnswer(ctx, question); ok {
-		b.send(ctx, tg, token, m.Chat.ID, reply)
+		b.reply(ctx, tg, token, m.Chat.ID, reply)
 		return
 	}
 
 	_ = tg.SendChatAction(ctx, token, formatChatID(m.Chat.ID), "typing")
-	b.send(ctx, tg, token, m.Chat.ID, b.answer(ctx, question))
+	b.reply(ctx, tg, token, m.Chat.ID, b.answer(ctx, question, botCfg))
+}
+
+// reply отправляет ответ: голосом, если это включено в настройках, и
+// текстом во всех остальных случаях.
+//
+// Текст идёт подписью к голосовому: в шумном месте человек не расслышит,
+// а в тихом — не будет вчитываться. Если синтез не удался (модель не
+// загружена, текст слишком длинный), ответ уходит текстом — разговор не
+// должен обрываться из-за озвучки.
+func (b *Bot) reply(ctx context.Context, tg *notify.Telegram, token string, chatID int64, text string) {
+	botCfg := b.botSettings(ctx)
+
+	if botCfg.VoiceReply && b.tts != nil && strings.TrimSpace(text) != "" {
+		audio, err := b.tts.Speak(ctx, text, botCfg.Voice)
+		switch {
+		case err != nil:
+			log.Debug().Err(err).Msg("Telegram-бот: голосом не получилось, отвечаю текстом")
+		case len(audio) == 0:
+			// Пусто — не ошибка, но отправлять нечего.
+		default:
+			caption := text
+			// Предел подписи в Telegram — 1024 символа. Длинный ответ
+			// уйдёт голосом без подписи, а не оборвётся на полуслове.
+			if len([]rune(caption)) > 1000 {
+				caption = ""
+			}
+			if err := tg.SendVoice(ctx, token, formatChatID(chatID), audio, caption); err != nil {
+				log.Warn().Err(err).Msg("Telegram-бот: голосовое не отправилось, отвечаю текстом")
+				break
+			}
+			log.Info().Str("chat", formatChatID(chatID)).
+				Int("chars", len([]rune(text))).Msg("Telegram-бот: ответ отправлен голосом")
+			return
+		}
+	}
+
+	b.send(ctx, tg, token, chatID, text)
 }
 
 // messageKind называет тип сообщения для журнала.
@@ -96,7 +141,7 @@ func messageText(m *notify.Message) string {
 
 // question достаёт из сообщения текст вопроса, разбирая голосовое при
 // необходимости.
-func (b *Bot) question(ctx context.Context, tg *notify.Telegram, token string, m *notify.Message) (string, error) {
+func (b *Bot) question(ctx context.Context, tg *notify.Telegram, token string, m *notify.Message, botCfg domain.TelegramBotSettings) (string, error) {
 	audio := m.Voice
 	if audio == nil {
 		audio = m.Audio
@@ -116,9 +161,13 @@ func (b *Bot) question(ctx context.Context, tg *notify.Telegram, token string, m
 	if b.asr == nil {
 		return "", fmt.Errorf("голосовые сообщения не поддерживаются: распознавание речи на сервере не настроено. Напишите вопрос текстом")
 	}
-	if audio.Duration > b.cfg.MaxVoiceSeconds {
+	limit := botCfg.MaxVoiceSeconds
+	if limit <= 0 {
+		limit = b.cfg.MaxVoiceSeconds
+	}
+	if audio.Duration > limit {
 		return "", fmt.Errorf("слишком длинное голосовое (%d с): задайте вопрос короче %d секунд или напишите текстом",
-			audio.Duration, b.cfg.MaxVoiceSeconds)
+			audio.Duration, limit)
 	}
 
 	// «Печатает» показываем до скачивания: распознавание занимает
@@ -177,15 +226,15 @@ func (b *Bot) localReply(ctx context.Context, text string) (string, bool) {
 
 // answer отвечает на свободный вопрос: через модель, если она есть, иначе
 // сводкой.
-func (b *Bot) answer(ctx context.Context, question string) string {
-	contextText := b.systemContext(ctx)
+func (b *Bot) answer(ctx context.Context, question string, botCfg domain.TelegramBotSettings) string {
+	contextText := b.systemContext(ctx, botCfg)
 	if b.llm == nil {
 		// Модели нет — не притворяемся, что поняли вопрос: показываем
 		// сводку, из которой человек ответит себе сам.
 		return "<i>Модель не настроена, поэтому отвечаю сводкой.</i>\n\n" + contextText
 	}
 
-	answer, err := b.llm.Answer(ctx, question, contextText)
+	answer, err := b.llm.Answer(ctx, question, contextText, botCfg.SystemPrompt)
 	if err != nil {
 		log.Warn().Err(err).Msg("Telegram-бот: модель не ответила")
 		return "Модель сейчас недоступна. Вот сводка состояния:\n\n" + contextText
@@ -314,7 +363,7 @@ func helpText() string {
 
 // summaryText — сводка без модели.
 func (b *Bot) summaryText(ctx context.Context) string {
-	return b.systemContext(ctx)
+	return b.systemContext(ctx, b.botSettings(ctx))
 }
 
 // eventsText — последние события без модели.

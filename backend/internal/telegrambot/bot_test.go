@@ -14,11 +14,23 @@ import (
 // fakeSettings отдаёт настройки с заданным чатом.
 type fakeSettings struct {
 	settings *domain.ServerSettings
+	bot      *domain.TelegramBotSettings
 	err      error
 }
 
 func (f fakeSettings) GetServerSettings(context.Context) (*domain.ServerSettings, error) {
 	return f.settings, f.err
+}
+
+// GetTelegramBotSettings отдаёт те же настройки бота, что и по умолчанию,
+// если тест не задал свои.
+func (f fakeSettings) GetTelegramBotSettings(context.Context) (*domain.TelegramBotSettings, error) {
+	cfg := domain.DefaultTelegramBotSettings()
+	cfg.VoiceReply = false // в тестах сети нет: голос проверяется отдельно
+	if f.bot != nil {
+		cfg = *f.bot
+	}
+	return &cfg, nil
 }
 
 // fakeStore отдаёт заранее заданные данные.
@@ -52,13 +64,15 @@ func (f *fakeASR) Transcribe(context.Context, []byte) (string, error) {
 type fakeLLM struct {
 	question string
 	context  string
+	extra    string
 	answer   string
 	err      error
 }
 
-func (f *fakeLLM) Answer(_ context.Context, question, contextText string) (string, error) {
+func (f *fakeLLM) Answer(_ context.Context, question, contextText, extraPrompt string) (string, error) {
 	f.question = question
 	f.context = contextText
+	f.extra = extraPrompt
 	return f.answer, f.err
 }
 
@@ -73,27 +87,28 @@ func settingsWithChat(chatID string, enabled bool) *domain.ServerSettings {
 // TestChatAllowed проверяет правило доступа: доверенным считается чат
 // уведомлений и явно перечисленные.
 func TestChatAllowed(t *testing.T) {
-	bot := New(Config{AllowedChats: []string{"-100999"}}, fakeSettings{}, fakeStore{}, nil, nil)
+	bot := New(Config{AllowedChats: []string{"-100999"}}, fakeSettings{}, fakeStore{}, nil, nil, nil)
 
 	settings := settingsWithChat("123456", true)
 
-	if !bot.chatAllowed(settings, 123456) {
+	botCfg := bot.botSettings(context.Background())
+	if !bot.chatAllowed(settings, botCfg, 123456) {
 		t.Error("чат уведомлений должен быть разрешён")
 	}
-	if !bot.chatAllowed(settings, -100999) {
+	if !bot.chatAllowed(settings, botCfg, -100999) {
 		t.Error("чат из списка должен быть разрешён")
 	}
-	if bot.chatAllowed(settings, 555) {
+	if bot.chatAllowed(settings, botCfg, 555) {
 		t.Error("посторонний чат не должен быть разрешён")
 	}
-	if bot.chatAllowed(nil, 123456) {
+	if bot.chatAllowed(nil, botCfg, 123456) {
 		t.Error("без настроек доступа быть не должно")
 	}
 }
 
 // TestLocalReplyHelp: команда /help отвечает без модели и без базы.
 func TestLocalReplyHelp(t *testing.T) {
-	bot := New(Config{}, fakeSettings{}, fakeStore{}, nil, nil)
+	bot := New(Config{}, fakeSettings{}, fakeStore{}, nil, nil, nil)
 
 	reply, ok := bot.localReply(context.Background(), "/help")
 	if !ok || !strings.Contains(reply, "Голосовое общение") {
@@ -109,14 +124,14 @@ func TestLocalReplyHelp(t *testing.T) {
 // TestQuestionRejectsLongVoice: длинное голосовое не скачиваем вовсе.
 func TestQuestionRejectsLongVoice(t *testing.T) {
 	asr := &fakeASR{text: "привет"}
-	bot := New(Config{MaxVoiceSeconds: 30}, fakeSettings{}, fakeStore{}, asr, nil)
+	bot := New(Config{MaxVoiceSeconds: 30}, fakeSettings{}, fakeStore{}, asr, nil, nil)
 
 	msg := &notify.Message{
 		Chat:  notify.Chat{ID: 1},
 		Voice: &notify.FileRef{FileID: "V", Duration: 300},
 	}
 
-	_, err := bot.question(context.Background(), nil, "TOKEN", msg)
+	_, err := bot.question(context.Background(), nil, "TOKEN", msg, bot.botSettings(context.Background()))
 	if err == nil {
 		t.Fatal("ожидался отказ")
 	}
@@ -130,13 +145,13 @@ func TestQuestionRejectsLongVoice(t *testing.T) {
 
 // TestQuestionWithoutASR просит написать текстом, если модели речи нет.
 func TestQuestionWithoutASR(t *testing.T) {
-	bot := New(Config{}, fakeSettings{}, fakeStore{}, nil, nil)
+	bot := New(Config{}, fakeSettings{}, fakeStore{}, nil, nil, nil)
 	msg := &notify.Message{
 		Chat:  notify.Chat{ID: 1},
 		Voice: &notify.FileRef{FileID: "V", Duration: 3},
 	}
 
-	_, err := bot.question(context.Background(), nil, "TOKEN", msg)
+	_, err := bot.question(context.Background(), nil, "TOKEN", msg, bot.botSettings(context.Background()))
 	if err == nil || !strings.Contains(err.Error(), "текстом") {
 		t.Fatalf("ожидалась подсказка написать текстом, получено: %v", err)
 	}
@@ -152,9 +167,9 @@ func TestAnswerUsesLLM(t *testing.T) {
 		},
 	}
 	llm := &fakeLLM{answer: "Во дворе было 9 человек."}
-	bot := New(Config{}, fakeSettings{}, store, nil, llm)
+	bot := New(Config{}, fakeSettings{}, store, nil, nil, llm)
 
-	reply := bot.answer(context.Background(), "что было во дворе")
+	reply := bot.answer(context.Background(), "что было во дворе", bot.botSettings(context.Background()))
 
 	if reply != "Во дворе было 9 человек." {
 		t.Errorf("ответ = %q", reply)
@@ -173,9 +188,9 @@ func TestAnswerUsesLLM(t *testing.T) {
 // TestAnswerWithoutLLMFallsBackToSummary: без модели показываем сводку.
 func TestAnswerWithoutLLMFallsBackToSummary(t *testing.T) {
 	store := fakeStore{summary: Summary{Total: 5, ByClass: []ClassCount{{Class: "car", Count: 5}}}}
-	bot := New(Config{}, fakeSettings{}, store, nil, nil)
+	bot := New(Config{}, fakeSettings{}, store, nil, nil, nil)
 
-	reply := bot.answer(context.Background(), "что там")
+	reply := bot.answer(context.Background(), "что там", bot.botSettings(context.Background()))
 	if !strings.Contains(reply, "Модель не настроена") {
 		t.Errorf("нет пояснения про модель: %q", reply)
 	}
@@ -187,9 +202,9 @@ func TestAnswerWithoutLLMFallsBackToSummary(t *testing.T) {
 // TestAnswerOnLLMError показывает сводку вместо пустоты.
 func TestAnswerOnLLMError(t *testing.T) {
 	store := fakeStore{summary: Summary{Total: 1, ByClass: []ClassCount{{Class: "dog", Count: 1}}}}
-	bot := New(Config{}, fakeSettings{}, store, nil, &fakeLLM{err: errors.New("нет связи")})
+	bot := New(Config{}, fakeSettings{}, store, nil, nil, &fakeLLM{err: errors.New("нет связи")})
 
-	reply := bot.answer(context.Background(), "кто во дворе")
+	reply := bot.answer(context.Background(), "кто во дворе", bot.botSettings(context.Background()))
 	if !strings.Contains(reply, "недоступна") || !strings.Contains(reply, "собака — 1") {
 		t.Errorf("ответ без сводки: %q", reply)
 	}
@@ -254,9 +269,9 @@ func TestSystemContextMentionsOffline(t *testing.T) {
 		},
 		summary: Summary{Total: 2, ByClass: []ClassCount{{Class: "person", Count: 2}}},
 	}
-	bot := New(Config{}, fakeSettings{}, store, nil, nil)
+	bot := New(Config{}, fakeSettings{}, store, nil, nil, nil)
 
-	text := bot.systemContext(context.Background())
+	text := bot.systemContext(context.Background(), bot.botSettings(context.Background()))
 	if !strings.Contains(text, "1 работают, 1 не на связи") {
 		t.Errorf("нет счёта камер: %q", text)
 	}
@@ -296,9 +311,9 @@ func TestSystemContextHasTransport(t *testing.T) {
 		Total:   10,
 		ByClass: []ClassCount{{Class: "car", Count: 8}, {Class: "truck", Count: 2}},
 	}}
-	bot := New(Config{}, fakeSettings{}, store, nil, nil)
+	bot := New(Config{}, fakeSettings{}, store, nil, nil, nil)
 
-	text := bot.systemContext(context.Background())
+	text := bot.systemContext(context.Background(), bot.botSettings(context.Background()))
 	if !strings.Contains(text, "Транспорт: 10 событий") {
 		t.Errorf("в сводке нет строки про транспорт: %q", text)
 	}
@@ -316,7 +331,7 @@ func TestCountAnswerCars(t *testing.T) {
 			{Class: "motorcycle", Count: 4},
 		},
 	}}
-	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil)
+	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil, nil)
 
 	reply, ok := bot.countAnswer(context.Background(), "Сколько машин сегодня проехало?")
 	if !ok {
@@ -341,7 +356,7 @@ func TestCountAnswerCars(t *testing.T) {
 // TestCountAnswerWithoutToday: без слова «сегодня» — скользящее окно.
 func TestCountAnswerWithoutToday(t *testing.T) {
 	store := fakeStore{summary: Summary{ByClass: []ClassCount{{Class: "car", Count: 5}}}}
-	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil)
+	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil, nil)
 
 	reply, ok := bot.countAnswer(context.Background(), "сколько машин проехало")
 	if !ok || !strings.HasPrefix(reply, "За сутки — ") {
@@ -352,7 +367,7 @@ func TestCountAnswerWithoutToday(t *testing.T) {
 // TestCountAnswerPeople: склонение и падеж не ломаются на людях.
 func TestCountAnswerPeople(t *testing.T) {
 	store := fakeStore{summary: Summary{ByClass: []ClassCount{{Class: "person", Count: 901}}}}
-	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil)
+	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil, nil)
 
 	reply, ok := bot.countAnswer(context.Background(), "сколько человек было")
 	if !ok {
@@ -369,7 +384,7 @@ func TestCountAnswerTotals(t *testing.T) {
 		Total:   12,
 		ByClass: []ClassCount{{Class: "person", Count: 9}, {Class: "car", Count: 3}},
 	}}
-	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil)
+	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil, nil)
 
 	reply, ok := bot.countAnswer(context.Background(), "сколько всего событий")
 	if !ok || !strings.Contains(reply, "12 событий") {
@@ -379,7 +394,7 @@ func TestCountAnswerTotals(t *testing.T) {
 
 // TestCountAnswerSkipsNonCount: обычный вопрос уходит модели.
 func TestCountAnswerSkipsNonCount(t *testing.T) {
-	bot := New(Config{}, fakeSettings{}, fakeStore{}, nil, nil)
+	bot := New(Config{}, fakeSettings{}, fakeStore{}, nil, nil, nil)
 
 	if _, ok := bot.countAnswer(context.Background(), "что происходит во дворе"); ok {
 		t.Error("вопрос без числа должен уходить модели")

@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Video, AlertTriangle, HardDrive,
   Shield, LogOut, Camera, Search, Settings, ScanFace, Volume2, Share2,
   LayoutGrid, Bell, Server, ScrollText, Activity, Users, Map, EthernetPort, UserCog,
-  PhoneCall, Cpu, BarChart3
+  PhoneCall, Cpu, BarChart3, Bot
 } from 'lucide-react'
 
 // Ключи перевода, а не готовые подписи: подпись берётся из словаря
@@ -48,6 +48,9 @@ const navItems = [
   { to: '/external-access', icon: Share2, key: 'nav.externalAccess', perm: 'settings.manage' },
   // Уведомления рядом с настройками: это тоже настройка сервера.
   { to: '/notifications', icon: Bell, key: 'nav.notifications', perm: 'settings.manage' },
+  // Голосовое общение — там же: это второй режим того же бота, и искать
+  // его в другом разделе было бы странно.
+  { to: '/telegram-bot', icon: Bot, key: 'nav.telegramBot', perm: 'settings.manage' },
   { to: '/server', icon: Server, key: 'nav.server', perm: 'settings.manage' },
   { to: '/settings', icon: Settings, key: 'nav.settings', perm: 'settings.manage' },
   // Пользователи — последним: раздел меняют редко, и он про доступ,

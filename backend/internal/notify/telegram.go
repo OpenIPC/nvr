@@ -224,6 +224,26 @@ func (t *Telegram) SendVideoWithButton(ctx context.Context, token, chatID string
 	return t.call(ctx, token, "sendVideo", body, contentType)
 }
 
+// SendVoice отправляет голосовое сообщение (OGG/Opus).
+//
+// Голосовое — отдельный тип сообщения в Telegram: оно проигрывается прямо
+// в переписке с волной и не требует скачивания. Для ответа системы
+// голосом подходит лучше, чем sendAudio: audio показывается как трек с
+// обложкой, а голосовое — как речь.
+func (t *Telegram) SendVoice(ctx context.Context, token, chatID string, voice []byte, caption string) error {
+	fields := map[string]string{"chat_id": chatID}
+	if caption != "" {
+		fields["caption"] = caption
+		fields["parse_mode"] = "HTML"
+	}
+
+	body, contentType, err := multipartBody("voice", "answer.ogg", voice, fields)
+	if err != nil {
+		return err
+	}
+	return t.call(ctx, token, "sendVoice", body, contentType)
+}
+
 // SendDocument отправляет файл как документ. Используется, когда видео
 // не удалось отправить как video: Telegram принимает документы большего
 // размера и не перекодирует их.

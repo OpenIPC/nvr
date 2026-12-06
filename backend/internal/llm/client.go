@@ -474,7 +474,7 @@ const answerPrompt = `Ты голосовой помощник системы в
 // Отдельный метод, а не ParseQuery: там задача узкая — вытащить признаки
 // для поиска, и ответ строго JSON. Здесь наоборот: свободный текст для
 // человека, и общий формат запроса только совпадает.
-func (c *Client) Answer(ctx context.Context, question, contextText string) (string, error) {
+func (c *Client) Answer(ctx context.Context, question, contextText, extraPrompt string) (string, error) {
 	if c == nil {
 		return "", fmt.Errorf("модель не настроена")
 	}
@@ -483,10 +483,18 @@ func (c *Client) Answer(ctx context.Context, question, contextText string) (stri
 		return "", nil
 	}
 
+	// Дополнительная инструкция из настроек бота — про лексику объекта
+	// («проходная», «склад №2»). Она дополняет встроенную, а не заменяет
+	// её: правила про числа и запрет придумывать остаются в силе.
+	system := answerPrompt
+	if extra := strings.TrimSpace(extraPrompt); extra != "" {
+		system += "\n\nУказания объекта (соблюдай их вместе с правилами выше):\n" + extra
+	}
+
 	body, err := json.Marshal(chatRequest{
 		Model: c.cfg.Model,
 		Messages: []chatMessage{
-			{Role: "system", Content: answerPrompt},
+			{Role: "system", Content: system},
 			{Role: "user", Content: "Сводка:\n" + contextText + "\n\nВопрос: " + question},
 		},
 		// Небольшая температура: ответ должен быть по фактам, но не

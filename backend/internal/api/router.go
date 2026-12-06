@@ -102,6 +102,9 @@ type RouterConfig struct {
 	FaceEmbedder handlers.FaceEmbedder
 	// LLM — разбор запроса оператора языковой моделью. nil — словарь.
 	LLM *llm.Client
+	// TelegramSpeaker — синтез речи для голосовых ответов бота. nil —
+	// бот отвечает текстом, и страница настроек честно это покажет.
+	TelegramSpeaker handlers.BotSpeaker
 	// SavedSearchSvc — сохранённые поиски и уведомления о совпадениях.
 	SavedSearchSvc *service.SavedSearchService
 	// AudioSvc обеспечивает звук с камер (транскодирование G.711 → AAC)
@@ -380,6 +383,15 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	}
 
 	settingsRepo := postgres.NewDetectionSettingsRepo(cfg.DB)
+
+	// Голосовое общение в Telegram: свои настройки (отвечать голосом,
+	// каким голосом, кому можно спрашивать) и проверка связи, проходящая
+	// тот же путь, что и настоящий ответ.
+	tgBotH := handlers.NewTelegramBotHandler(settingsRepo)
+	if cfg.TelegramSpeaker != nil {
+		tgBotH = tgBotH.WithSpeaker(cfg.TelegramSpeaker)
+	}
+
 	notifyH := handlers.NewNotificationHandler(
 		settingsRepo,
 		postgres.NewNotificationRepo(cfg.DB),
@@ -738,6 +750,14 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/notifications/devices", pushH.Devices)
 			// Канал MAX: отдельные настройки, потому что у него свои токен
 			// и chat_id, а прокси не нужен — сервис доступен из России.
+			// Голосовое общение с системой: настройки бота и проверка
+			// связи. Отдельно от уведомлений: у разговора свои правила
+			// (отвечать голосом, каким голосом, кому разрешено спрашивать),
+			// и сохранение одной страницы не должно затирать другую.
+			r.Get("/settings/telegram-bot", tgBotH.Get)
+			r.Patch("/settings/telegram-bot", tgBotH.Update)
+			r.Post("/settings/telegram-bot/test", tgBotH.Test)
+
 			r.Get("/settings/notifications/max", notifyH.GetMax)
 			r.Patch("/settings/notifications/max", notifyH.UpdateMax)
 			r.Post("/settings/notifications/max/test", notifyH.TestMax)

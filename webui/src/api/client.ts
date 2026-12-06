@@ -3257,6 +3257,55 @@ export interface NotificationLogRecord {
   created_at: string
 }
 
+/** Настройки голосового общения с системой в Telegram. */
+export interface TelegramBotSettings {
+  enabled: boolean
+  /** Отвечать голосовым сообщением, а не текстом. */
+  voice_reply: boolean
+  /** Голос синтеза: aidar, baya, kseniya, xenia, eugene. */
+  voice: string
+  /** Дополнительные чаты через запятую. */
+  allowed_chats: string
+  max_voice_seconds: number
+  history_limit: number
+  /** Как отвечать: пусто — встроенная инструкция. */
+  system_prompt: string
+  updated_at?: string
+}
+
+/** Состояние бота: какому боту писать и работает ли связь. */
+export interface TelegramBotStatus {
+  bot?: string
+  chat_id?: string
+  connected: boolean
+  /** Синтез речи доступен: голосовые ответы заработают. */
+  voice: boolean
+  error?: string
+}
+
+export interface TelegramBotResponse {
+  settings: TelegramBotSettings
+  status: TelegramBotStatus
+}
+
+export const telegramBotAPI = {
+  get: () => api.get<TelegramBotResponse>('/settings/telegram-bot'),
+  update: (settings: Partial<TelegramBotSettings>) =>
+    api.patch<TelegramBotResponse>('/settings/telegram-bot', settings),
+  /**
+   * Проверка связи.
+   *
+   * Сообщение уходит в чат уведомлений тем же путём, что и настоящий
+   * ответ: при включённом голосовом ответе — голосовым, иначе текстом.
+   */
+  test: () =>
+    api.post<{ sent: 'voice' | 'text'; chat_id: string; voice?: string; note?: string }>(
+      '/settings/telegram-bot/test',
+      {},
+      { timeout: 60000 },
+    ),
+}
+
 export const notificationsAPI = {
   get: () => api.get<TelegramConfig>('/settings/notifications'),
   update: (telegram: TelegramConfig) =>

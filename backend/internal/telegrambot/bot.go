@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -26,11 +27,21 @@ import (
 	"github.com/nvr/backend/internal/notify"
 )
 
-// Settings отдаёт настройки уведомлений: из них берётся токен бота,
-// транспорт и прокси. Отдельную настройку заводить не нужно — если
-// Telegram уже настроен для тревог, бот работает на том же токене.
+// Settings отдаёт настройки: из настроек уведомлений берётся токен бота,
+// транспорт и прокси (если Telegram уже настроен для тревог, бот работает
+// на том же токене), из настроек бота — что и как отвечать.
 type Settings interface {
 	GetServerSettings(ctx context.Context) (*domain.ServerSettings, error)
+	GetTelegramBotSettings(ctx context.Context) (*domain.TelegramBotSettings, error)
+}
+
+// Speaker озвучивает ответ.
+//
+// Может быть nil: тогда бот отвечает текстом. Синтез живёт в детекторе,
+// и его отсутствие не должно ломать разговор — человек всё равно получит
+// ответ, просто письменно.
+type Speaker interface {
+	Speak(ctx context.Context, text, voice string) (audio []byte, err error)
 }
 
 // Store отдаёт то, что знает система: камеры, счётчики событий, последние
@@ -51,7 +62,9 @@ type Transcriber interface {
 // Answerer отвечает на вопрос человека по сводке состояния системы.
 // Может быть nil: тогда бот отвечает готовой сводкой без модели.
 type Answerer interface {
-	Answer(ctx context.Context, question, contextText string) (string, error)
+	// extraPrompt — дополнительные указания из настроек («называй камеры
+	// так же, как охрана»). Пустая строка означает встроенную инструкцию.
+	Answer(ctx context.Context, question, contextText, extraPrompt string) (string, error)
 }
 
 // Camera — камера в сводке.
@@ -112,7 +125,13 @@ type Bot struct {
 	settings Settings
 	store    Store
 	asr      Transcriber
+	tts      Speaker
 	llm      Answerer
+
+	// botCfg — настройки, прочитанные циклом опроса. Кэш на один-два
+	// десятка секунд: читать базу на каждое сообщение незачем, а
+	// перезапускать контейнер после правки в интерфейсе — тем более.
+	botCfg atomic.Value
 
 	// mu защищает клиент Telegram: он пересоздаётся при смене прокси.
 	mu      sync.Mutex
@@ -128,7 +147,7 @@ type Bot struct {
 //
 // asr может быть nil — тогда голосовые бот не разбирает и честно просит
 // написать текстом. llm может быть nil — тогда ответом служит сводка.
-func New(cfg Config, settings Settings, store Store, asr Transcriber, llm Answerer) *Bot {
+func New(cfg Config, settings Settings, store Store, asr Transcriber, tts Speaker, llm Answerer) *Bot {
 	if cfg.PollTimeout <= 0 {
 		cfg.PollTimeout = 25
 	}
@@ -144,7 +163,42 @@ func New(cfg Config, settings Settings, store Store, asr Transcriber, llm Answer
 	if cfg.ReplyLimit <= 0 {
 		cfg.ReplyLimit = 3500
 	}
-	return &Bot{cfg: cfg, settings: settings, store: store, asr: asr, llm: llm}
+	return &Bot{cfg: cfg, settings: settings, store: store, asr: asr, tts: tts, llm: llm}
+}
+
+// botSettings возвращает настройки бота: из кэша опроса, а если его ещё
+// нет (первое сообщение, ручной вызов) — читает из базы.
+func (b *Bot) botSettings(ctx context.Context) domain.TelegramBotSettings {
+	if v := b.botCfg.Load(); v != nil {
+		if cfg, ok := v.(domain.TelegramBotSettings); ok {
+			return cfg
+		}
+	}
+	return b.loadBotSettings(ctx)
+}
+
+// currentBotSettings возвращает настройки без обращения к базе: для мест,
+// где контекста нет. Пустой кэш — значения по умолчанию.
+func (b *Bot) currentBotSettings() domain.TelegramBotSettings {
+	if v := b.botCfg.Load(); v != nil {
+		if cfg, ok := v.(domain.TelegramBotSettings); ok {
+			return cfg
+		}
+	}
+	return domain.DefaultTelegramBotSettings()
+}
+
+// loadBotSettings читает настройки бота и кладёт их в кэш.
+func (b *Bot) loadBotSettings(ctx context.Context) domain.TelegramBotSettings {
+	cfg, err := b.settings.GetTelegramBotSettings(ctx)
+	if err != nil || cfg == nil {
+		// База недоступна — работаем по умолчаниям: разговор важнее
+		// того, чтобы показать ошибку настройки.
+		return domain.DefaultTelegramBotSettings()
+	}
+	cfg.Normalize()
+	b.botCfg.Store(*cfg)
+	return *cfg
 }
 
 // Run опрашивает Telegram, пока не отменят контекст.
@@ -159,6 +213,19 @@ func (b *Bot) Run(ctx context.Context) {
 	for {
 		if ctx.Err() != nil {
 			return
+		}
+
+		// Настройки бота читаем до опроса: выключенный бот не должен
+		// забирать сообщения у Telegram — иначе после включения человек
+		// не получит ответа на вопрос, который задал в выключенном
+		// состоянии.
+		botCfg := b.loadBotSettings(ctx)
+		if !botCfg.Enabled {
+			b.note("бот выключен в настройках", nil)
+			if !sleep(ctx, 30*time.Second) {
+				return
+			}
+			continue
 		}
 
 		tg, token, ok := b.telegram(ctx)
@@ -303,13 +370,18 @@ func sleep(ctx context.Context, d time.Duration) bool {
 // chatAllowed проверяет, можно ли отвечать в этот чат.
 //
 // Правило простое: доверенным считается чат, куда уже уходят тревоги, и
-// те, что оператор перечислил явно. Всё остальное — чужой человек, который
-// нашёл бота: он получит вежливый отказ, чтобы не выяснять содержимое
-// системы перебором.
-func (b *Bot) chatAllowed(settings *domain.ServerSettings, chatID int64) bool {
+// те, что оператор перечислил явно (в настройках бота или переменной
+// окружения). Всё остальное — чужой человек, который нашёл бота: он
+// получит вежливый отказ, чтобы не выяснять содержимое системы перебором.
+func (b *Bot) chatAllowed(settings *domain.ServerSettings, botCfg domain.TelegramBotSettings, chatID int64) bool {
 	id := formatChatID(chatID)
 
 	for _, allowed := range b.cfg.AllowedChats {
+		if strings.TrimSpace(allowed) == id {
+			return true
+		}
+	}
+	for _, allowed := range strings.Split(botCfg.AllowedChats, ",") {
 		if strings.TrimSpace(allowed) == id {
 			return true
 		}

@@ -2,6 +2,7 @@ package telegrambot
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,11 @@ type fakeTelegram struct {
 	actions  []string
 	audio    []byte
 	gotFiles int
+	// voices — голосовые ответы: тело файла и подпись.
+	voices []struct {
+		Caption string
+		Bytes   int
+	}
 }
 
 func (f *fakeTelegram) handler(t *testing.T) http.HandlerFunc {
@@ -46,6 +52,25 @@ func (f *fakeTelegram) handler(t *testing.T) http.HandlerFunc {
 			f.sent = append(f.sent, r.FormValue("text"))
 			f.mu.Unlock()
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+		case strings.HasSuffix(path, "/sendVoice"):
+			if err := r.ParseMultipartForm(8 << 20); err != nil {
+				t.Errorf("голосовое пришло не multipart: %v", err)
+				return
+			}
+			var size int
+			if fh, _, err := r.FormFile("voice"); err == nil {
+				buf := make([]byte, 1024)
+				n, _ := fh.Read(buf)
+				size = n
+				fh.Close()
+			}
+			f.mu.Lock()
+			f.voices = append(f.voices, struct {
+				Caption string
+				Bytes   int
+			}{Caption: r.FormValue("caption"), Bytes: size})
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":2}}`))
 		default:
 			t.Errorf("неожиданный запрос к Bot API: %s", path)
 		}
@@ -70,7 +95,7 @@ func TestVoiceMessageFullPath(t *testing.T) {
 	restore := notify.UseAPIBase(srv.URL)
 	defer restore()
 
-	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, store, asr, llm)
+	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, store, asr, nil, llm)
 
 	msg := &notify.Message{
 		MessageID: 1,
@@ -101,6 +126,147 @@ func TestVoiceMessageFullPath(t *testing.T) {
 	}
 }
 
+// fakeSpeaker возвращает готовый «звук» и запоминает текст.
+type fakeSpeaker struct {
+	voice string
+	text  string
+	err   error
+	calls int
+}
+
+func (f *fakeSpeaker) Speak(_ context.Context, text, voice string) ([]byte, error) {
+	f.calls++
+	f.text = text
+	f.voice = voice
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []byte("OggS-opus"), nil
+}
+
+// TestVoiceReply: при включённом голосовом ответе бот отправляет голосовое
+// с текстом в подписи.
+func TestVoiceReply(t *testing.T) {
+	botCfg := domain.DefaultTelegramBotSettings()
+	botCfg.VoiceReply = true
+	botCfg.Voice = "baya"
+
+	llm := &fakeLLM{answer: "Во дворе один человек."}
+	speaker := &fakeSpeaker{}
+	tg := &fakeTelegram{}
+	srv := httptest.NewServer(tg.handler(t))
+	defer srv.Close()
+
+	restore := notify.UseAPIBase(srv.URL)
+	defer restore()
+
+	bot := New(Config{},
+		fakeSettings{settings: settingsWithChat("42", true), bot: &botCfg},
+		fakeStore{}, nil, speaker, llm)
+
+	msg := &notify.Message{Chat: notify.Chat{ID: 42}, Text: "что во дворе"}
+	bot.handleMessage(context.Background(), mustClient(t), "TOKEN", msg)
+
+	if speaker.calls != 1 {
+		t.Fatalf("синтез вызван %d раз, ожидался 1", speaker.calls)
+	}
+	if speaker.voice != "baya" {
+		t.Errorf("голос = %q, ожидался baya", speaker.voice)
+	}
+	if speaker.text != "Во дворе один человек." {
+		t.Errorf("озвучен текст %q", speaker.text)
+	}
+	if len(tg.voices) != 1 {
+		t.Fatalf("голосовых ответов %d, ожидался 1; текстовых: %v", len(tg.voices), tg.sent)
+	}
+	if tg.voices[0].Caption != "Во дворе один человек." {
+		t.Errorf("подпись = %q", tg.voices[0].Caption)
+	}
+	if len(tg.sent) != 0 {
+		t.Errorf("текст отправлен дважды: %v", tg.sent)
+	}
+}
+
+// TestVoiceReplyFallbackOnTTSError: если синтез не удался, ответ уходит
+// текстом, а не пропадает.
+func TestVoiceReplyFallbackOnTTSError(t *testing.T) {
+	botCfg := domain.DefaultTelegramBotSettings()
+	botCfg.VoiceReply = true
+
+	speaker := &fakeSpeaker{err: errors.New("синтез недоступен")}
+	tg := &fakeTelegram{}
+	srv := httptest.NewServer(tg.handler(t))
+	defer srv.Close()
+
+	restore := notify.UseAPIBase(srv.URL)
+	defer restore()
+
+	bot := New(Config{},
+		fakeSettings{settings: settingsWithChat("42", true), bot: &botCfg},
+		fakeStore{}, nil, speaker, &fakeLLM{answer: "Тихо."})
+
+	msg := &notify.Message{Chat: notify.Chat{ID: 42}, Text: "что там"}
+	bot.handleMessage(context.Background(), mustClient(t), "TOKEN", msg)
+
+	if len(tg.voices) != 0 {
+		t.Error("голосовое не должно отправляться при ошибке синтеза")
+	}
+	if len(tg.sent) != 1 || tg.sent[0] != "Тихо." {
+		t.Errorf("текстовый ответ: %v", tg.sent)
+	}
+}
+
+// TestHelpStaysText: справку не читаем голосом.
+func TestHelpStaysText(t *testing.T) {
+	botCfg := domain.DefaultTelegramBotSettings()
+	botCfg.VoiceReply = true
+
+	speaker := &fakeSpeaker{}
+	tg := &fakeTelegram{}
+	srv := httptest.NewServer(tg.handler(t))
+	defer srv.Close()
+
+	restore := notify.UseAPIBase(srv.URL)
+	defer restore()
+
+	bot := New(Config{},
+		fakeSettings{settings: settingsWithChat("42", true), bot: &botCfg},
+		fakeStore{}, nil, speaker, nil)
+
+	bot.handleMessage(context.Background(), mustClient(t), "TOKEN",
+		&notify.Message{Chat: notify.Chat{ID: 42}, Text: "/help"})
+
+	if speaker.calls != 0 {
+		t.Error("справку не нужно озвучивать")
+	}
+	if len(tg.sent) != 1 {
+		t.Errorf("справка не отправлена: %v", tg.sent)
+	}
+}
+
+// TestDisabledBotIgnoresMessages: выключенный бот не разбирает вопросы.
+func TestDisabledBotIgnoresMessages(t *testing.T) {
+	botCfg := domain.DefaultTelegramBotSettings()
+	botCfg.Enabled = false
+
+	tg := &fakeTelegram{}
+	srv := httptest.NewServer(tg.handler(t))
+	defer srv.Close()
+
+	restore := notify.UseAPIBase(srv.URL)
+	defer restore()
+
+	bot := New(Config{},
+		fakeSettings{settings: settingsWithChat("42", true), bot: &botCfg},
+		fakeStore{}, nil, nil, &fakeLLM{answer: "не должно дойти"})
+
+	// handleMessage вызывается только из Run, который выключенного бота не
+	// опрашивает; проверяем сам признак.
+	if bot.loadBotSettings(context.Background()).Enabled {
+		t.Error("настройка «выключен» не прочиталась")
+	}
+}
+
 // TestVoiceFromForeignChatRejected: чужому чату бот не отвечает по делу.
 func TestVoiceFromForeignChatRejected(t *testing.T) {
 	asr := &fakeASR{text: "секрет"}
@@ -111,7 +277,7 @@ func TestVoiceFromForeignChatRejected(t *testing.T) {
 	restore := notify.UseAPIBase(srv.URL)
 	defer restore()
 
-	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, fakeStore{}, asr, nil)
+	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, fakeStore{}, asr, nil, nil)
 
 	msg := &notify.Message{
 		Chat:  notify.Chat{ID: 777},
@@ -141,7 +307,7 @@ func TestTextQuestionAnswered(t *testing.T) {
 	restore := notify.UseAPIBase(srv.URL)
 	defer restore()
 
-	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, fakeStore{}, asr, llm)
+	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, fakeStore{}, asr, nil, llm)
 
 	msg := &notify.Message{Chat: notify.Chat{ID: 42}, Text: "как дела"}
 	bot.handleMessage(context.Background(), mustClient(t), "TOKEN", msg)
@@ -164,7 +330,7 @@ func TestHelpCommandDoesNotUseModel(t *testing.T) {
 	restore := notify.UseAPIBase(srv.URL)
 	defer restore()
 
-	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, fakeStore{}, nil, llm)
+	bot := New(Config{}, fakeSettings{settings: settingsWithChat("42", true)}, fakeStore{}, nil, nil, llm)
 
 	msg := &notify.Message{Chat: notify.Chat{ID: 42}, Text: "/help"}
 	bot.handleMessage(context.Background(), mustClient(t), "TOKEN", msg)
@@ -192,7 +358,7 @@ func TestRunSkipsWithoutToken(t *testing.T) {
 	settings := &domain.ServerSettings{}
 	settings.Notifications.Telegram.Enabled = true
 	// Токен пуст — как на установке, где Telegram ещё не настроен.
-	bot := New(Config{}, fakeSettings{settings: settings}, fakeStore{}, nil, nil)
+	bot := New(Config{}, fakeSettings{settings: settings}, fakeStore{}, nil, nil, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -222,7 +388,7 @@ func TestSplitLongAnswer(t *testing.T) {
 	restore := notify.UseAPIBase(srv.URL)
 	defer restore()
 
-	bot := New(Config{ReplyLimit: 50}, fakeSettings{settings: settingsWithChat("42", true)}, fakeStore{}, nil, nil)
+	bot := New(Config{ReplyLimit: 50}, fakeSettings{settings: settingsWithChat("42", true)}, fakeStore{}, nil, nil, nil)
 	bot.send(context.Background(), mustClient(t), "TOKEN", 42, strings.Repeat("слово ", 40))
 
 	if len(tg.sent) < 2 {

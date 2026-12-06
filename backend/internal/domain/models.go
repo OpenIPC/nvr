@@ -443,7 +443,7 @@ type Recording struct {
 	// событию «человек с лицом и номером» объясняется тремя причинами сразу,
 	// а trigger_type хранит только главную — для уведомлений и интеграций.
 	Triggers []EventTrigger `json:"triggers,omitempty"`
-	Metadata map[string]any  `json:"metadata,omitempty"`
+	Metadata map[string]any `json:"metadata,omitempty"`
 }
 
 // User — пользователь системы
@@ -1166,6 +1166,67 @@ const (
 type EventTrigger struct {
 	Type   TriggerType `json:"type"`
 	Detail string      `json:"detail,omitempty"`
+}
+
+// TelegramBotSettings — настройки голосового общения с системой в Telegram.
+//
+// Отдельная секция, а не часть TelegramConfig: канал уведомлений отвечает
+// за тревоги, а это разговор — у него свои правила (отвечать голосом,
+// каким голосом, кому разрешено спрашивать). Хранится в базе, чтобы
+// менять из интерфейса без правки .env и пересоздания контейнера.
+type TelegramBotSettings struct {
+	// Enabled — принимать вопросы. Выключение не трогает уведомления:
+	// тревоги продолжают приходить.
+	Enabled bool `json:"enabled"`
+	// VoiceReply — отвечать голосовым сообщением, а не текстом.
+	VoiceReply bool `json:"voice_reply"`
+	// Voice — голос синтеза (aidar, baya, kseniya, xenia, eugene).
+	Voice string `json:"voice"`
+	// AllowedChats — дополнительные чаты через запятую. Пусто — разрешён
+	// только чат уведомлений: туда система и так пишет, значит получатель
+	// доверенный.
+	AllowedChats string `json:"allowed_chats"`
+	// MaxVoiceSeconds — предел длины вопроса голосом.
+	MaxVoiceSeconds int `json:"max_voice_seconds"`
+	// HistoryLimit — сколько последних событий показывать модели в сводке.
+	HistoryLimit int `json:"history_limit"`
+	// SystemPrompt — как отвечать. Пусто — встроенная инструкция.
+	//
+	// Нужен там, где у объекта своя лексика («проходная», «склад №2»):
+	// модель должна называть вещи так же, как их называет охрана.
+	SystemPrompt string    `json:"system_prompt"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// DefaultTelegramBotSettings — значения для установки, где бота ещё не
+// настраивали.
+func DefaultTelegramBotSettings() TelegramBotSettings {
+	return TelegramBotSettings{
+		Enabled:         true,
+		VoiceReply:      true,
+		Voice:           "aidar",
+		MaxVoiceSeconds: 120,
+		HistoryLimit:    8,
+	}
+}
+
+// Normalize приводит значения к допустимым.
+//
+// Вызывается и при чтении, и при записи: в базе могло остаться значение
+// из старой версии (например, ноль в HistoryLimit), и оно не должно
+// превращаться в «показывать модели ноль событий».
+func (s *TelegramBotSettings) Normalize() {
+	if s.MaxVoiceSeconds <= 0 || s.MaxVoiceSeconds > 600 {
+		s.MaxVoiceSeconds = 120
+	}
+	if s.HistoryLimit <= 0 || s.HistoryLimit > 50 {
+		s.HistoryLimit = 8
+	}
+	switch s.Voice {
+	case "aidar", "baya", "kseniya", "xenia", "eugene", "random":
+	default:
+		s.Voice = "aidar"
+	}
 }
 
 // UpdateServerSettingsRequest — частичное обновление настроек сервера.

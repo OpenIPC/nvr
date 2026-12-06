@@ -860,6 +860,68 @@ async def main():
     await nc.subscribe("ai.asr.transcribe", cb=handle_asr)
     logger.info("Subscribed to ai.asr.transcribe")
 
+    # Синтез речи: ответ системы голосом в Telegram.
+    #
+    # Модель живёт здесь по той же причине, что и распознавание: torch,
+    # видеокарта и кэш моделей уже есть. Голоса офлайновые (Silero), чтобы
+    # установка в закрытой сети не зависела от внешнего сервиса озвучки.
+    tts = None
+    if os.getenv("ENABLE_TTS", "true").strip().lower() not in ("0", "false", "no", "off"):
+        from tts import SpeechSynthesizer
+        tts = SpeechSynthesizer(
+            language=os.getenv("TTS_LANGUAGE", "ru"),
+            speaker=os.getenv("TTS_SPEAKER", "v4_ru"),
+            voice=os.getenv("TTS_VOICE", "aidar"),
+            sample_rate=int(os.getenv("TTS_SAMPLE_RATE", "48000")),
+            cache_dir=os.getenv("TTS_CACHE_DIR", "/app/models/torch"),
+        )
+        threading.Thread(target=tts.load, daemon=True).start()
+
+    async def handle_tts(msg):
+        """Текст → голосовое (OGG/Opus)."""
+        if tts is None:
+            await msg.respond(json.dumps(
+                {"error": "speech synthesis is disabled"}).encode())
+            return
+        if not tts.available:
+            await msg.respond(json.dumps({
+                "error": "speech synthesis is not ready",
+                "detail": tts.error or "",
+            }, ensure_ascii=False).encode())
+            return
+
+        try:
+            payload = json.loads(msg.data.decode("utf-8"))
+            text = str(payload.get("text") or "")
+            voice = str(payload.get("voice") or "") or None
+        except Exception:
+            await msg.respond(json.dumps({"error": "bad request"}).encode())
+            return
+
+        if not text.strip():
+            await msg.respond(json.dumps({"error": "empty text"}).encode())
+            return
+
+        # Синтез блокирующий: цикл кадров на нём стоять не должен.
+        try:
+            audio, duration = await asyncio.get_running_loop().run_in_executor(
+                None, tts.synthesize, text, voice)
+        except Exception as e:
+            logger.warning(f"не удалось озвучить ответ: {e}")
+            await msg.respond(json.dumps(
+                {"error": str(e)}, ensure_ascii=False).encode())
+            return
+
+        await msg.respond(json.dumps({
+            "audio": base64.b64encode(audio).decode(),
+            "format": "ogg",
+            "duration": round(duration, 2),
+            "model": tts.label,
+        }, ensure_ascii=False).encode())
+
+    await nc.subscribe("ai.tts.speak", cb=handle_tts)
+    logger.info("Subscribed to ai.tts.speak")
+
     # Сколько событий одновременно ждут снимок. Публикатор отдаёт не больше
     # нескольких снимков сразу, поэтому ждущие задачи ограничиваем: иначе
     # всплеск событий наплодил бы сотни задач, каждая со своим таймаутом.

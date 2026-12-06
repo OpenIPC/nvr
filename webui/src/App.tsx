@@ -24,6 +24,7 @@ import PlansPage from './pages/PlansPage'
 import SwitchesPage from './pages/SwitchesPage'
 import SettingsPage from './pages/SettingsPage'
 import NotificationsPage from './pages/NotificationsPage'
+import TelegramBotPage from './pages/TelegramBotPage'
 import ServerSettingsPage from './pages/ServerSettingsPage'
 import ExternalAccessPage from './pages/ExternalAccessPage'
 import UsersPage from './pages/UsersPage'
@@ -276,6 +277,17 @@ export default function App() {
                 {/* Страница сервера отдельная: здесь меняются системные
                     настройки (время и сеть), и ошибка тут заметнее по
                     последствиям, чем в настройках камер. */}
+                {/* Голосовое общение с системой: второй режим того же
+                    бота. Право — на настройки сервера: страница разрешает,
+                    кому можно задавать вопросы. */}
+                <Route
+                  path="/telegram-bot"
+                  element={
+                    <RequirePermission perm="settings.manage">
+                      <TelegramBotPage />
+                    </RequirePermission>
+                  }
+                />
                 <Route
                   path="/server"
                   element={

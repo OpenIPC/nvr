@@ -736,6 +736,11 @@ func main() {
 	// идут в один чат, и заводить второго бота оператору незачем. Если
 	// токен не задан, бот не запускается вовсе — установка без Telegram
 	// работает как раньше.
+	// Синтез речи объявлен вне блока бота: его же получает страница
+	// настроек для кнопки «проверить голосом». Пусто — проверка отправит
+	// текст, и страница так и скажет.
+	var tgSpeaker telegrambot.Speaker
+
 	if cfg.TelegramBotEnabled {
 		// Модель может быть не настроена: тогда бот отвечает готовой
 		// сводкой. nil-интерфейс здесь означал бы «модели нет», и именно
@@ -757,13 +762,22 @@ func main() {
 				defer asrClient.Close()
 				transcriber = asrAdapter{client: asrClient}
 			}
+
+			ttsClient, ttsErr := natspkg.NewTTS(cfg.NatsURL)
+			if ttsErr != nil {
+				log.Warn().Err(ttsErr).
+					Msg("ответ голосом в Telegram недоступен: нет связи с NATS")
+			} else {
+				defer ttsClient.Close()
+				tgSpeaker = ttsAdapter{client: ttsClient}
+			}
 		}
 
 		tgBot := telegrambot.New(telegrambot.Config{
 			PollTimeout:     cfg.TelegramBotPollTimeout,
 			AllowedChats:    cfg.TelegramBotChats,
 			MaxVoiceSeconds: cfg.TelegramBotMaxVoiceSec,
-		}, detectionSettingsRepo, telegrambot.NewPGStore(db), transcriber, answerer)
+		}, detectionSettingsRepo, telegrambot.NewPGStore(db), transcriber, tgSpeaker, answerer)
 
 		// Опрос идёт в своей горутине: он не должен ни задерживать старт
 		// сервера, ни падать вместе с ошибкой связи.
@@ -773,6 +787,7 @@ func main() {
 		log.Info().
 			Int("allowed_chats", len(cfg.TelegramBotChats)).
 			Bool("speech", transcriber != nil).
+			Bool("voice_reply", tgSpeaker != nil).
 			Bool("model", answerer != nil).
 			Msg("Telegram-бот: голосовое общение включено")
 	}
@@ -852,6 +867,7 @@ func main() {
 		// nil допустим: тогда поиск по описанию отвечает «модель недоступна».
 		Embedder:         embedder,
 		FaceEmbedder:     faceEmbedder,
+		TelegramSpeaker:  tgSpeaker,
 		LLM:              llmClient,
 		SavedSearchSvc:   savedSearchSvc,
 		Go2rtcAPI:        cfg.Go2rtcAPI,

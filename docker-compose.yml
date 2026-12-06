@@ -654,6 +654,15 @@ services:
       ASR_LANGUAGE: "${AI_ASR_LANGUAGE:-ru}"
       ASR_CACHE_DIR: "/app/models/whisper"
       ASR_MAX_SECONDS: "${AI_ASR_MAX_SECONDS:-180}"
+      # Синтез речи: ответ системы голосом в Telegram. Голоса офлайновые
+      # (Silero), чтобы установка в закрытой сети не зависела от внешнего
+      # сервиса озвучки. Модель в томе tts_cache: качается один раз.
+      ENABLE_TTS: "${AI_TTS:-true}"
+      TTS_VOICE: "${AI_TTS_VOICE:-aidar}"
+      TTS_LANGUAGE: "${AI_TTS_LANGUAGE:-ru}"
+      TTS_SPEAKER: "${AI_TTS_SPEAKER:-v4_ru}"
+      TTS_CACHE_DIR: "/app/models/torch"
+      TTS_MAX_CHARS: "${AI_TTS_MAX_CHARS:-600}"
     # Проброс видеокарты живёт не здесь, а в docker-compose.gpu.yml:
     # на машине без карты он не нужен, а указание драйвера nvidia роняло
     # запуск всего стека. Установщик сам создаёт docker-compose.override.yml,
@@ -695,6 +704,9 @@ services:
       # модели). Качаются при первом запросе и переживают пересборку образа:
       # без тома каждая пересборка тянула бы их заново.
       - asr_cache:/app/models/whisper
+      # Голоса синтеза речи (Silero, ~60 МБ): тот же смысл — качаются один
+      # раз и переживают пересборку образа.
+      - tts_cache:/app/models/torch
       # Снимки событий — только чтение. Нужны досчёту векторов: поиск по
       # смыслу должен работать и по архиву, записанному до его включения,
       # а картинки лежат на хосте в /nvr. Записывать туда детектору нечего,
@@ -924,6 +936,8 @@ volumes:
   clip_models:
   # Веса распознавания речи (faster-whisper): качаются один раз.
   asr_cache:
+  # Голоса синтеза речи (Silero): качаются один раз.
+  tts_cache:
   # Модели языкового разбора запросов (Ollama): скачиваются один раз.
   ollama_models:
   # Локальные снимки и записи (при backend: local в настройках сервера)

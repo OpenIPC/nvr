@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nvr/backend/internal/domain"
 )
 
 // systemContext собирает сводку, по которой отвечает модель.
@@ -14,13 +16,17 @@ import (
 // Формат — обычный текст, а не JSON: модель читает его как описание
 // обстановки, а человек видит ту же сводку, когда модель недоступна.
 // Поэтому здесь нет служебных полей и всё названо по-русски.
-func (b *Bot) systemContext(ctx context.Context) string {
+func (b *Bot) systemContext(ctx context.Context, botCfg domain.TelegramBotSettings) string {
 	now := time.Now()
 	since := now.Add(-b.cfg.SummaryPeriod)
 
 	cameras, camsErr := b.store.Cameras(ctx)
 	summary, sumErr := b.store.Summary(ctx, since)
-	events, evErr := b.store.RecentEvents(ctx, since, b.cfg.HistoryLimit)
+	historyLimit := botCfg.HistoryLimit
+	if historyLimit <= 0 {
+		historyLimit = b.cfg.HistoryLimit
+	}
+	events, evErr := b.store.RecentEvents(ctx, since, historyLimit)
 
 	var sb strings.Builder
 	sb.WriteString("<b>Состояние системы</b>\n")
