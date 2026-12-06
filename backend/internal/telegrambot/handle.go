@@ -19,6 +19,16 @@ const maxASRAudioBytes = 2 << 20
 
 // handleMessage обрабатывает одно сообщение: голосовое, текст или команду.
 func (b *Bot) handleMessage(ctx context.Context, tg *notify.Telegram, token string, m *notify.Message) {
+	// Каждое входящее сообщение отмечаем в журнале. Без этой строки
+	// «бот молчит» невозможно разобрать: не видно, дошло ли сообщение
+	// вообще, из какого оно чата и голосовое ли это. Пишем только тип и
+	// размеры — сам текст человек доверил боту, а не журналу сервера.
+	log.Info().
+		Str("chat", describeChat(m)).
+		Str("kind", messageKind(m)).
+		Int("chars", len([]rune(messageText(m)))).
+		Msg("Telegram-бот: входящее сообщение")
+
 	settings := b.settingsNow(ctx)
 	if !b.chatAllowed(settings, m.Chat.ID) {
 		// Чужому не объясняем, что здесь есть: отвечаем коротко и
@@ -48,6 +58,32 @@ func (b *Bot) handleMessage(ctx context.Context, tg *notify.Telegram, token stri
 
 	_ = tg.SendChatAction(ctx, token, formatChatID(m.Chat.ID), "typing")
 	b.send(ctx, tg, token, m.Chat.ID, b.answer(ctx, question))
+}
+
+// messageKind называет тип сообщения для журнала.
+func messageKind(m *notify.Message) string {
+	switch {
+	case m.Voice != nil:
+		return "voice"
+	case m.Audio != nil:
+		return "audio"
+	case m.VideoNote != nil:
+		return "video_note"
+	case m.Text != "":
+		return "text"
+	case m.Caption != "":
+		return "caption"
+	}
+	return "empty"
+}
+
+// messageText возвращает то, что человек написал словами. Для голосового
+// это пусто: расшифровка появится позже.
+func messageText(m *notify.Message) string {
+	if m.Text != "" {
+		return m.Text
+	}
+	return m.Caption
 }
 
 // question достаёт из сообщения текст вопроса, разбирая голосовое при
@@ -160,12 +196,18 @@ func (b *Bot) answer(ctx context.Context, question string) string {
 // не всегда, а молча оборванный текст хуже двух сообщений.
 func (b *Bot) send(ctx context.Context, tg *notify.Telegram, token string, chatID int64, text string) {
 	id := formatChatID(chatID)
-	for _, chunk := range splitMessage(text, b.cfg.ReplyLimit) {
+	chunks := splitMessage(text, b.cfg.ReplyLimit)
+	for _, chunk := range chunks {
 		if err := tg.SendMessage(ctx, token, id, chunk); err != nil {
 			log.Warn().Err(err).Msg("Telegram-бот: не удалось отправить ответ")
 			return
 		}
 	}
+	log.Info().
+		Str("chat", id).
+		Int("parts", len(chunks)).
+		Int("chars", len([]rune(text))).
+		Msg("Telegram-бот: ответ отправлен")
 }
 
 // splitMessage режет текст по границам строк.

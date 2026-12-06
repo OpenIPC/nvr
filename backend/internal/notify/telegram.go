@@ -346,6 +346,36 @@ type Update struct {
 	Message  *Message `json:"message"`
 }
 
+// BotInfo — сведения о самом боте.
+type BotInfo struct {
+	ID        int64
+	Username  string
+	FirstName string
+}
+
+// GetMe возвращает имя бота.
+//
+// Нужно журналу при старте: по нему видно, какому именно боту писать, если
+// сообщения не доходят. Ошибка «отправил, а бот молчит» чаще всего означает,
+// что человек написал другому боту, и без имени это не выяснить.
+func (t *Telegram) GetMe(ctx context.Context, token string) (*BotInfo, error) {
+	resp, err := t.request(ctx, token, "getMe",
+		strings.NewReader(url.Values{}.Encode()), "application/x-www-form-urlencoded")
+	if err != nil {
+		return nil, err
+	}
+
+	var me struct {
+		ID        int64  `json:"id"`
+		Username  string `json:"username"`
+		FirstName string `json:"first_name"`
+	}
+	if err := json.Unmarshal(resp, &me); err != nil {
+		return nil, fmt.Errorf("не удалось разобрать сведения о боте: %w", err)
+	}
+	return &BotInfo{ID: me.ID, Username: me.Username, FirstName: me.FirstName}, nil
+}
+
 // GetUpdates забирает накопленные сообщения.
 //
 // offset — идентификатор, начиная с которого нужны обновления: Telegram

@@ -119,6 +119,9 @@ type Bot struct {
 	client  *notify.Telegram
 	key     string
 	lastErr string
+	// introduced — имя бота уже записано в журнал. Не под мьютексом:
+	// пишет только цикл опроса, и только он читает.
+	introduced bool
 }
 
 // New собирает бота.
@@ -188,6 +191,22 @@ func (b *Bot) Run(ctx context.Context) {
 
 		b.note("", nil)
 		backoff = 5 * time.Second
+		// Один раз представляемся в журнале: по имени видно, какому боту
+		// писать. «Отправил — молчит» чаще всего означает, что человек
+		// написал другому боту, и без @имени это не выяснить.
+		if !b.introduced {
+			if me, err := tg.GetMe(ctx, token); err == nil {
+				log.Info().Str("bot", "@"+me.Username).Int64("bot_id", me.ID).
+					Msg("Telegram-бот: опрос идёт от имени бота")
+			} else {
+				log.Warn().Err(err).Msg("Telegram-бот: не удалось узнать имя бота")
+			}
+			b.introduced = true
+		}
+		if len(updates) > 0 {
+			log.Info().Int("updates", len(updates)).
+				Msg("Telegram-бот: получены обновления")
+		}
 
 		for _, upd := range updates {
 			// Смещение двигаем до обработки: если обработка упадёт, сообщение
