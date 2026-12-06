@@ -466,6 +466,9 @@ class PlateRecognizer:
     # за единицы миллисекунд, а на процессоре — десятки, что для пяти
     # кадров в секунду одной камеры приемлемо.
     MODEL_IMGSZ = int(os.getenv("PLATE_DETECT_IMGSZ", "1280"))
+    # С какой ширины кадр считается «кадром зоны» (крупным). Всё, что уже
+    # этого, обрабатывается с imgsz=640: мелкий кадр от апскейла не выигрывает.
+    MODEL_BIG_FRAME = int(os.getenv("PLATE_BIG_FRAME_WIDTH", "1024"))
     # Запас вокруг найденной области номера, доля её размера.
     #
     # По умолчанию выключен: замер на четырёх кадрах одной машины показал,
@@ -716,9 +719,18 @@ class PlateRecognizer:
         if self._model is None:
             return None
 
+        # Размер входа зависит от кадра.
+        #
+        # Крупный кадр (вырезанная зона номеров, 1600 px) нужен целиком:
+        # номер в нём ~85 px, и при сжатии до 640 модель его не находит.
+        # Мелкий кадр (полный кадр детекции 800x448) сжимать некуда: номер
+        # там 17 px, при 1280 это апскейл — картинки не прибавляется, а
+        # инференс дорожает вчетверо, и общий цикл кадров всех камер
+        # перестаёт успевать за потоком (очередь 512 и отброшенные кадры).
+        imgsz = self.MODEL_IMGSZ if img.shape[1] > self.MODEL_BIG_FRAME else 640
         try:
             res = self._model.predict(
-                img, conf=self.MODEL_CONF, imgsz=self.MODEL_IMGSZ,
+                img, conf=self.MODEL_CONF, imgsz=imgsz,
                 device=self.device, verbose=False)
         except Exception as e:
             logger.debug(f"сбой модели номеров: {e}")
