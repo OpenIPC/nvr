@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
+  Linking,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -47,7 +48,7 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
   const [seekTo, setSeekTo] = useState(0);
   const [playError, setPlayError] = useState<string | null>(null);
   const [noRecording, setNoRecording] = useState<string | null>(null);
-  const playerRef = React.useRef<{ seek: (s: number, t?: number) => void } | null>(null);
+  const playerRef = React.useRef<any>(null);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -85,17 +86,6 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
     void load(1);
   }, [load]);
 
-  const hasMore = events.length < total;
-
-  if (loading && events.length === 0) {
-    return (
-      <View style={styles.centered}>
-        <ActivityIndicator color={colors.primary} size="large" />
-        <Text style={styles.centeredText}>{t('events.loading')}</Text>
-      </View>
-    );
-  }
-
   /**
    * Открывает видео события.
    *
@@ -131,6 +121,25 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
     return `${full}${separator}jwt=${encodeURIComponent(token)}`;
   }, [playing, token, baseUrl]);
 
+  const hasMore = events.length < total;
+
+  // Экран загрузки — ниже всех хуков.
+  //
+  // Раньше этот возврат стоял выше `openEvent` и `playbackUrl`, и это ломало
+  // экран: первый рендер («данные грузятся») проходил без последних двух
+  // хуков, а второй — уже с ними. React в таком случае выдаёт «change in the
+  // order of Hooks», состояние компонента рвётся, и на телефоне остаётся
+  // серый экран: список не рисуется, нажатия не работают. Любой возврат до
+  // конца блока хуков — ошибка, даже если он «всего лишь» про индикатор.
+  if (loading && events.length === 0) {
+    return (
+      <View style={styles.centered}>
+        <ActivityIndicator color={colors.primary} size="large" />
+        <Text style={styles.centeredText}>{t('events.loading')}</Text>
+      </View>
+    );
+  }
+
   // Плеер на весь экран: список событий временно скрыт, как и в поиске по
   // архиву — смотреть видео и листать ленту одновременно не нужно.
   if (playing) {
@@ -142,6 +151,7 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
             onPress={() => {
               setPlaying(null);
               setSeekTo(0);
+              setPlayError(null);
             }}
           >
             <Text style={styles.headerButtonText}>{t('events.back')}</Text>
@@ -152,28 +162,62 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
             </Text>
           </View>
         </View>
+        {/* Вёрстка повторяет плеер поиска по архиву: там он проверен на
+            живых телефонах. Отличие одно — высота задана соотношением
+            сторон, а не flex: у Video без явных размеров на Android кадр
+            не отрисовывается, и остаётся пустое полотно. */}
         <View style={styles.playerBox}>
           {playbackUrl ? (
             <Video
-              ref={playerRef as never}
+              ref={playerRef}
               source={{ uri: playbackUrl }}
               style={styles.player}
               resizeMode="contain"
               controls
               paused={false}
+              // Кадр открывается не с начала записи: сразу перематываем на
+              // время события, иначе оператор искал бы его вручную.
               onLoad={() => {
-                // Открываем на времени события, а не с начала клипа.
-                if (seekTo > 0) playerRef.current?.seek(seekTo, 0);
+                if (seekTo > 0) {
+                  try {
+                    playerRef.current?.seek(seekTo, 0);
+                  } catch {
+                    // Плеер мог ещё не быть готов — тогда смотрим с начала
+                    // клипа; падать из-за перемотки незачем.
+                  }
+                }
               }}
-              onError={() => setPlayError(t('archive.playbackFailed'))}
+              onError={(e) => {
+                console.warn('событие: видео не открылось', playbackUrl, e);
+                setPlayError(t('archive.playbackFailed'));
+              }}
             />
           ) : (
-            <Text style={styles.centeredText}>
-              {t('archive.fileLinkUnavailable')}
-            </Text>
+            <View style={styles.playerPlaceholder}>
+              <Text style={styles.placeholderText}>
+                {t('archive.fileLinkUnavailable')}
+              </Text>
+            </View>
           )}
-          {playError ? <Text style={styles.playError}>{playError}</Text> : null}
         </View>
+        {playError ? (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>{playError}</Text>
+            {/* Запасной путь: если встроенный плеер не смог открыть файл
+                (например, телефон не знает кодек), тот же адрес можно
+                открыть браузером — он отдаётся по обычному HTTP. */}
+            {playbackUrl ? (
+              <Pressable
+                style={styles.headerButton}
+                onPress={() => void Linking.openURL(playbackUrl)}
+              >
+                <Text style={styles.headerButtonText}>
+                  {t('events.openInBrowser')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -313,8 +357,14 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   headerButtonText: { color: colors.primary, fontWeight: '600' },
-  playerBox: { flex: 1, backgroundColor: '#000' },
-  player: { flex: 1 },
+  playerBox: { width: '100%', aspectRatio: 16 / 9, backgroundColor: '#000' },
+  player: { width: '100%', height: '100%' },
+  playerPlaceholder: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  placeholderText: { color: colors.textSecondary, fontSize: 14 },
   videoHint: {
     color: colors.primary,
     fontSize: 12,

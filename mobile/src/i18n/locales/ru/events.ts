@@ -25,6 +25,7 @@ const events = {
   class_motorcycle: 'Мотоцикл',
   class_bicycle: 'Велосипед',
   class_dog: 'Собака',
+  openInBrowser: 'Открыть в браузере',
   back: '‹ Назад',
   openVideo: '▶ Видео события',
   noRecording: 'Записи за этим событием нет — возможно, клип ещё не собран или удалён',

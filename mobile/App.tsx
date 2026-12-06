@@ -25,6 +25,7 @@ import AccessScreen from './src/screens/AccessScreen';
 import CallsScreen from './src/screens/CallsScreen';
 import MissedCallsScreen from './src/screens/MissedCallsScreen';
 import EventsScreen from './src/screens/EventsScreen';
+import ErrorBoundary from './src/components/ErrorBoundary';
 import SearchScreen from './src/screens/SearchScreen';
 import AssistantScreen from './src/screens/AssistantScreen';
 import CallOverlay from './src/screens/CallOverlay';
@@ -187,7 +188,13 @@ function Router() {
       return <MissedCallsScreen onBack={() => setRoute({ name: 'cameras' })} />;
 
     case 'events':
-      return <EventsScreen onBack={() => setRoute({ name: 'cameras' })} />;
+      // Ошибка отрисовки внутри экрана не должна оставлять человека перед
+      // пустым серым полем: ErrorBoundary покажет причину и кнопку возврата.
+      return (
+        <ErrorBoundary onReset={() => setRoute({ name: 'cameras' })}>
+          <EventsScreen onBack={() => setRoute({ name: 'cameras' })} />
+        </ErrorBoundary>
+      );
 
     case 'search':
       // Поиск по архиву: слова, смысл, лица и номера. Отдельный экран,

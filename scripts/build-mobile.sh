@@ -84,6 +84,12 @@ if ! dk "docker inspect $CONTAINER >/dev/null 2>&1"; then
     # терять его при каждом пересоздании контейнера бессмысленно.
     dk "docker volume create $GRADLE_VOLUME >/dev/null"
     dk "docker run -d --name $CONTAINER -v '$PWD/mobile:/app' -v '$GRADLE_VOLUME:/opt/gradle-home' -w /app/android $IMAGE sleep infinity >/dev/null"
+elif ! dk "docker inspect -f '{{.State.Running}}' $CONTAINER | grep -qx true"; then
+    # Контейнер есть, но остановлен (например, после перезагрузки или
+    # `docker stop`): сам он не поднимется, а `docker exec` в него падает
+    # с «container ... is not running». Запускаем и продолжаем.
+    echo "== запускаю контейнер сборки =="
+    dk "docker start $CONTAINER >/dev/null"
 fi
 
 echo "== платформа Android =="

@@ -34,6 +34,14 @@ echo "== типы =="
 docker run --rm -v "$PWD/mobile":/app -w /app node:20-bookworm \
     sh -c "./node_modules/.bin/tsc --noEmit"
 
+echo "== линт =="
+# Только ошибки, без предупреждений о стиле: `--quiet`. Линт ловит в том
+# числе нарушение порядка хуков (`react-hooks/rules-of-hooks`) — ошибку,
+# которая на телефоне выглядит как серый экран и не видна ни tsc, ни
+# тестам, пока не начнёшь специально искать.
+docker run --rm -v "$PWD/mobile":/app -w /app node:20-bookworm \
+    sh -c "./node_modules/.bin/eslint . --quiet"
+
 echo "== тесты =="
 docker run --rm -v "$PWD/mobile":/app -w /app node:20-bookworm \
     sh -c "./node_modules/.bin/jest --silent"

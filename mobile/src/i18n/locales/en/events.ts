@@ -23,6 +23,7 @@ const events = {
   class_motorcycle: 'Motorcycle',
   class_bicycle: 'Bicycle',
   class_dog: 'Dog',
+  openInBrowser: 'Open in browser',
   back: '‹ Back',
   openVideo: '▶ Event video',
   noRecording: 'No recording for this event — the clip may not be assembled yet or has expired',
