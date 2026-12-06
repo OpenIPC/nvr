@@ -231,6 +231,40 @@ Accept: text/event-stream
 без задержки. Переподключение — на стороне клиента (`EventSource` делает
 это сам).
 
+### Статистика детекции
+
+`GET /api/v1/stats/detection?date=YYYY-MM-DD` — работа системы за сутки:
+
+```json
+{
+  "date": "2026-12-06",
+  "hours": [{"hour": 20, "counts": {"object": 40, "face": 8, "plate": 1}, "total": 49}],
+  "by_kind": {"object": 1035, "line": 77, "face": 119, "plate": 1},
+  "total": 1232,
+  "cameras": [{"camera_id": "…", "camera_name": "…", "status": "online",
+               "total": 596, "counts": {"object": 467, "face": 106},
+               "recognized": 12, "avg_confidence": 0.64,
+               "events_per_hour": 24.8, "last_event": "2026-12-06T20:09:21Z"}],
+  "now": {"last_minute": 1, "last_hour": 52, "seen_cameras": 6, "total_cameras": 24}
+}
+```
+
+`GET /api/v1/stats/detection/log?limit=50` — последние решения с причиной:
+
+```json
+{"entries": [{"id": "…", "timestamp": "…", "camera_name": "…",
+              "object_class": "person", "kind": "object", "confidence": 0.85,
+              "triggers": [{"type": "object", "detail": "person"}],
+              "metadata": {"area": 0.051, "color": "red", "frame_w": 704, "frame_h": 576},
+              "caption": "Человек сидит за столом…", "match_type": "unknown",
+              "has_snapshot": true}]}
+```
+
+Тип срабатывания (`kind`) считается так же, как на шкале архива: `plate` и
+`face` — по классу события, `line` — по признаку `metadata.crossing`,
+остальное — `object`. Оба запроса ограничены правами на камеры: события
+камер, недоступных пользователю, в ответ не попадают.
+
 ### Несколько триггеров в одном событии
 
 У события и у записи архива есть массив `triggers` — все срабатывания, от

@@ -3920,3 +3920,66 @@ export const cameraGroupsAPI = {
     api.put<CameraGroup>(`/camera-groups/${id}`, data),
   remove: (id: string) => api.delete(`/camera-groups/${id}`),
 }
+
+/** Статистика детекции: по часам, по камерам и текущая активность. */
+export interface DetectionHourBucket {
+  hour: number
+  /** Сколько срабатываний каждого типа в этот час. */
+  counts: Record<string, number>
+  total: number
+}
+
+export interface DetectionCameraLoad {
+  camera_id: string
+  camera_name: string
+  status: string
+  enabled: boolean
+  counts: Record<string, number>
+  total: number
+  recognized: number
+  avg_confidence: number
+  last_event?: string
+  events_per_hour: number
+}
+
+export interface DetectionNowStats {
+  last_minute: number
+  last_hour: number
+  seen_cameras: number
+  total_cameras: number
+}
+
+export interface DetectionStats {
+  date: string
+  hours: DetectionHourBucket[]
+  by_kind: Record<string, number>
+  total: number
+  cameras: DetectionCameraLoad[]
+  now: DetectionNowStats
+}
+
+/** Одно решение детектора с причиной срабатывания. */
+export interface DetectionLogEntry {
+  id: string
+  timestamp: string
+  camera_id: string
+  camera_name: string
+  object_class: string
+  kind: string
+  confidence: number
+  triggers?: { type: string; detail?: string }[]
+  metadata?: Record<string, any>
+  caption?: string
+  match_type: string
+  matched_name?: string
+  has_snapshot: boolean
+}
+
+export const detectionStatsAPI = {
+  /** Статистика за сутки: `date` — YYYY-MM-DD, по умолчанию сегодня. */
+  get: (date?: string) =>
+    api.get<DetectionStats>('/stats/detection', { params: date ? { date } : {} }),
+  /** Последние решения детектора — живая лента «что и почему». */
+  log: (limit = 50) =>
+    api.get<{ entries: DetectionLogEntry[] }>('/stats/detection/log', { params: { limit } }),
+}

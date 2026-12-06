@@ -334,6 +334,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	acsH = acsH.WithGuard(accessGuard)
 	acsAccessH = acsAccessH.WithGuard(accessGuard)
 	statsH := handlers.NewStatsHandler(cfg.DB, cfg.SysReader, cfg.HostAgent, cfg.SipStatus)
+	// Статистика детекции — отдельный обработчик: здесь не железо, а работа
+	// системы (что сработало, где и почему). Ограничение по камерам то же,
+	// что у журнала событий: нагрузку скрытых камер оператор видеть не должен.
+	detStatsH := handlers.NewDetectionStatsHandler(cfg.DB).WithGuard(accessGuard)
 	// Перенос настроек: выгрузка на другой сервер и приём файла с него.
 	//
 	// После импорта настройки надо применить заново: конфигурация
@@ -1039,6 +1043,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 
 			// Статистика
 			r.Get("/stats", statsH.Get)
+			// Статистика детекции: по часам и типам, нагрузка по камерам и
+			// живая лента решений с причиной.
+			r.Get("/stats/detection", detStatsH.Get)
+			r.Get("/stats/detection/log", detStatsH.Log)
 
 			// Перенос настроек на другой сервер и приём настроек с него.
 			// Это редкая и тяжёлая операция: импорт переписывает всю

@@ -9,6 +9,7 @@ import CamerasPage from './pages/CamerasPage'
 import CameraDetailPage from './pages/CameraDetailPage'
 import ScannerPage from './pages/ScannerPage'
 import EventsPage from './pages/EventsPage'
+import DetectionStatsPage from './pages/DetectionStatsPage'
 import AudioEventsPage from './pages/AudioEventsPage'
 import RecordingsPage from './pages/RecordingsPage'
 import LogsPage from './pages/LogsPage'
@@ -122,6 +123,17 @@ export default function App() {
                   element={
                     <RequirePermission perm="events.view">
                       <EventsPage />
+                    </RequirePermission>
+                  }
+                />
+                {/* Статистика детекции — рядом с событиями: сюда заходят
+                    после «что-то не срабатывает», чтобы увидеть нагрузку и
+                    причины срабатываний. */}
+                <Route
+                  path="/stats"
+                  element={
+                    <RequirePermission perm="events.view">
+                      <DetectionStatsPage />
                     </RequirePermission>
                   }
                 />
