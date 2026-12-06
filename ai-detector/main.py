@@ -649,7 +649,19 @@ async def main():
     last_frame: dict[str, np.ndarray] = {}
 
     nc = NATS()
-    await nc.connect(nats_url)
+    # Переподключение без ограничения попыток.
+    #
+    # Брокер перезапускается штатно: при обновлении стека, при правке его
+    # конфигурации. По умолчанию nats-py сдаётся через 60 попыток (около
+    # двух минут), и дальше детектор живёт с закрытым соединением: подписки
+    # на кадры и на распознавание речи исчезают, а снаружи это выглядит как
+    # «детекция встала» без единой ошибки в журнале. Ждать брокер можно
+    # сколько угодно — без него работать всё равно не с чем.
+    await nc.connect(
+        nats_url,
+        max_reconnect_attempts=-1,
+        reconnect_time_wait=2,
+    )
     logger.info(f"Connected to NATS at {nats_url}")
 
     sub = await nc.subscribe("cameras.*.frame")
@@ -784,6 +796,69 @@ async def main():
 
     await nc.subscribe("ai.face.embed", cb=handle_face_embed)
     logger.info("Subscribed to ai.face.embed")
+
+    # Распознавание речи из голосовых сообщений.
+    #
+    # Нужно Telegram-боту: оператор наговаривает вопрос («что происходит на
+    # камере у калитки»), бот отправляет ему звук сюда и получает текст.
+    # Модель живёт в детекторе по той же причине, что и остальные: здесь
+    # уже есть torch, видеокарта и кэш моделей.
+    asr = None
+    if os.getenv("ENABLE_ASR", "true").strip().lower() not in ("0", "false", "no", "off"):
+        from asr import SpeechRecognizer
+        asr = SpeechRecognizer(
+            model_name=os.getenv("ASR_MODEL", "small"),
+            device=os.getenv("ASR_DEVICE", "auto"),
+            compute_type=os.getenv("ASR_COMPUTE", "auto"),
+            language=os.getenv("ASR_LANGUAGE", "ru"),
+            cache_dir=os.getenv("ASR_CACHE_DIR", "/app/models/whisper"),
+        )
+        # Загрузка в фоне: первый старт читает веса с диска и не должен
+        # задерживать приём кадров.
+        threading.Thread(target=asr.load, daemon=True).start()
+
+    async def handle_asr(msg):
+        """Голосовое сообщение → текст."""
+        if asr is None:
+            await msg.respond(json.dumps(
+                {"error": "speech recognition is disabled"}).encode())
+            return
+        if not asr.available:
+            await msg.respond(json.dumps({
+                "error": "speech recognition is not ready",
+                "detail": asr.error or "",
+            }, ensure_ascii=False).encode())
+            return
+
+        try:
+            payload = json.loads(msg.data.decode("utf-8"))
+            raw = base64.b64decode(payload.get("audio") or "")
+            language = str(payload.get("language") or "") or None
+        except Exception:
+            await msg.respond(json.dumps({"error": "bad request"}).encode())
+            return
+
+        if not raw:
+            await msg.respond(json.dumps(
+                {"error": "empty audio"}).encode())
+            return
+
+        # Декодирование и прогон модели — в отдельном потоке: цикл кадров
+        # стоять на этом не должен.
+        try:
+            result = await asyncio.get_running_loop().run_in_executor(
+                None, asr.transcribe, raw, language)
+        except Exception as e:
+            logger.warning(f"не удалось распознать речь: {e}")
+            await msg.respond(json.dumps(
+                {"error": str(e)}, ensure_ascii=False).encode())
+            return
+
+        result["model"] = asr.label
+        await msg.respond(json.dumps(result, ensure_ascii=False).encode())
+
+    await nc.subscribe("ai.asr.transcribe", cb=handle_asr)
+    logger.info("Subscribed to ai.asr.transcribe")
 
     # Сколько событий одновременно ждут снимок. Публикатор отдаёт не больше
     # нескольких снимков сразу, поэтому ждущие задачи ограничиваем: иначе

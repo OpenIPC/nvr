@@ -23,6 +23,18 @@ import (
 // могли подменить его на локальный сервер.
 var apiBase = "https://api.telegram.org"
 
+// UseAPIBase подменяет адрес Bot API и возвращает функцию восстановления.
+//
+// Нужно проверкам, которые проходят весь путь сообщения (скачать звук,
+// распознать, ответить), но не могут обращаться к живому Telegram: в
+// автотестах сети нет, а поведение бота проверить надо. В рабочем коде
+// не вызывается.
+func UseAPIBase(url string) func() {
+	old := apiBase
+	apiBase = url
+	return func() { apiBase = old }
+}
+
 // Telegram — клиент Bot API.
 //
 // Отправка идёт обычными HTTPS-запросами, но соединение можно провести
@@ -273,6 +285,186 @@ func (t *Telegram) GetChat(ctx context.Context, token, chatID string) (*ChatInfo
 		Title: title,
 		Type:  chat.Type,
 	}, nil
+}
+
+// --- Входящие сообщения ---
+//
+// До этого места клиент умел только отправлять: бот был односторонним
+// (тревога → оператор). Голосовое общение требует обратного направления,
+// и оно устроено иначе: Telegram не присылает сообщения сам, их надо
+// забирать запросом getUpdates. Опрос выбран вместо webhook осознанно:
+// сервер стоит за NAT и без публичного HTTPS, а установка вебхука
+// потребовала бы сертификата и открытого порта.
+
+// FileRef — файл внутри сообщения (голосовое, аудио, видеозаметка).
+type FileRef struct {
+	FileID   string `json:"file_id"`
+	FileSize int64  `json:"file_size"`
+	Duration int    `json:"duration"`
+	MimeType string `json:"mime_type"`
+}
+
+// Chat — чат, из которого пришло сообщение.
+type Chat struct {
+	ID        int64  `json:"id"`
+	Type      string `json:"type"`
+	Title     string `json:"title"`
+	Username  string `json:"username"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+}
+
+// From — автор сообщения.
+type From struct {
+	ID        int64  `json:"id"`
+	IsBot     bool   `json:"is_bot"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+	Username  string `json:"username"`
+}
+
+// Message — входящее сообщение.
+//
+// Поля выбраны под задачу: текст вопроса и голосовое. Фотографии и файлы
+// не разбираем — оператор спрашивает голосом или текстом, а всё остальное
+// в этот чат приходит от самого бота.
+type Message struct {
+	MessageID int64    `json:"message_id"`
+	Date      int64    `json:"date"`
+	Chat      Chat     `json:"chat"`
+	From      *From    `json:"from"`
+	Text      string   `json:"text"`
+	Caption   string   `json:"caption"`
+	Voice     *FileRef `json:"voice"`
+	Audio     *FileRef `json:"audio"`
+	VideoNote *FileRef `json:"video_note"`
+}
+
+// Update — обновление Bot API.
+type Update struct {
+	UpdateID int64    `json:"update_id"`
+	Message  *Message `json:"message"`
+}
+
+// GetUpdates забирает накопленные сообщения.
+//
+// offset — идентификатор, начиная с которого нужны обновления: Telegram
+// считает подтверждёнными все, что меньше offset. Поэтому вызывающий код
+// передаёт lastUpdateID+1, и одно и то же сообщение не обрабатывается
+// дважды.
+//
+// timeout — сколько секунд Telegram держит запрос, если сообщений нет.
+// Это long polling: без него бот опрашивал бы сервер несколько раз в
+// секунду впустую и быстро упёрся бы в лимиты.
+func (t *Telegram) GetUpdates(ctx context.Context, token string, offset int64, timeout int) ([]Update, error) {
+	form := url.Values{}
+	form.Set("offset", strconv.FormatInt(offset, 10))
+	form.Set("timeout", strconv.Itoa(timeout))
+	// Только сообщения: остальные типы обновлений нам не нужны, а их
+	// разбор увеличивает ответ.
+	form.Set("allowed_updates", `["message"]`)
+
+	// Таймаут HTTP-клиента длиннее long polling, иначе запрос обрывался бы
+	// ровно тогда, когда Telegram ещё держит соединение.
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout+15)*time.Second)
+	defer cancel()
+
+	resp, err := t.request(ctx, token, "getUpdates",
+		strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
+	if err != nil {
+		return nil, err
+	}
+
+	var updates []Update
+	if err := json.Unmarshal(resp, &updates); err != nil {
+		return nil, fmt.Errorf("не удалось разобрать обновления Telegram: %w", err)
+	}
+	return updates, nil
+}
+
+// GetFile возвращает путь к файлу на сервере Telegram.
+//
+// Сам файл лежит не по file_id: сначала нужно узнать путь, и только потом
+// скачать его по отдельному адресу.
+func (t *Telegram) GetFile(ctx context.Context, token, fileID string) (string, error) {
+	form := url.Values{}
+	form.Set("file_id", fileID)
+
+	resp, err := t.request(ctx, token, "getFile",
+		strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
+	if err != nil {
+		return "", err
+	}
+
+	var file struct {
+		FilePath string `json:"file_path"`
+	}
+	if err := json.Unmarshal(resp, &file); err != nil {
+		return "", fmt.Errorf("не удалось разобрать сведения о файле: %w", err)
+	}
+	if file.FilePath == "" {
+		return "", errors.New("Telegram не вернул путь к файлу")
+	}
+	return file.FilePath, nil
+}
+
+// maxDownloadBytes ограничивает скачиваемый файл.
+//
+// Bot API отдаёт файлы до 20 МБ, но голосовое вопроса — это десятки
+// килобайт. Предел защищает от того, что бот однажды получит длинную
+// запись и вычитает её в память целиком.
+const maxDownloadBytes = 32 << 20
+
+// DownloadFile скачивает файл по пути, полученному из GetFile.
+func (t *Telegram) DownloadFile(ctx context.Context, token, filePath string) ([]byte, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, errors.New("не задан токен бота")
+	}
+	if strings.TrimSpace(filePath) == "" {
+		return nil, errors.New("не задан путь к файлу")
+	}
+
+	endpoint := fmt.Sprintf("%s/file/bot%s/%s", apiBase, token, strings.TrimPrefix(filePath, "/"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := t.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("нет связи с Telegram (проверьте прокси): %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		// Тело ошибки здесь не JSON, а текст: читаем немного, чтобы
+		// объяснить причину оператору.
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("Telegram не отдал файл (HTTP %d): %s",
+			resp.StatusCode, strings.TrimSpace(string(detail)))
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadBytes))
+	if err != nil {
+		return nil, fmt.Errorf("не удалось прочитать файл из Telegram: %w", err)
+	}
+	return data, nil
+}
+
+// SendChatAction показывает, что бот «печатает».
+//
+// Распознавание речи занимает секунды, и без этого индикатора человек
+// успевает решить, что бот не отвечает, и отправляет вопрос повторно.
+func (t *Telegram) SendChatAction(ctx context.Context, token, chatID, action string) error {
+	if action == "" {
+		action = "typing"
+	}
+	form := url.Values{}
+	form.Set("chat_id", chatID)
+	form.Set("action", action)
+
+	return t.call(ctx, token, "sendChatAction",
+		strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
 }
 
 // call выполняет запрос и проверяет успешность ответа.

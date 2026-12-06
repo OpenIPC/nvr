@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -141,6 +142,26 @@ type Config struct {
 	// убран целиком (plans/pjsip-realtime-migration.md), а устройствам менять
 	// настройки не пришлось — они подключаются туда же, куда и раньше.
 	AsteriskSIPPort int
+	// TelegramBotEnabled включает голосовое общение с системой в Telegram.
+	//
+	// Работает на том же токене, что и уведомления: второй бот у оператора
+	// означал бы два чата для одного разговора. Токен не задан — бот просто
+	// ждёт настройки и не мешает установке без Telegram.
+	TelegramBotEnabled bool
+	// TelegramBotChats — чаты, которым разрешено задавать вопросы.
+	//
+	// Пусто — разрешён только chat_id из настроек уведомлений: туда система
+	// и так пишет тревоги, значит получатель доверенный. Перечисление
+	// открывает бота для группы или второго оператора.
+	TelegramBotChats []string
+	// TelegramBotPollTimeout — сколько секунд Telegram держит запрос
+	// getUpdates. Это long polling: чем дольше, тем меньше пустых запросов.
+	TelegramBotPollTimeout int
+	// TelegramBotMaxVoiceSec ограничивает длину голосового сообщения.
+	// Минута с запасом покрывает вопрос, а часовая запись распознаётся
+	// дольше, чем человек готов ждать.
+	TelegramBotMaxVoiceSec int
+
 	// MDNSEnabled включает объявление сервера в локальной сети: клиенты
 	// (настольное приложение, мобильный клиент) находят его сами, без
 	// набора адреса. Включать руками не нужно — работает по умолчанию;
@@ -178,7 +199,7 @@ func Load() (*Config, error) {
 		//
 		// API и RTSP — два разных порта: по API бэкенд регистрирует потоки,
 		// по RTSP ffmpeg забирает звук камеры.
-		Go2rtcAPI:  envStr("GO2RTC_API", "http://localhost:1984"),
+		Go2rtcAPI:     envStr("GO2RTC_API", "http://localhost:1984"),
 		Go2rtcRTSP:    envStr("GO2RTC_RTSP", "localhost:8554"),
 		RTSPTransport: envStr("RTSP_TRANSPORT", "tcp"),
 		// Адрес go2rtc, по которому до него дойдёт браузер оператора.
@@ -228,8 +249,15 @@ func Load() (*Config, error) {
 		// Обнаружение в сети: включено по умолчанию — без него клиенту
 		// приходится вводить адрес руками, и ошибка в одной цифре
 		// выглядит как «сервер не отвечает».
-		MDNSEnabled: envBool("MDNS_ENABLED", true),
-		MDNSName:    envStr("MDNS_NAME", ""),
+		// Голосовое общение в Telegram. Включено по умолчанию: если бот
+		// настроен для тревог, разговор с ним — естественное продолжение.
+		// Пустой токен означает «настройка ещё не сделана», и бот ждёт.
+		TelegramBotEnabled:     envBool("TELEGRAM_BOT_ENABLED", true),
+		TelegramBotChats:       envList("TELEGRAM_BOT_CHATS"),
+		TelegramBotPollTimeout: envInt("TELEGRAM_BOT_POLL_TIMEOUT", 25),
+		TelegramBotMaxVoiceSec: envInt("TELEGRAM_BOT_MAX_VOICE_SEC", 120),
+		MDNSEnabled:            envBool("MDNS_ENABLED", true),
+		MDNSName:               envStr("MDNS_NAME", ""),
 	}
 
 	if cfg.JWTSecret == "change-me-in-production" {
@@ -262,4 +290,23 @@ func envBool(key string, defaultVal bool) bool {
 		}
 	}
 	return defaultVal
+}
+
+// envList читает список через запятую: «-1001234567890, 987654321».
+//
+// Пустые элементы пропускаются: в настройке легко оставить лишнюю запятую,
+// и пустой chat_id не должен попадать в список разрешённых.
+func envList(key string) []string {
+	raw := os.Getenv(key)
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if v := strings.TrimSpace(part); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }

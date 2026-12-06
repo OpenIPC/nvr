@@ -29,5 +29,10 @@ fast-plate-ocr>=1.1.0
 # Детекция звука: YAMNet работает через TFLite. ai-edge-litert — лёгкий
 # runtime от Google (~2 МБ), не тянет TensorFlow целиком.
 ai-edge-litert>=2.1.0
+# Распознавание речи из голосовых сообщений Telegram. faster-whisper —
+# реализация Whisper на ctranslate2: на видеокарте минутная фраза
+# распознаётся за секунды, на процессоре — за десятки секунд. Веса
+# скачиваются при первом запуске в том asr_cache.
+faster-whisper>=1.0.3
 # ВАЖНО: torch и torchvision НЕ указываются здесь — они ставятся в Dockerfile
 # из индекса PyTorch cu126, иначе pip подтянет CPU-сборку и GPU не заработает.

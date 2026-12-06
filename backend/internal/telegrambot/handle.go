@@ -1,0 +1,326 @@
+package telegrambot
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"strings"
+	"time"
+
+	"github.com/rs/zerolog/log"
+
+	"github.com/nvr/backend/internal/notify"
+)
+
+// maxASRAudioBytes — предел размера звука, который отправляется на
+// распознавание. 2 МБ с base64 — это 2,7 МБ в сообщении шины, то есть
+// остаётся запас до предела NATS (4 МБ).
+const maxASRAudioBytes = 2 << 20
+
+// handleMessage обрабатывает одно сообщение: голосовое, текст или команду.
+func (b *Bot) handleMessage(ctx context.Context, tg *notify.Telegram, token string, m *notify.Message) {
+	settings := b.settingsNow(ctx)
+	if !b.chatAllowed(settings, m.Chat.ID) {
+		// Чужому не объясняем, что здесь есть: отвечаем коротко и
+		// одинаково, чтобы по ответам нельзя было выяснить состав системы.
+		log.Warn().Str("chat", describeChat(m)).Msg("Telegram-бот: сообщение из неразрешённого чата")
+		_ = tg.SendMessage(ctx, token, formatChatID(m.Chat.ID),
+			"Этот чат не подключён к системе. Попросите администратора добавить его в настройках уведомлений.")
+		return
+	}
+
+	question, err := b.question(ctx, tg, token, m)
+	if err != nil {
+		_ = tg.SendMessage(ctx, token, formatChatID(m.Chat.ID), err.Error())
+		return
+	}
+	question = strings.TrimSpace(question)
+	if question == "" {
+		return
+	}
+
+	// Локальные команды отвечают сразу и без модели: они нужны в тот
+	// момент, когда модель занята или недоступна.
+	if reply, ok := b.localReply(ctx, question); ok {
+		b.send(ctx, tg, token, m.Chat.ID, reply)
+		return
+	}
+
+	_ = tg.SendChatAction(ctx, token, formatChatID(m.Chat.ID), "typing")
+	b.send(ctx, tg, token, m.Chat.ID, b.answer(ctx, question))
+}
+
+// question достаёт из сообщения текст вопроса, разбирая голосовое при
+// необходимости.
+func (b *Bot) question(ctx context.Context, tg *notify.Telegram, token string, m *notify.Message) (string, error) {
+	audio := m.Voice
+	if audio == nil {
+		audio = m.Audio
+	}
+	if audio == nil {
+		audio = m.VideoNote
+	}
+
+	if audio == nil {
+		text := strings.TrimSpace(m.Text)
+		if text == "" {
+			text = strings.TrimSpace(m.Caption)
+		}
+		return text, nil
+	}
+
+	if b.asr == nil {
+		return "", fmt.Errorf("голосовые сообщения не поддерживаются: распознавание речи на сервере не настроено. Напишите вопрос текстом")
+	}
+	if audio.Duration > b.cfg.MaxVoiceSeconds {
+		return "", fmt.Errorf("слишком длинное голосовое (%d с): задайте вопрос короче %d секунд или напишите текстом",
+			audio.Duration, b.cfg.MaxVoiceSeconds)
+	}
+
+	// «Печатает» показываем до скачивания: распознавание занимает
+	// несколько секунд, и без индикатора человек думает, что бот молчит.
+	_ = tg.SendChatAction(ctx, token, formatChatID(m.Chat.ID), "typing")
+
+	filePath, err := tg.GetFile(ctx, token, audio.FileID)
+	if err != nil {
+		return "", fmt.Errorf("не удалось получить голосовое из Telegram: %w", err)
+	}
+	data, err := tg.DownloadFile(ctx, token, filePath)
+	if err != nil {
+		return "", fmt.Errorf("не удалось скачать голосовое: %w", err)
+	}
+	// Предел на размер звука, а не только на длительность: Opus с высоким
+	// битрейтом при двух минутах даёт больше, чем проходит через шину
+	// (NATS принимает 4 МБ, а звук идёт в JSON и base64 прибавляет треть).
+	// Лучше сказать «короче», чем получить ошибку шины в журнале.
+	if len(data) > maxASRAudioBytes {
+		return "", fmt.Errorf("голосовое слишком большое (%d КБ): запишите вопрос короче", len(data)/1024)
+	}
+
+	text, err := b.asr.Transcribe(ctx, data)
+	if err != nil {
+		log.Warn().Err(err).Str("chat", describeChat(m)).Msg("Telegram-бот: распознавание речи не удалось")
+		return "", fmt.Errorf("не удалось распознать речь: %v. Напишите вопрос текстом", err)
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", fmt.Errorf("речь не разобрал — попробуйте записать голосовое ближе к микрофону или напишите текстом")
+	}
+
+	log.Info().Str("chat", describeChat(m)).Str("text", text).
+		Int64("bytes", int64(len(data))).Msg("Telegram-бот: голосовое распознано")
+	return text, nil
+}
+
+// localReply отвечает на команды, которые не требуют модели.
+func (b *Bot) localReply(ctx context.Context, text string) (string, bool) {
+	cmd := strings.ToLower(strings.TrimSpace(text))
+	// В группах Telegram приписывает к команде имя бота: /status@nvr_bot.
+	if i := strings.IndexByte(cmd, '@'); i > 0 && strings.HasPrefix(cmd, "/") {
+		cmd = cmd[:i]
+	}
+
+	switch cmd {
+	case "/start", "/help", "помощь", "справка":
+		return helpText(), true
+	case "/status", "/сводка", "сводка", "что происходит", "статус":
+		return b.summaryText(ctx), true
+	case "/events", "/события", "события":
+		return b.eventsText(ctx), true
+	}
+	return "", false
+}
+
+// answer отвечает на свободный вопрос: через модель, если она есть, иначе
+// сводкой.
+func (b *Bot) answer(ctx context.Context, question string) string {
+	contextText := b.systemContext(ctx)
+	if b.llm == nil {
+		// Модели нет — не притворяемся, что поняли вопрос: показываем
+		// сводку, из которой человек ответит себе сам.
+		return "<i>Модель не настроена, поэтому отвечаю сводкой.</i>\n\n" + contextText
+	}
+
+	answer, err := b.llm.Answer(ctx, question, contextText)
+	if err != nil {
+		log.Warn().Err(err).Msg("Telegram-бот: модель не ответила")
+		return "Модель сейчас недоступна. Вот сводка состояния:\n\n" + contextText
+	}
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return contextText
+	}
+	return escapeKeepTags(answer)
+}
+
+// send отправляет текст, разбивая его на части допустимой длины.
+//
+// У Telegram предел 4096 символов на сообщение. Сводка с несколькими
+// камерами в него помещается, но ответ модели с перечислением событий —
+// не всегда, а молча оборванный текст хуже двух сообщений.
+func (b *Bot) send(ctx context.Context, tg *notify.Telegram, token string, chatID int64, text string) {
+	id := formatChatID(chatID)
+	for _, chunk := range splitMessage(text, b.cfg.ReplyLimit) {
+		if err := tg.SendMessage(ctx, token, id, chunk); err != nil {
+			log.Warn().Err(err).Msg("Telegram-бот: не удалось отправить ответ")
+			return
+		}
+	}
+}
+
+// splitMessage режет текст по границам строк.
+//
+// Считаем в символах, а не в байтах: Telegram ограничивает длину
+// сообщения символами, а кириллица занимает два байта. Проверка по len()
+// резала бы русский текст вдвое раньше, чем нужно.
+func splitMessage(text string, limit int) []string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	if limit <= 0 || len([]rune(text)) <= limit {
+		return []string{text}
+	}
+
+	var chunks []string
+	var current []rune
+
+	flush := func() {
+		if len(current) > 0 {
+			chunks = append(chunks, string(current))
+			current = nil
+		}
+	}
+
+	for _, line := range strings.Split(text, "\n") {
+		runes := []rune(line)
+		// Одна строка длиннее лимита — режем по символам: иначе цикл
+		// никогда не продвинется.
+		for len(runes) > limit {
+			flush()
+			chunks = append(chunks, string(runes[:limit]))
+			runes = runes[limit:]
+		}
+		if len(current)+len(runes)+1 > limit {
+			flush()
+		}
+		if len(current) > 0 {
+			current = append(current, '\n')
+		}
+		current = append(current, runes...)
+	}
+	flush()
+	return chunks
+}
+
+// escapeKeepTags экранирует текст модели, сохраняя допустимые теги.
+//
+// Ответ модели — обычный текст, и символ «<» в нём (стрелка, «меньше»)
+// сломал бы HTML-разметку: Telegram отклонил бы сообщение целиком.
+// Разрешённые теги оставляем как есть — модель ими пользуется для списков.
+func escapeKeepTags(text string) string {
+	allowed := []string{"<b>", "</b>", "<i>", "</i>", "<u>", "</u>", "<code>", "</code>", "<pre>", "</pre>"}
+	const placeholder = "\x00%d\x00"
+
+	// Сначала прячем разрешённые теги, затем экранируем остальное и
+	// возвращаем теги на место.
+	saved := make([]string, 0, 8)
+	for _, tag := range allowed {
+		for {
+			idx := strings.Index(text, tag)
+			if idx < 0 {
+				break
+			}
+			saved = append(saved, tag)
+			text = text[:idx] + fmt.Sprintf(placeholder, len(saved)-1) + text[idx+len(tag):]
+		}
+	}
+
+	text = html.EscapeString(text)
+	for i, tag := range saved {
+		text = strings.Replace(text, fmt.Sprintf(placeholder, i), tag, 1)
+	}
+	return text
+}
+
+// helpText — что бот умеет.
+func helpText() string {
+	return strings.Join([]string{
+		"<b>Голосовое общение с системой</b>",
+		"",
+		"Спросите голосом или текстом — я отвечу по текущему состоянию:",
+		"• что происходит на камерах;",
+		"• были ли люди или машины за последний час;",
+		"• какая камера молчит.",
+		"",
+		"Команды:",
+		"/status — сводка за сутки",
+		"/events — последние события",
+		"/help — эта справка",
+		"",
+		"Голосовое короче двух минут разбирается автоматически.",
+	}, "\n")
+}
+
+// summaryText — сводка без модели.
+func (b *Bot) summaryText(ctx context.Context) string {
+	return b.systemContext(ctx)
+}
+
+// eventsText — последние события без модели.
+func (b *Bot) eventsText(ctx context.Context) string {
+	events, err := b.store.RecentEvents(ctx, time.Now().Add(-24*time.Hour), b.cfg.HistoryLimit)
+	if err != nil {
+		return "Не удалось прочитать события: " + html.EscapeString(err.Error())
+	}
+	if len(events) == 0 {
+		return "За последние сутки событий не было."
+	}
+
+	var sb strings.Builder
+	sb.WriteString("<b>Последние события</b>\n")
+	for _, e := range events {
+		sb.WriteString("• ")
+		sb.WriteString(e.Time.Format("15:04"))
+		sb.WriteString(" — ")
+		sb.WriteString(html.EscapeString(e.Camera))
+		sb.WriteString(": ")
+		sb.WriteString(classLabel(e.Class))
+		if e.Matched != "" {
+			sb.WriteString(", ")
+			sb.WriteString(html.EscapeString(e.Matched))
+		}
+		if e.Caption != "" {
+			sb.WriteString(" — ")
+			sb.WriteString(html.EscapeString(e.Caption))
+		}
+		sb.WriteString("\n")
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+// classLabel переводит класс объекта на русский: оператор спрашивает
+// «были ли люди», а не «person».
+func classLabel(class string) string {
+	switch class {
+	case "person":
+		return "человек"
+	case "car":
+		return "машина"
+	case "truck":
+		return "грузовик"
+	case "bus":
+		return "автобус"
+	case "motorcycle":
+		return "мотоцикл"
+	case "bicycle":
+		return "велосипед"
+	case "dog":
+		return "собака"
+	case "cat":
+		return "кошка"
+	case "bird":
+		return "птица"
+	}
+	return class
+}

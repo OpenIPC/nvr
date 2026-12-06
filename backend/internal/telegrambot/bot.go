@@ -1,0 +1,322 @@
+// Package telegrambot — общение с системой голосом и текстом через Telegram.
+//
+// Зачем отдельный пакет. Уведомления (internal/notify) — это односторонний
+// канал: тревога уходит оператору, и на этом разговор заканчивается. Здесь
+// наоборот: сообщение приходит от человека, и система должна ответить.
+// Поэтому у пакета своё состояние — смещение полученных обновлений, набор
+// разрешённых чатов, сводка по системе на момент вопроса.
+//
+// Голос разбирается не здесь: звук уходит в детектор по NATS
+// (ai.asr.transcribe), потому что модель распознавания живёт там, где есть
+// видеокарта и torch. Бэкенд остаётся тонким: скачать файл, спросить модель,
+// ответить человеку.
+package telegrambot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rs/zerolog/log"
+
+	"github.com/nvr/backend/internal/domain"
+	"github.com/nvr/backend/internal/notify"
+)
+
+// Settings отдаёт настройки уведомлений: из них берётся токен бота,
+// транспорт и прокси. Отдельную настройку заводить не нужно — если
+// Telegram уже настроен для тревог, бот работает на том же токене.
+type Settings interface {
+	GetServerSettings(ctx context.Context) (*domain.ServerSettings, error)
+}
+
+// Store отдаёт то, что знает система: камеры, счётчики событий, последние
+// события. Реализация — на PostgreSQL (store.go).
+type Store interface {
+	Cameras(ctx context.Context) ([]Camera, error)
+	Summary(ctx context.Context, since time.Time) (Summary, error)
+	RecentEvents(ctx context.Context, since time.Time, limit int) ([]Event, error)
+}
+
+// Transcriber превращает голосовое сообщение в текст.
+type Transcriber interface {
+	// Transcribe возвращает распознанный текст. Пустая строка без ошибки
+	// означает «речи не разобрал».
+	Transcribe(ctx context.Context, audio []byte) (string, error)
+}
+
+// Answerer отвечает на вопрос человека по сводке состояния системы.
+// Может быть nil: тогда бот отвечает готовой сводкой без модели.
+type Answerer interface {
+	Answer(ctx context.Context, question, contextText string) (string, error)
+}
+
+// Camera — камера в сводке.
+type Camera struct {
+	Name    string
+	Status  string
+	Enabled bool
+}
+
+// ClassCount — сколько событий такого класса.
+type ClassCount struct {
+	Class string
+	Count int
+}
+
+// Summary — состояние системы за период.
+type Summary struct {
+	Since    time.Time
+	Total    int
+	ByClass  []ClassCount
+	LastSeen map[string]time.Time // имя камеры → последнее событие
+}
+
+// Event — событие для сводки.
+type Event struct {
+	Time     time.Time
+	Camera   string
+	Class    string
+	Conf     float64
+	Caption  string
+	Matched  string
+	Triggers []string
+}
+
+// Config — настройки бота.
+type Config struct {
+	// PollTimeout — сколько секунд Telegram держит long polling запрос.
+	PollTimeout int
+	// AllowedChats — чаты, которым разрешено разговаривать с ботом.
+	// Пусто — разрешён только chat_id из настроек уведомлений: туда
+	// система и так пишет тревоги, значит это доверенный получатель.
+	AllowedChats []string
+	// MaxVoiceSeconds ограничивает длину голосового. Длинную запись
+	// распознавать долго, а вопрос оператора короткий.
+	MaxVoiceSeconds int
+	// HistoryLimit — сколько последних событий показывать модели.
+	HistoryLimit int
+	// SummaryPeriod — за какой период собирать сводку.
+	SummaryPeriod time.Duration
+	// ReplyLimit — предел длины ответа: Telegram не принимает сообщения
+	// длиннее 4096 символов.
+	ReplyLimit int
+}
+
+// Bot — обработчик сообщений.
+type Bot struct {
+	cfg      Config
+	settings Settings
+	store    Store
+	asr      Transcriber
+	llm      Answerer
+
+	// mu защищает клиент Telegram: он пересоздаётся при смене прокси.
+	mu      sync.Mutex
+	client  *notify.Telegram
+	key     string
+	lastErr string
+}
+
+// New собирает бота.
+//
+// asr может быть nil — тогда голосовые бот не разбирает и честно просит
+// написать текстом. llm может быть nil — тогда ответом служит сводка.
+func New(cfg Config, settings Settings, store Store, asr Transcriber, llm Answerer) *Bot {
+	if cfg.PollTimeout <= 0 {
+		cfg.PollTimeout = 25
+	}
+	if cfg.MaxVoiceSeconds <= 0 {
+		cfg.MaxVoiceSeconds = 120
+	}
+	if cfg.HistoryLimit <= 0 {
+		cfg.HistoryLimit = 8
+	}
+	if cfg.SummaryPeriod <= 0 {
+		cfg.SummaryPeriod = 24 * time.Hour
+	}
+	if cfg.ReplyLimit <= 0 {
+		cfg.ReplyLimit = 3500
+	}
+	return &Bot{cfg: cfg, settings: settings, store: store, asr: asr, llm: llm}
+}
+
+// Run опрашивает Telegram, пока не отменят контекст.
+//
+// Ошибки не приводят к остановке: связь с api.telegram.org в России рвётся
+// регулярно, и правильная реакция — подождать и попробовать снова. В журнал
+// пишется только смена состояния, чтобы ночь обрывов не забила лог.
+func (b *Bot) Run(ctx context.Context) {
+	var offset int64
+	backoff := 5 * time.Second
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+
+		tg, token, ok := b.telegram(ctx)
+		if !ok {
+			// Токен ещё не задан: это штатное состояние установки без
+			// Telegram, поэтому просто ждём настройки. Отдельный текст,
+			// а не «связь есть»: иначе по журналу кажется, что бот
+			// работает, хотя он ни разу не обращался к Telegram.
+			b.note("бот ждёт токен в настройках уведомлений", nil)
+			if !sleep(ctx, 30*time.Second) {
+				return
+			}
+			continue
+		}
+
+		updates, err := tg.GetUpdates(ctx, token, offset, b.cfg.PollTimeout)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			b.note("опрос Telegram не удался", err)
+			if !sleep(ctx, backoff) {
+				return
+			}
+			if backoff < time.Minute {
+				backoff *= 2
+			}
+			continue
+		}
+
+		b.note("", nil)
+		backoff = 5 * time.Second
+
+		for _, upd := range updates {
+			// Смещение двигаем до обработки: если обработка упадёт, сообщение
+			// уже не придёт повторно. Повторная тревога хуже пропущенной
+			// здесь: человек видит, что ответа нет, и спросит снова.
+			if upd.UpdateID >= offset {
+				offset = upd.UpdateID + 1
+			}
+			if upd.Message == nil {
+				continue
+			}
+			b.handleMessage(ctx, tg, token, upd.Message)
+		}
+	}
+}
+
+// ErrNotConfigured — бот выключен или у него нет токена.
+var ErrNotConfigured = errors.New("Telegram-бот не настроен")
+
+// telegram возвращает клиент и токен по текущим настройкам.
+func (b *Bot) telegram(ctx context.Context) (*notify.Telegram, string, bool) {
+	settings, err := b.settings.GetServerSettings(ctx)
+	if err != nil || settings == nil || !settings.Notifications.Telegram.Enabled {
+		return nil, "", false
+	}
+	token := strings.TrimSpace(settings.Notifications.Telegram.BotToken)
+	if token == "" {
+		return nil, "", false
+	}
+
+	key := settings.Notifications.Telegram.Transport + "|" + settings.Notifications.Telegram.ProxyURL
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.client != nil && b.key == key {
+		return b.client, token, true
+	}
+
+	client, err := notify.NewTelegram(settings.Notifications.Telegram.Transport, settings.Notifications.Telegram.ProxyURL)
+	if err != nil {
+		b.note("Telegram-бот: клиент не создан", err)
+		return nil, "", false
+	}
+	b.client = client
+	b.key = key
+	return b.client, token, true
+}
+
+// settingsNow отдаёт настройки для проверки chat_id.
+func (b *Bot) settingsNow(ctx context.Context) *domain.ServerSettings {
+	settings, err := b.settings.GetServerSettings(ctx)
+	if err != nil {
+		return nil
+	}
+	return settings
+}
+
+// note пишет в журнал только смену состояния.
+//
+// Опрос идёт постоянно, и одна и та же ошибка каждые 30 секунд превратила
+// бы журнал в мусор. Поэтому повтор не пишется, а восстановление связи
+// отмечается отдельно — по нему видно, что перерыв закончился.
+func (b *Bot) note(message string, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	current := message
+	if err != nil {
+		current = message + ": " + err.Error()
+	}
+	if current == b.lastErr {
+		return
+	}
+	b.lastErr = current
+
+	if current == "" {
+		log.Info().Msg("Telegram-бот: связь есть")
+		return
+	}
+	log.Warn().Str("error", current).Msg("Telegram-бот")
+}
+
+// sleep ждёт указанное время; false — контекст отменён.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// chatAllowed проверяет, можно ли отвечать в этот чат.
+//
+// Правило простое: доверенным считается чат, куда уже уходят тревоги, и
+// те, что оператор перечислил явно. Всё остальное — чужой человек, который
+// нашёл бота: он получит вежливый отказ, чтобы не выяснять содержимое
+// системы перебором.
+func (b *Bot) chatAllowed(settings *domain.ServerSettings, chatID int64) bool {
+	id := formatChatID(chatID)
+
+	for _, allowed := range b.cfg.AllowedChats {
+		if strings.TrimSpace(allowed) == id {
+			return true
+		}
+	}
+	if settings == nil {
+		return false
+	}
+	return strings.TrimSpace(settings.Notifications.Telegram.ChatID) == id
+}
+
+// formatChatID приводит идентификатор к тому виду, в каком его пишет оператор.
+func formatChatID(id int64) string {
+	return fmt.Sprintf("%d", id)
+}
+
+// describeChat называет чат для журнала: id и, если есть, имя.
+func describeChat(m *notify.Message) string {
+	name := m.Chat.Title
+	if name == "" {
+		name = strings.TrimSpace(m.Chat.FirstName + " " + m.Chat.LastName)
+	}
+	if name == "" {
+		name = m.Chat.Username
+	}
+	if name == "" {
+		return formatChatID(m.Chat.ID)
+	}
+	return fmt.Sprintf("%s (%d)", name, m.Chat.ID)
+}

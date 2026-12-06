@@ -445,3 +445,85 @@ func parseContent(content string) (*Parsed, error) {
 	}
 	return &parsed, nil
 }
+
+// answerPrompt — задание модели для ответа на вопрос оператора.
+//
+// Сводку передаём как факты, а не как «контекст диалога»: у модели нет
+// истории переписки, и всё, что она знает о системе, — этот список.
+// Запреты в конце важнее остального: без них модель начинает объяснять,
+// как работает видеонаблюдение, вместо того чтобы ответить по делу.
+const answerPrompt = `Ты голосовой помощник системы видеонаблюдения.
+Отвечай по-русски, кратко: два-четыре предложения, без вступлений и без
+пересказа вопроса. Пользуйся ТОЛЬКО фактами из сводки ниже. Если в сводке
+нет ответа — скажи «В сводке таких данных нет» и предложи открыть страницу
+событий. Не придумывай названия камер, числа и время. Если человек
+здоровается — поздоровайся и коротко скажи, что происходит по сводке.
+Разметку не используй, кроме перечисления строками с «•».`
+
+// Answer отвечает на вопрос оператора по сводке состояния системы.
+//
+// Отдельный метод, а не ParseQuery: там задача узкая — вытащить признаки
+// для поиска, и ответ строго JSON. Здесь наоборот: свободный текст для
+// человека, и общий формат запроса только совпадает.
+func (c *Client) Answer(ctx context.Context, question, contextText string) (string, error) {
+	if c == nil {
+		return "", fmt.Errorf("модель не настроена")
+	}
+	question = strings.TrimSpace(question)
+	if question == "" {
+		return "", nil
+	}
+
+	body, err := json.Marshal(chatRequest{
+		Model: c.cfg.Model,
+		Messages: []chatMessage{
+			{Role: "system", Content: answerPrompt},
+			{Role: "user", Content: "Сводка:\n" + contextText + "\n\nВопрос: " + question},
+		},
+		// Небольшая температура: ответ должен быть по фактам, но не
+		// повторять одну и ту же формулировку слово в слово.
+		Temperature: 0.2,
+		// Четыре предложения — это меньше 300 токенов; предел обрывает
+		// модель, если она начнёт рассуждать.
+		MaxTokens: 400,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	url := strings.TrimRight(c.cfg.BaseURL, "/") + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("модель ответила %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+
+	var reply chatResponse
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return "", fmt.Errorf("некорректный ответ модели: %w", err)
+	}
+	if reply.Error != nil && reply.Error.Message != "" {
+		return "", fmt.Errorf("модель вернула ошибку: %s", reply.Error.Message)
+	}
+	if len(reply.Choices) == 0 {
+		return "", fmt.Errorf("модель не вернула ответ")
+	}
+	return strings.TrimSpace(reply.Choices[0].Message.Content), nil
+}

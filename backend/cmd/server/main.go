@@ -35,6 +35,7 @@ import (
 	"github.com/nvr/backend/internal/service"
 	"github.com/nvr/backend/internal/service/acs"
 	"github.com/nvr/backend/internal/sysinfo"
+	"github.com/nvr/backend/internal/telegrambot"
 	"github.com/nvr/backend/internal/tunnel"
 	"github.com/nvr/backend/pkg/logger"
 	"github.com/rs/zerolog/log"
@@ -727,6 +728,53 @@ func main() {
 		go llmClient.Warm(context.Background())
 	} else {
 		log.Info().Msg("разбор запросов к архиву: словарь (модель не настроена)")
+	}
+
+	// Голосовое общение с системой через Telegram.
+	//
+	// Бот работает на том же токене, что и уведомления: тревоги и вопросы
+	// идут в один чат, и заводить второго бота оператору незачем. Если
+	// токен не задан, бот не запускается вовсе — установка без Telegram
+	// работает как раньше.
+	if cfg.TelegramBotEnabled {
+		// Модель может быть не настроена: тогда бот отвечает готовой
+		// сводкой. nil-интерфейс здесь означал бы «модели нет», и именно
+		// это мы и передаём.
+		var answerer telegrambot.Answerer
+		if llmClient != nil {
+			answerer = llmClient
+		}
+
+		// Распознавание речи живёт в детекторе: там torch, видеокарта и
+		// кэш моделей. Нет NATS — бот попросит написать текстом.
+		var transcriber telegrambot.Transcriber
+		if cfg.NatsURL != "" {
+			asrClient, asrErr := natspkg.NewASR(cfg.NatsURL)
+			if asrErr != nil {
+				log.Warn().Err(asrErr).
+					Msg("голосовые сообщения в Telegram недоступны: нет связи с NATS")
+			} else {
+				defer asrClient.Close()
+				transcriber = asrAdapter{client: asrClient}
+			}
+		}
+
+		tgBot := telegrambot.New(telegrambot.Config{
+			PollTimeout:     cfg.TelegramBotPollTimeout,
+			AllowedChats:    cfg.TelegramBotChats,
+			MaxVoiceSeconds: cfg.TelegramBotMaxVoiceSec,
+		}, detectionSettingsRepo, telegrambot.NewPGStore(db), transcriber, answerer)
+
+		// Опрос идёт в своей горутине: он не должен ни задерживать старт
+		// сервера, ни падать вместе с ошибкой связи.
+		botCtx, stopBot := context.WithCancel(context.Background())
+		defer stopBot()
+		go tgBot.Run(botCtx)
+		log.Info().
+			Int("allowed_chats", len(cfg.TelegramBotChats)).
+			Bool("speech", transcriber != nil).
+			Bool("model", answerer != nil).
+			Msg("Telegram-бот: голосовое общение включено")
 	}
 
 	// Описания событий зрячей моделью. Очередь и фоновый обработчик живут
