@@ -1,4 +1,4 @@
-import { describeTriggers } from '../src/events';
+import { describeTriggers, eventOffsetSec } from '../src/events';
 import type { DetectionEvent } from '../src/events';
 
 /**
@@ -56,5 +56,25 @@ describe('describeTriggers', () => {
       t,
     );
     expect(text).toBe('лицо: Иван');
+  });
+});
+
+describe('eventOffsetSec', () => {
+  it('считает секунду внутри клипа', () => {
+    expect(
+      eventOffsetSec('2026-12-07T00:20:43+03:00', '2026-12-07T00:20:26+03:00'),
+    ).toBe(17);
+  });
+
+  it('событие раньше клипа не даёт отрицательную перемотку', () => {
+    // Расхождение часов камеры и сервера — обычное дело; начинаем с нуля.
+    expect(
+      eventOffsetSec('2026-12-07T00:20:20+03:00', '2026-12-07T00:20:26+03:00'),
+    ).toBe(0);
+  });
+
+  it('неразборчивые даты дают начало клипа', () => {
+    expect(eventOffsetSec('', '2026-12-07T00:20:26+03:00')).toBe(0);
+    expect(eventOffsetSec('2026-12-07T00:20:43+03:00', '')).toBe(0);
   });
 });

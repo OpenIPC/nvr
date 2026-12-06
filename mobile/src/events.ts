@@ -158,3 +158,22 @@ export function describeMatch(event: DetectionEvent): string {
   const plate = event.metadata?.['plate_text'];
   return typeof plate === 'string' ? plate : '';
 }
+
+/**
+ * Секунда внутри записи, на которой произошло событие.
+ *
+ * Связи «событие → запись» в базе нет: клип собирается по тревоге, и его
+ * границы известны только по времени. Поэтому позицию считаем сами.
+ * Отрицательное значение (событие раньше начала клипа — например, из-за
+ * расхождения часов камеры и сервера) прижимаем к нулю, а неразборчивые
+ * даты дают 0: начинать с начала клипа честнее, чем падать.
+ */
+export function eventOffsetSec(
+  eventTime: string,
+  clipStart: string,
+): number {
+  const at = new Date(eventTime).getTime();
+  const start = new Date(clipStart).getTime();
+  if (!Number.isFinite(at) || !Number.isFinite(start)) return 0;
+  return Math.max(0, Math.floor((at - start) / 1000));
+}

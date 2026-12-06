@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -134,6 +135,69 @@ func (h *AssistantHandler) Speech(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(audio)))
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(audio)
+}
+
+// Voice принимает запись вопроса и отвечает на него.
+//
+// POST /api/v1/assistant/voice, multipart/form-data, поле audio
+// → {"transcript": "...", "text": "...", "media": {...}}
+//
+// Распознавание идёт в детекторе: там модель речи и видеокарта. Здесь
+// только приём файла и тот же путь ответа, что у текстового вопроса.
+func (h *AssistantHandler) Voice(w http.ResponseWriter, r *http.Request) {
+	if h.bot == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "помощник не настроен",
+		})
+		return
+	}
+
+	// 10 МБ: голосовое на минуту — это сотни килобайт, запас нужен на
+	// разные форматы записи с телефона (m4a, aac, wav).
+	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
+	if err := r.ParseMultipartForm(10 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "не удалось прочитать запись",
+		})
+		return
+	}
+	file, _, err := r.FormFile("audio")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "нет поля audio"})
+		return
+	}
+	defer file.Close()
+
+	audio, err := io.ReadAll(io.LimitReader(file, 10<<20))
+	if err != nil || len(audio) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "пустая запись"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+
+	transcript, err := h.bot.TranscribeForClient(ctx, audio)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "не удалось распознать речь: " + err.Error(),
+		})
+		return
+	}
+	transcript = strings.TrimSpace(transcript)
+	if transcript == "" {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": "речь не разобрал — попробуйте записать ближе к микрофону",
+		})
+		return
+	}
+
+	answer := h.bot.AnswerForClient(ctx, transcript)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"transcript": transcript,
+		"text":       answer.Text,
+		"media":      answer.Media,
+	})
 }
 
 // Media отдаёт файл, который помощник прислал в ответ.

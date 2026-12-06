@@ -77,6 +77,17 @@ func (b *Bot) AnswerForClient(ctx context.Context, question string) ClientAnswer
 	return ClientAnswer{Text: plainText(b.answer(ctx, question, botCfg))}
 }
 
+// TranscribeForClient распознаёт голосовой вопрос из приложения.
+//
+// Модель живёт в детекторе; здесь только запрос по NATS. Пустой текст без
+// ошибки означает «речи не разобрал» — это не сбой, а тишина или шум.
+func (b *Bot) TranscribeForClient(ctx context.Context, audio []byte) (string, error) {
+	if b.asr == nil {
+		return "", errors.New("распознавание речи недоступно")
+	}
+	return b.asr.Transcribe(ctx, audio)
+}
+
 // SpeakForClient озвучивает текст для приложения.
 //
 // Возвращает готовый OGG/Opus. Пусто и ошибка — синтез недоступен: клиент

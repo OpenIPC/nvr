@@ -23,6 +23,9 @@ const events = {
   class_motorcycle: 'Motorcycle',
   class_bicycle: 'Bicycle',
   class_dog: 'Dog',
+  back: '‹ Back',
+  openVideo: '▶ Event video',
+  noRecording: 'No recording for this event — the clip may not be assembled yet or has expired',
   class_cat: 'Cat',
 };
 

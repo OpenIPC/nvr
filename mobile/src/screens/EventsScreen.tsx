@@ -11,16 +11,21 @@ import {
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
+import Video from 'react-native-video';
+
 import { useApp } from '../state/AppContext';
 import { describeNetworkError } from '../net/api';
+import { joinUrl } from '../net/address';
 import { colors, radius, spacing } from '../theme';
 import {
   describeEventTime,
   describeMatch,
   describeObjectClass,
   describeTriggers,
+  eventOffsetSec,
   type DetectionEvent,
 } from '../events';
+import type { Recording } from '../types';
 
 /**
  * Лента событий детекции.
@@ -36,6 +41,13 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
   const { t } = useTranslation();
   const { client, baseUrl, token } = useApp();
   const [events, setEvents] = useState<DetectionEvent[]>([]);
+  // Запись, открытая по нажатию на событие, и секунда, на которую её
+  // перемотать: событие могло произойти в середине клипа.
+  const [playing, setPlaying] = useState<Recording | null>(null);
+  const [seekTo, setSeekTo] = useState(0);
+  const [playError, setPlayError] = useState<string | null>(null);
+  const [noRecording, setNoRecording] = useState<string | null>(null);
+  const playerRef = React.useRef<{ seek: (s: number, t?: number) => void } | null>(null);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -84,6 +96,88 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
     );
   }
 
+  /**
+   * Открывает видео события.
+   *
+   * В базе прямой связи «событие → запись» нет: клип собирается по
+   * тревоге, и его границы известны только по времени. Запись ищет
+   * сервер, а позицию считаем как разницу между временем события и
+   * началом клипа.
+   */
+  const openEvent = useCallback(
+    async (item: DetectionEvent) => {
+      if (!client) return;
+      setNoRecording(null);
+      setPlayError(null);
+      try {
+        const recording = await client.getEventRecording(item.id);
+        setSeekTo(eventOffsetSec(item.timestamp, recording.start_time));
+        setPlaying(recording);
+      } catch (e) {
+        // «Записи нет» — не ошибка сети: клип не собирался или удалён по
+        // сроку хранения. Говорить в этом случае «проверьте связь» было бы
+        // неправдой, поэтому текст берём из перевода, а не из ответа.
+        const notFound = (e as { notFound?: boolean } | null)?.notFound;
+        setNoRecording(notFound ? t('events.noRecording') : describeNetworkError(e));
+      }
+    },
+    [client, t],
+  );
+
+  const playbackUrl = React.useMemo(() => {
+    if (!playing?.url || !token) return null;
+    const full = joinUrl(baseUrl, playing.url);
+    const separator = full.includes('?') ? '&' : '?';
+    return `${full}${separator}jwt=${encodeURIComponent(token)}`;
+  }, [playing, token, baseUrl]);
+
+  // Плеер на весь экран: список событий временно скрыт, как и в поиске по
+  // архиву — смотреть видео и листать ленту одновременно не нужно.
+  if (playing) {
+    return (
+      <View style={styles.container}>
+        <View style={styles.header}>
+          <Pressable
+            style={styles.headerButton}
+            onPress={() => {
+              setPlaying(null);
+              setSeekTo(0);
+            }}
+          >
+            <Text style={styles.headerButtonText}>{t('events.back')}</Text>
+          </Pressable>
+          <View style={styles.headerText}>
+            <Text style={styles.title} numberOfLines={1}>
+              {playing.camera_name || t('events.unknownCamera')}
+            </Text>
+          </View>
+        </View>
+        <View style={styles.playerBox}>
+          {playbackUrl ? (
+            <Video
+              ref={playerRef as never}
+              source={{ uri: playbackUrl }}
+              style={styles.player}
+              resizeMode="contain"
+              controls
+              paused={false}
+              onLoad={() => {
+                // Открываем на времени события, а не с начала клипа.
+                if (seekTo > 0) playerRef.current?.seek(seekTo, 0);
+              }}
+              onError={() => setPlayError(t('archive.playbackFailed'))}
+            />
+          ) : (
+            <Text style={styles.centeredText}>
+              {t('archive.fileLinkUnavailable')}
+            </Text>
+          )}
+          {playError ? <Text style={styles.playError}>{playError}</Text> : null}
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.container}>
       <View style={styles.header}>
@@ -105,6 +199,10 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
           <Text style={styles.errorText}>{error}</Text>
         </View>
       )}
+
+      {noRecording ? (
+        <Text style={styles.playError}>{noRecording}</Text>
+      ) : null}
 
       <FlatList
         data={events}
@@ -139,7 +237,7 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
           ) : null
         }
         renderItem={({ item }) => (
-          <View style={styles.card}>
+          <Pressable style={styles.card} onPress={() => void openEvent(item)}>
             <View style={styles.cardTop}>
               <Text style={styles.object} numberOfLines={1}>
                 {describeObjectClass(item.object_class, t)}
@@ -180,7 +278,9 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
                 resizeMode="cover"
               />
             ) : null}
-          </View>
+
+            <Text style={styles.videoHint}>{t('events.openVideo')}</Text>
+          </Pressable>
         )}
       />
     </View>
@@ -213,6 +313,13 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   headerButtonText: { color: colors.primary, fontWeight: '600' },
+  playerBox: { flex: 1, backgroundColor: '#000' },
+  player: { flex: 1 },
+  videoHint: {
+    color: colors.primary,
+    fontSize: 12,
+    marginTop: spacing.sm,
+  },
   errorBox: {
     margin: spacing.lg,
     padding: spacing.md,
@@ -220,6 +327,12 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   errorText: { color: colors.danger },
+  playError: {
+    color: '#ff8a65',
+    fontSize: 13,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+  },
   list: { padding: spacing.lg, gap: spacing.md },
   card: {
     padding: spacing.md,

@@ -732,6 +732,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// за период, отдельно по направлениям. Нужен, чтобы работу
 			// линии было видно сразу, а не только в списке событий.
 			r.Get("/cameras/{id}/crossings", eventH.CrossingStats)
+			// Запись, внутри которой произошло событие: приложение по
+			// нажатию на событие сразу открывает видео этого момента.
+			r.Get("/events/{id}/recording", recH.ByEvent)
 			r.Get("/settings", detH.GetServerSettings)
 			r.Patch("/settings", detH.UpdateServerSettings)
 			// Предпросмотр автоочистки: что удалится при текущей глубине хранения
@@ -786,6 +789,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// Чат с системой из мобильного приложения: вопрос, озвучка
 			// ответа и файл, который помощник прислал.
 			r.Post("/assistant/ask", assistantH.Ask)
+			r.Post("/assistant/voice", assistantH.Voice)
 			r.Post("/assistant/speech", assistantH.Speech)
 			// GET — для плеера: он умеет играть по адресу с заголовком
 			// авторизации, а POST ему недоступен.

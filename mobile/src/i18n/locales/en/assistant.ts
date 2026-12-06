@@ -8,6 +8,9 @@ const assistant = {
   emptyTitle: 'Things you can ask',
   example1: 'What happened at the gate in the last hour?',
   example2: 'How many cars passed today?',
+  voiceQuestion: 'Voice question',
+  micDenied: 'No microphone access: allow it in the phone settings',
+  micFailed: 'Could not start recording',
   example3: 'Send a photo from the chicken coop camera',
 };
 

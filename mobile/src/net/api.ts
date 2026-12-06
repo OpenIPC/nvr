@@ -672,6 +672,65 @@ export class ApiClient {
   }
 
   /** Одна запись со свежей ссылкой на файл. */
+  /**
+   * Запись, внутри которой произошло событие.
+   *
+   * В базе прямой связи нет: клип собирается по тревоге, и его границы
+   * известны только по времени. Сервер ищет запись камеры, в которую
+   * попало время события, и отдаёт её в том же виде, что архив.
+   */
+  async getEventRecording(eventId: string): Promise<Recording> {
+    const response = await this.http.get(`/events/${eventId}/recording`);
+    if (response.status === 404) {
+      // 404 здесь — не сбой, а ответ «клипа нет»: событие могло попасть в
+      // промежуток между записями или клип уже удалён по сроку хранения.
+      // Помечаем это флагом, чтобы экран не писал «проверьте связь».
+      const missing = new Error(t('events.noRecording')) as Error & {
+        notFound?: boolean;
+      };
+      missing.notFound = true;
+      throw missing;
+    }
+    if (response.status !== 200) {
+      throw toApiError(response.status, response.data, new Error('recording'));
+    }
+    return response.data as Recording;
+  }
+
+  /**
+   * Голосовой вопрос помощнику.
+   *
+   * Запись уходит multipart'ом: распознаёт сервер, приложение только
+   * присылает файл. Ответ тот же, что на текстовый вопрос, плюс
+   * расшифровка — её видно в ленте, чтобы человек проверил, что его
+   * услышали правильно.
+   */
+  async askAssistantVoice(uri: string): Promise<{
+    transcript: string;
+    text: string;
+    media?: AssistantAnswer['media'];
+  }> {
+    const form = new FormData();
+    form.append('audio', {
+      uri,
+      type: 'audio/mp4',
+      name: 'question.m4a',
+    } as unknown as Blob);
+    const response = await this.http.post('/assistant/voice', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      // Распознавание и ответ модели вместе занимают секунды.
+      timeout: 120000,
+    });
+    if (response.status !== 200) {
+      throw toApiError(
+        response.status,
+        response.data,
+        new Error('voice question failed'),
+      );
+    }
+    return response.data;
+  }
+
   async getRecording(id: string): Promise<Recording> {
     const response = await this.http.get(`/recordings/${id}`);
     if (response.status !== 200) {

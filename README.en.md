@@ -55,7 +55,10 @@ Details — [docs/TELEGRAM-BOT.md](docs/TELEGRAM-BOT.md).
 - **“Where seen”** — the frames of a given person for 7/30/90 days with a jump
   into the archive, duplicate merging, biometrics recomputed from a photo.
 - **Mobile app**: event feed and archive search, Russian and English
-  translations, reliable APK build.
+  translations, reliable APK build. From the cameras screen — an
+  **Assistant** button: the same conversation as in Telegram, by voice or
+  text, with answers spoken and files attached. Tapping an event opens the
+  clip at the second the detection fired.
 - **Wall client**: alarm card with the frame description, recent alarms feed,
   ready Windows client in build artifacts.
 - **Per-camera OSD**: name, server time and detection boxes look the same in

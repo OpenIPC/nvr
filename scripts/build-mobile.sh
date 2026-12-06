@@ -142,7 +142,16 @@ case "$VARIANT" in
 esac
 
 echo "== сборка ($VARIANT) =="
-dk "docker exec $CONTAINER sh -c 'cd /app/android && ANDROID_HOME=/opt/android ./gradlew $TASK --console=plain | tail -5'"
+# Вывод Gradle уводим в файл, а не в пайп: `| tail` съедал код возврата, и
+# упавшая сборка выглядела успешной — скрипт бодро сообщал «готово» и
+# копировал APK от прошлого раза (уже случалось: Kotlin-библиотека не
+# собралась, а артефакт «обновился» с тем же md5).
+if ! dk "docker exec $CONTAINER sh -c 'cd /app/android && ANDROID_HOME=/opt/android ./gradlew $TASK --console=plain > /tmp/gradle.log 2>&1'"; then
+    echo "== сборка НЕ удалась, последние строки ==" >&2
+    dk "docker exec $CONTAINER sh -c 'tail -30 /tmp/gradle.log'" >&2
+    exit 1
+fi
+dk "docker exec $CONTAINER sh -c 'tail -5 /tmp/gradle.log'"
 
 APK="mobile/android/app/build/outputs/apk/$VARIANT/app-$VARIANT.apk"
 if [ ! -f "$APK" ]; then

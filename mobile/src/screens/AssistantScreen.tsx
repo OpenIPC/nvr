@@ -4,6 +4,7 @@ import {
   FlatList,
   Image,
   KeyboardAvoidingView,
+  PermissionsAndroid,
   Platform,
   Pressable,
   StyleSheet,
@@ -12,6 +13,11 @@ import {
   View,
 } from 'react-native';
 import Video from 'react-native-video';
+import AudioRecorderPlayer, {
+  AudioEncoderAndroidType,
+  AudioSourceAndroidType,
+  AVEncodingOption,
+} from 'react-native-audio-recorder-player';
 import { useTranslation } from 'react-i18next';
 
 import { useApp } from '../state/AppContext';
@@ -49,6 +55,11 @@ export default function AssistantScreen({ onBack }: { onBack: () => void }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  // Запись голосового вопроса. Кнопка одна: нажал — говорит, нажал ещё
+  // раз — отправил. Удержание на телефоне в перчатке срабатывает хуже.
+  const recorder = useRef(new AudioRecorderPlayer()).current;
+  const [recording, setRecording] = useState(false);
+  const [recordSecs, setRecordSecs] = useState(0);
   // Текст, который сейчас озвучивается: у каждого ответа своя кнопка.
   const [speaking, setSpeaking] = useState<string | null>(null);
   const listRef = useRef<FlatList<Message>>(null);
@@ -91,6 +102,106 @@ export default function AssistantScreen({ onBack }: { onBack: () => void }) {
       scrollToEnd();
     }
   }, [client, draft, scrollToEnd, sending]);
+
+  /** Начинает запись вопроса. */
+  const startRecording = useCallback(async () => {
+    try {
+      if (Platform.OS === 'android') {
+        const granted = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+        );
+        if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `e-${Date.now()}`,
+              mine: false,
+              text: t('assistant.micDenied'),
+              failed: true,
+            },
+          ]);
+          return;
+        }
+      }
+
+      // Путь не указываем: библиотека пишет в кэш приложения, а имя
+      // делает уникальным сама. Нам нужен только готовый uri.
+      await recorder.startRecorder(undefined, {
+        AudioEncoderAndroid: AudioEncoderAndroidType.AAC,
+        AudioSourceAndroid: AudioSourceAndroidType.MIC,
+        AVEncodingOption: AVEncodingOption.aac,
+      } as never);
+
+      setRecording(true);
+      setRecordSecs(0);
+      recorder.addRecordBackListener((e) => {
+        setRecordSecs(Math.floor(e.currentPosition / 1000));
+      });
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}`,
+          mine: false,
+          text: t('assistant.micFailed'),
+          failed: true,
+        },
+      ]);
+    }
+  }, [recorder, t]);
+
+  /** Останавливает запись и отправляет вопрос. */
+  const stopRecording = useCallback(async () => {
+    if (!client) return;
+    setRecording(false);
+    recorder.removeRecordBackListener();
+
+    let uri = '';
+    try {
+      uri = await recorder.stopRecorder();
+    } catch {
+      return;
+    }
+    if (!uri) return;
+
+    const mine: Message = {
+      id: `u-${Date.now()}`,
+      mine: true,
+      text: t('assistant.voiceQuestion'),
+    };
+    setMessages((prev) => [...prev, mine]);
+    setSending(true);
+    scrollToEnd();
+
+    try {
+      const answer = await client.askAssistantVoice(uri);
+      // Расшифровку показываем отдельным сообщением: человек видит, что
+      // его услышали правильно, и понимает странный ответ.
+      setMessages((prev) => [
+        ...prev,
+        { id: `t-${Date.now()}`, mine: true, text: `🎤 ${answer.transcript}` },
+        {
+          id: `a-${Date.now()}`,
+          mine: false,
+          text: answer.text,
+          media: answer.media,
+        },
+      ]);
+    } catch (e) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}`,
+          mine: false,
+          text: describeNetworkError(e),
+          failed: true,
+        },
+      ]);
+    } finally {
+      setSending(false);
+      scrollToEnd();
+    }
+  }, [client, recorder, scrollToEnd, t]);
 
   const renderItem = ({ item }: { item: Message }) => (
     <View
@@ -165,6 +276,19 @@ export default function AssistantScreen({ onBack }: { onBack: () => void }) {
       )}
 
       <View style={styles.inputRow}>
+        {/* Запись голосом: один тап — говорить, второй — отправить. */}
+        <Pressable
+          style={[styles.mic, recording && styles.micActive]}
+          onPress={() => (recording ? void stopRecording() : void startRecording())}
+          disabled={sending}
+        >
+          <Text style={styles.micText}>
+            {recording
+              ? `${Math.floor(recordSecs / 60)}:${String(recordSecs % 60).padStart(2, '0')}`
+              : '🎤'}
+          </Text>
+        </Pressable>
+
         <TextInput
           style={styles.input}
           value={draft}
@@ -312,6 +436,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
   },
+  mic: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+  },
+  micActive: { backgroundColor: '#c0392b', borderColor: '#c0392b' },
+  micText: { color: colors.text, fontSize: 15 },
   sendDisabled: { opacity: 0.5 },
   sendText: { color: colors.background, fontSize: 14, fontWeight: '600' },
   hiddenAudio: { width: 0, height: 0 },

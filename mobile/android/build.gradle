@@ -26,3 +26,20 @@ buildscript {
 }
 
 apply plugin: "com.facebook.react.rootproject"
+
+// Единый JVM target для Kotlin во всех модулях.
+//
+// Java в проекте компилируется под 17 (так требует AGP 8 и наш JDK), а
+// Kotlin по умолчанию целится в 1.8. KGP 1.9 считает такое расхождение
+// ошибкой сборки, и она всплывает не в нашем коде, а в сторонней
+// библиотеке: `react-native-audio-recorder-player` приносит только Kotlin
+// и падает с «Inconsistent JVM-target compatibility … (17) and … (1.8)».
+// Правкой одного app/build.gradle это не лечится — цель задаётся каждому
+// подпроекту, поэтому обходим их все.
+subprojects { subproject ->
+    subproject.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+        kotlinOptions {
+            jvmTarget = "17"
+        }
+    }
+}
