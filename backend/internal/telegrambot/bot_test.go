@@ -265,6 +265,140 @@ func TestSystemContextMentionsOffline(t *testing.T) {
 	}
 }
 
+// TestTransportLine: на вопрос «сколько машин» в сводке есть готовое
+// число событий транспорта с оговоркой, что это не уникальные машины.
+func TestTransportLine(t *testing.T) {
+	line := transportLine([]ClassCount{
+		{Class: "person", Count: 900},
+		{Class: "car", Count: 340},
+		{Class: "truck", Count: 71},
+		{Class: "bus", Count: 3},
+	})
+	if !strings.Contains(line, "414 событий") {
+		t.Errorf("итог неверен: %q", line)
+	}
+	if !strings.Contains(line, "машины 340") || !strings.Contains(line, "грузовики 71") {
+		t.Errorf("разбивка неверна: %q", line)
+	}
+	if !strings.Contains(line, "не уникальные машины") {
+		t.Errorf("нет оговорки про события: %q", line)
+	}
+
+	if got := transportLine([]ClassCount{{Class: "person", Count: 5}}); got != "" {
+		t.Errorf("без транспорта строка не нужна: %q", got)
+	}
+}
+
+// TestSystemContextHasTransport: строка про транспорт попадает в сводку,
+// которую видит и модель, и человек.
+func TestSystemContextHasTransport(t *testing.T) {
+	store := fakeStore{summary: Summary{
+		Total:   10,
+		ByClass: []ClassCount{{Class: "car", Count: 8}, {Class: "truck", Count: 2}},
+	}}
+	bot := New(Config{}, fakeSettings{}, store, nil, nil)
+
+	text := bot.systemContext(context.Background())
+	if !strings.Contains(text, "Транспорт: 10 событий") {
+		t.Errorf("в сводке нет строки про транспорт: %q", text)
+	}
+}
+
+// TestCountAnswerCars: на «сколько машин» код отвечает сам, без модели.
+func TestCountAnswerCars(t *testing.T) {
+	store := fakeStore{summary: Summary{
+		Total: 1462,
+		ByClass: []ClassCount{
+			{Class: "person", Count: 901},
+			{Class: "car", Count: 340},
+			{Class: "truck", Count: 71},
+			{Class: "bus", Count: 3},
+			{Class: "motorcycle", Count: 4},
+		},
+	}}
+	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil)
+
+	reply, ok := bot.countAnswer(context.Background(), "Сколько машин сегодня проехало?")
+	if !ok {
+		t.Fatal("вопрос про количество не распознан")
+	}
+	// 340 + 71 + 3 + 4 — весь транспорт, а не только легковые.
+	if !strings.Contains(reply, "418 событий транспорта") {
+		t.Errorf("нет общего числа: %q", reply)
+	}
+	if !strings.Contains(reply, "грузовики 71") {
+		t.Errorf("потеряны грузовики: %q", reply)
+	}
+	if !strings.Contains(reply, "не уникальные машины") {
+		t.Errorf("нет оговорки про события: %q", reply)
+	}
+	// «Сегодня» — это с начала суток, а не последние 24 часа.
+	if !strings.HasPrefix(reply, "Сегодня — ") {
+		t.Errorf("период назван неверно: %q", reply)
+	}
+}
+
+// TestCountAnswerWithoutToday: без слова «сегодня» — скользящее окно.
+func TestCountAnswerWithoutToday(t *testing.T) {
+	store := fakeStore{summary: Summary{ByClass: []ClassCount{{Class: "car", Count: 5}}}}
+	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil)
+
+	reply, ok := bot.countAnswer(context.Background(), "сколько машин проехало")
+	if !ok || !strings.HasPrefix(reply, "За сутки — ") {
+		t.Fatalf("ответ = %q", reply)
+	}
+}
+
+// TestCountAnswerPeople: склонение и падеж не ломаются на людях.
+func TestCountAnswerPeople(t *testing.T) {
+	store := fakeStore{summary: Summary{ByClass: []ClassCount{{Class: "person", Count: 901}}}}
+	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil)
+
+	reply, ok := bot.countAnswer(context.Background(), "сколько человек было")
+	if !ok {
+		t.Fatal("не распознан вопрос про людей")
+	}
+	if !strings.Contains(reply, "люди — 901 событие") {
+		t.Errorf("ответ = %q", reply)
+	}
+}
+
+// TestCountAnswerTotals: «сколько событий» — общий итог.
+func TestCountAnswerTotals(t *testing.T) {
+	store := fakeStore{summary: Summary{
+		Total:   12,
+		ByClass: []ClassCount{{Class: "person", Count: 9}, {Class: "car", Count: 3}},
+	}}
+	bot := New(Config{SummaryPeriod: 24 * time.Hour}, fakeSettings{}, store, nil, nil)
+
+	reply, ok := bot.countAnswer(context.Background(), "сколько всего событий")
+	if !ok || !strings.Contains(reply, "12 событий") {
+		t.Fatalf("ответ = %q", reply)
+	}
+}
+
+// TestCountAnswerSkipsNonCount: обычный вопрос уходит модели.
+func TestCountAnswerSkipsNonCount(t *testing.T) {
+	bot := New(Config{}, fakeSettings{}, fakeStore{}, nil, nil)
+
+	if _, ok := bot.countAnswer(context.Background(), "что происходит во дворе"); ok {
+		t.Error("вопрос без числа должен уходить модели")
+	}
+	if _, ok := bot.countAnswer(context.Background(), "сколько времени"); ok {
+		t.Error("«сколько времени» — не про количество объектов")
+	}
+}
+
+// TestPlural: формы слова по числу.
+func TestPlural(t *testing.T) {
+	cases := map[int]string{1: "событие", 2: "события", 5: "событий", 11: "событий", 21: "событие", 112: "событий"}
+	for n, want := range cases {
+		if got := plural(n, "событие", "события", "событий"); got != want {
+			t.Errorf("plural(%d) = %q, ожидалось %q", n, got, want)
+		}
+	}
+}
+
 // TestHumanAgo: давность читается человеком.
 func TestHumanAgo(t *testing.T) {
 	cases := map[time.Duration]string{

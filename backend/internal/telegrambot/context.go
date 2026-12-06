@@ -64,6 +64,16 @@ func (b *Bot) systemContext(ctx context.Context) string {
 		}
 		sb.WriteString("\n")
 
+		// Транспорт отдельной строкой: на вопрос «сколько машин» человек
+		// ждёт одно число, а в счётчиках оно разложено по классам. Заодно
+		// говорим прямо, что это события, а не уникальные машины: одна
+		// машина за поездку даёт несколько событий, и без оговорки число
+		// выглядит завышенным.
+		if transport := transportLine(summary.ByClass); transport != "" {
+			sb.WriteString(transport)
+			sb.WriteString("\n")
+		}
+
 		if len(summary.LastSeen) > 0 {
 			sb.WriteString("Последнее событие по камерам:\n")
 			names := make([]string, 0, len(summary.LastSeen))
@@ -110,6 +120,41 @@ func (b *Bot) systemContext(ctx context.Context) string {
 		return "Данные из базы прочитать не удалось: " + html.EscapeString(camsErr.Error())
 	}
 	return text
+}
+
+// transportLine собирает строку про транспорт из счётчиков по классам.
+//
+// Пустая строка означает, что транспорта за период не было: тогда лишняя
+// строка «0 машин» только мешает читать сводку.
+func transportLine(byClass []ClassCount) string {
+	names := map[string]string{
+		"car":        "машины",
+		"truck":      "грузовики",
+		"bus":        "автобусы",
+		"motorcycle": "мотоциклы",
+	}
+	// Порядок важен для читаемости: легковые первыми, остальное по
+	// убыванию — так строка выглядит одинаково от ответа к ответу.
+	order := []string{"car", "truck", "bus", "motorcycle"}
+
+	total := 0
+	var parts []string
+	for _, class := range order {
+		for _, c := range byClass {
+			if c.Class != class || c.Count == 0 {
+				continue
+			}
+			total += c.Count
+			parts = append(parts, fmt.Sprintf("%s %d", names[class], c.Count))
+		}
+	}
+	if total == 0 {
+		return ""
+	}
+	return fmt.Sprintf(
+		"Транспорт: %d событий (%s); "+
+			"это события, а не уникальные машины — одна машина за поездку даёт несколько",
+		total, strings.Join(parts, ", "))
 }
 
 // periodLabel называет период словами: «за 24 ч 0 мин» человек не читает.

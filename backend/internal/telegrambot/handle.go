@@ -56,6 +56,14 @@ func (b *Bot) handleMessage(ctx context.Context, tg *notify.Telegram, token stri
 		return
 	}
 
+	// Вопрос «сколько» считает код, а не модель: на живом вопросе о
+	// машинах модель путала события с уникальными машинами и теряла
+	// грузовики (см. countAnswer).
+	if reply, ok := b.countAnswer(ctx, question); ok {
+		b.send(ctx, tg, token, m.Chat.ID, reply)
+		return
+	}
+
 	_ = tg.SendChatAction(ctx, token, formatChatID(m.Chat.ID), "typing")
 	b.send(ctx, tg, token, m.Chat.ID, b.answer(ctx, question))
 }
