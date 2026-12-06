@@ -362,7 +362,11 @@ function StatusCard({ status }: { status: TelegramBotStatus | null }) {
         </div>
         <div>
           <div style={{ color: 'var(--text-secondary)' }}>{t('telegramBot.statusChat')}</div>
-          <div style={{ marginTop: 2 }}>{status.chat_id || '—'}</div>
+          {/* data-secret — метка для снимков документации: chat_id это
+              рабочие данные, на снимках он заменяется на «***». */}
+          <div style={{ marginTop: 2 }} data-secret="chat">
+            {status.chat_id || '—'}
+          </div>
         </div>
         <div>
           <div style={{ color: 'var(--text-secondary)' }}>{t('telegramBot.statusVoice')}</div>

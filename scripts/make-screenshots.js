@@ -183,6 +183,16 @@ const SHOTS = [
     },
   },
   {
+    file: '39-telegram-bot.png',
+    title: 'Голосовое общение в Telegram',
+    prepare: async (page) => {
+      await page.goto(`${BASE}/telegram-bot`, { waitUntil: 'domcontentloaded' })
+      // Статус запрашивается у Telegram, поэтому ждём дольше обычного.
+      await page.waitForTimeout(6000)
+      await maskSecrets(page)
+    },
+  },
+  {
     file: '17-notify-log.png',
     title: 'Журнал отправки уведомлений',
     prepare: async (page) => {
@@ -523,6 +533,11 @@ async function maskSecrets(page) {
         input.value = mask
         input.setAttribute('value', mask)
       }
+    }
+    // Значения, помеченные в разметке как рабочие данные: chat_id в
+    // карточке состояния бота, номера чатов и адреса камер.
+    for (const el of document.querySelectorAll('[data-secret]')) {
+      el.textContent = mask
     }
     // Токены, уже показанные текстом (журнал доставки).
     for (const el of document.querySelectorAll('td, span, code, div')) {

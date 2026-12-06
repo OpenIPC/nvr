@@ -43,6 +43,10 @@ recognition, access control integration and a web interface.
   ready Windows client in build artifacts.
 - **Per-camera OSD**: name, server time and detection boxes look the same in
   the browser, on the phone and on the wall.
+- **Talking to the system in Telegram**: ask by voice “what happened at the gate
+  in the last hour” and the bot answers by voice using the database; ask
+  “send the video from the chicken coop” and it sends the clip with a frame
+  description. Everything runs offline on your own server.
 
 Details — [docs/RELEASE-0.3.0.md](docs/RELEASE-0.3.0.md) (Russian), full
 history by date — [CHANGELOG.md](CHANGELOG.md).
@@ -319,6 +323,34 @@ event type is not selected for sending. From it you can see the delivery state
 without opening the messenger.
 
 ![Notification journal](docs/screenshots/17-notify-log.png)
+
+### Voice chat with the system
+
+The same bot that sends alerts can answer questions — by voice or by text.
+“What happened at the gate in the last hour?” — the voice message is
+recognised on the server (faster-whisper), the question goes to the language
+model together with a summary from the database, and the answer comes back as
+a voice message with the text in the caption.
+
+You can also ask for media: “send a 10-second video from the chicken coop” —
+the bot finds the camera by name or address, sends the last event clip and
+describes what is on it. If there is no clip, it sends a snapshot.
+
+Everything runs on your hardware: speech recognition and synthesis (Silero),
+frame descriptions and question parsing are local models. No frame and no word
+leaves your server.
+
+![Voice chat in Telegram](docs/screenshots/39-telegram-bot.png)
+
+A short demo with sound — 30 seconds, voiced by the same synthesis that
+answers in Telegram: [docs/video/nvr-telegram-bot.mp4](docs/video/nvr-telegram-bot.mp4).
+Rebuild with `scripts/make-demo-video.py` (runs inside the detector container:
+it has ffmpeg and the synthesis model).
+
+The settings page shows the bot status (`@name`, chat, voice availability),
+lets you accept questions independently of alerts, pick a voice, allow extra
+chats, limit the question length and give the model site-specific wording.
+The token and chat are the same as for alerts: the system has a single bot.
 
 > The screenshots were taken on a real system. They can be recreated with
 > `node scripts/make-screenshots.js` while the server is running.
