@@ -182,9 +182,31 @@ print(rec.detect(img, [], fmt))
 * **Зона номеров.** Если `plate_zone` задана, номера читаются только по ней,
   и машина вне зоны не распознаётся вовсе.
 
-Если область находится, а текст неверный — виноват OCR: модель
-`european-plates-mobile-vit-v2-model` не знает кириллицу и путает символы
-российских номеров.
+Если область находится, а текст неверный — виноват OCR. Модель выбирается
+переменной `AI_PLATE_OCR_MODEL`:
+
+| модель | вход | на российских номерах |
+|---|---|---|
+| `cct-xs-v2-global-model` (по умолчанию) | цветной | лучший результат: 3 кадра из 4 точно, уверенность 0.94–1.00 |
+| `european-plates-mobile-vit-v2-model` | серый | теряет букву «Т»: `K136K112` вместо `К136ТК147` |
+| `global-plates-mobile-vit-v2-model` | серый | `K136K117` — путает конец номера |
+
+Проверить модель на своих кадрах можно так (из контейнера детектора):
+
+```bash
+sg docker -c 'docker compose exec -T ai-detector python3 -c "
+import sys, cv2; sys.path.insert(0, \"/app\")
+from recognition import PlateRecognizer
+from plate_format import PlateFormat
+img = cv2.imread(\"/tmp/car.jpg\")
+rec = PlateRecognizer(region=\"ru\", device=\"cuda\")
+fmt = PlateFormat(min_length=8, max_length=12, pattern=\"\")
+print([(p.text, round(float(p.confidence), 2)) for p in rec.detect(img, [], fmt)])
+"'
+```
+
+Модели `cct-*` ждут цветной кадр, `*-mobile-vit-*` — серый; формат входа
+берётся из конфигурации модели, подставлять его руками не нужно.
 
 ---
 

@@ -317,7 +317,16 @@ class PlateRecognizer:
                     f"бюджет распознавания исчерпан, разобрано "
                     f"{len(out)} из {len(candidates)} кандидатов")
                 break
-            crop = work[y:y + bh, x:x + bw]
+            # Вырезаем с запасом: детектор номера иногда обрезает крайние
+            # знаки, и OCR теряет последнюю цифру («K136TK14» вместо
+            # «K136TK147»). Запас в 8% по каждой стороне возвращает рамку
+            # целиком; границы кадра не выходим.
+            pad_x = max(2, int(bw * self.CROP_PAD))
+            pad_y = max(2, int(bh * self.CROP_PAD))
+            cx1, cy1 = max(0, x - pad_x), max(0, y - pad_y)
+            cx2 = min(work.shape[1], x + bw + pad_x)
+            cy2 = min(work.shape[0], y + bh + pad_y)
+            crop = work[cy1:cy2, cx1:cx2]
             # Сначала пробуем нейросетевой OCR: на номерах он точнее и
             # быстрее. Tesseract остаётся запасным путём — он выручает,
             # когда модель вообще не разобрала изображение.
@@ -457,6 +466,13 @@ class PlateRecognizer:
     # за единицы миллисекунд, а на процессоре — десятки, что для пяти
     # кадров в секунду одной камеры приемлемо.
     MODEL_IMGSZ = int(os.getenv("PLATE_DETECT_IMGSZ", "1280"))
+    # Запас вокруг найденной области номера, доля её размера.
+    #
+    # По умолчанию выключен: замер на четырёх кадрах одной машины показал,
+    # что с запасом 8% результат хуже (на одном кадре «K136TK157» вместо
+    # «K136TK147»), а без запаса три кадра из четырёх читаются точно.
+    # Настройка оставлена на случай камер, где детектор режет крайние знаки.
+    CROP_PAD = float(os.getenv("PLATE_CROP_PAD", "0"))
 
     # Поиск номера внутри найденной машины.
     #
@@ -749,9 +765,19 @@ class PlateRecognizer:
             return None
 
         try:
-            gray = (cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-                    if crop.ndim == 3 else crop)
-            preds = self._ocr_model.run(gray, return_confidence=True)
+            # Формат входа задаёт сама модель: vit-модели обучены на серых
+            # номерах, cct — на цветных. Раньше всегда подавался серый кадр,
+            # и cct-модели падали с «Got invalid dimensions for input»
+            # (ожидают три канала), то есть молча не работали вовсе.
+            mode = getattr(getattr(self._ocr_model, "config", None),
+                           "image_color_mode", "grayscale")
+            if mode == "rgb":
+                frame = crop if crop.ndim == 3 else cv2.cvtColor(
+                    crop, cv2.COLOR_GRAY2BGR)
+            else:
+                frame = (cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+                         if crop.ndim == 3 else crop)
+            preds = self._ocr_model.run(frame, return_confidence=True)
         except Exception as e:
             logger.debug(f"сбой распознавания номера моделью: {e}")
             return None

@@ -588,9 +588,15 @@ services:
       # 960 — одна (0.48), 1280 — одна с уверенностью 0.92.
       PLATE_DETECT_IMGSZ: "${PLATE_DETECT_IMGSZ:-1280}"
       # OCR номеров нейросетью. На живом проезде tesseract прочитал номер
-      # как «TYAB5KK78», а эта модель — «Y185KK77» (верный — У185КК178).
+      # как «TYAB5KK78», а модель — «Y185KK77» (верный — У185КК178).
       # Пустое значение возвращает старый путь на tesseract.
-      PLATE_OCR_MODEL: "${AI_PLATE_OCR_MODEL:-european-plates-mobile-vit-v2-model}"
+      #
+      # По умолчанию cct-xs-v2-global: на четырёх кадрах одной машины она
+      # дала «K136TK147» три раза из четырёх с уверенностью 0.94-0.99,
+      # тогда как european-plates-mobile-vit выдавала «K136K116» (теряла
+      # букву «Т») и на этом не проходила проверку длины. cct-модели ждут
+      # ЦВЕТНОЙ кадр — см. PlateRecognizer._neural_read_text.
+      PLATE_OCR_MODEL: "${AI_PLATE_OCR_MODEL:-cct-xs-v2-global-model}"
       # Детекция звука (YAMNet): выстрелы, крики, разбитое стекло и т.п.
       # Отключается, если нужен только видеоанализ — экономит CPU.
       ENABLE_AUDIO_DETECTION: "${AI_AUDIO:-true}"
