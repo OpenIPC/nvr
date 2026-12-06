@@ -25,6 +25,23 @@ recognition, access control integration and a web interface.
                                                   └───────────┘
 ```
 
+## Voice chat in Telegram
+
+You can talk to the system: ask by voice “what happened at the gate in the
+last hour”, “how many cars passed today”, “which camera is down” — the bot
+answers by voice using the database. Ask it to send a clip or a snapshot:
+“send a 10-second video from the chicken coop” — it sends the clip and
+describes what is on it.
+
+Speech recognition, voice synthesis, frame descriptions and question parsing
+are local models on your server. No frame and no word leaves your network.
+
+**[Watch the demo — 30 seconds, with sound](docs/video/nvr-telegram-bot.mp4)**
+
+![Voice chat in Telegram](docs/screenshots/39-telegram-bot.png)
+
+Details — [docs/TELEGRAM-BOT.md](docs/TELEGRAM-BOT.md).
+
 ---
 
 ## What's new in 0.3.0
