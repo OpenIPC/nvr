@@ -445,6 +445,18 @@ class PlateRecognizer:
     # приняла дату OSD «12:09:45» за номер с уверенностью 0.60). Полосы с
     # надписями камеры дополнительно исключаются проверкой центра.
     MODEL_CONF = float(os.getenv("PLATE_MODEL_CONF", "0.35"))
+    # Размер входа модели при поиске номера.
+    #
+    # Ultralytics по умолчанию сжимает кадр до 640 по длинной стороне, и
+    # номер на кадре зоны (960 px ширины, номер ~30 px) при этом становится
+    # 20 px — модель его не находит вовсе. Проверено на живой камере
+    # 192.168.1.117: при 640 — 0 областей, при 960 — 0.48, при 1280 — 0.92
+    # (и OCR читает текст). Поэтому по умолчанию 1280.
+    #
+    # Стоимость растёт не вчетверо: модель v8n на 1280 считается на карте
+    # за единицы миллисекунд, а на процессоре — десятки, что для пяти
+    # кадров в секунду одной камеры приемлемо.
+    MODEL_IMGSZ = int(os.getenv("PLATE_DETECT_IMGSZ", "1280"))
 
     # Поиск номера внутри найденной машины.
     #
@@ -690,7 +702,8 @@ class PlateRecognizer:
 
         try:
             res = self._model.predict(
-                img, conf=self.MODEL_CONF, device=self.device, verbose=False)
+                img, conf=self.MODEL_CONF, imgsz=self.MODEL_IMGSZ,
+                device=self.device, verbose=False)
         except Exception as e:
             logger.debug(f"сбой модели номеров: {e}")
             return []
