@@ -42,8 +42,11 @@
 в облако.
 
 **[Смотреть демо — 30 секунд, со звуком](docs/video/nvr-telegram-bot.mp4)**
+
 <iframe width="954" height="596" src="https://www.youtube.com/embed/319qSIvc9ow" title="OpenIPC  nvr nvr telegram bot" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
 ![Голосовое общение в Telegram](docs/screenshots/39-telegram-bot.png)
+
+<iframe width="315" height="616" src="https://www.youtube.com/embed/gYdnkiD6WHE" title="OpenIPC telegram bot общение с nrv" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
 
 Подробности — [docs/TELEGRAM-BOT.md](docs/TELEGRAM-BOT.md).
 
