@@ -63,6 +63,10 @@ type RouterConfig struct {
 	// TrackStore — последние рамки кадра по камерам: из них рисуется
 	// наложение в живом просмотре. nil допустим: тогда рамок нет.
 	TrackStore *live.TrackStore
+	// DecisionStore — последние решения детектора: что прошло, что
+	// отклонено и почему. nil допустим: страница статистики покажет
+	// только срабатывания.
+	DecisionStore *live.DecisionStore
 	// SwitchSvc — PoE-коммутаторы: питание портов и мониторинг.
 	//
 	// Отдельный сервис, а не часть камер: коммутатор живёт сам по себе
@@ -337,7 +341,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	// Статистика детекции — отдельный обработчик: здесь не железо, а работа
 	// системы (что сработало, где и почему). Ограничение по камерам то же,
 	// что у журнала событий: нагрузку скрытых камер оператор видеть не должен.
-	detStatsH := handlers.NewDetectionStatsHandler(cfg.DB).WithGuard(accessGuard)
+	detStatsH := handlers.NewDetectionStatsHandler(cfg.DB).
+		WithGuard(accessGuard).
+		WithDecisions(cfg.DecisionStore)
 	// Перенос настроек: выгрузка на другой сервер и приём файла с него.
 	//
 	// После импорта настройки надо применить заново: конфигурация
@@ -825,9 +831,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Post("/plates", recogH.CreatePlate)
 			r.Patch("/plates/{id}", recogH.UpdatePlate)
 			r.Delete("/plates/{id}", recogH.DeletePlate)
-                        // Объединение дублей номеров: тот же автомобиль,
-                        // занесённый дважды с разным написанием
-                        r.Post("/plates/{id}/merge", recogH.MergePlates)
+			// Объединение дублей номеров: тот же автомобиль,
+			// занесённый дважды с разным написанием
+			r.Post("/plates/{id}/merge", recogH.MergePlates)
 
 			// Номера, которые встречались в кадре: из этого
 			// списка владелец и записывается в справочник
@@ -1047,6 +1053,8 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// живая лента решений с причиной.
 			r.Get("/stats/detection", detStatsH.Get)
 			r.Get("/stats/detection/log", detStatsH.Log)
+			// Журнал решений: почему объект в кадре не стал событием.
+			r.Get("/stats/detection/decisions", detStatsH.Decisions)
 
 			// Перенос настроек на другой сервер и приём настроек с него.
 			// Это редкая и тяжёлая операция: импорт переписывает всю

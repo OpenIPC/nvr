@@ -3,7 +3,9 @@ import { useTranslation } from 'react-i18next'
 import { Activity, AlertTriangle, Car, Dog, Eye, Package, RefreshCw, ScanFace, User } from 'lucide-react'
 
 import {
+  detectionDecisionsAPI,
   detectionStatsAPI,
+  type DetectionDecisions,
   type DetectionLogEntry,
   type DetectionStats,
 } from '../api/client'
@@ -28,6 +30,41 @@ const KIND_KEYS: Record<string, string> = {
   face: 'recordingsPage.triggers.face',
   plate: 'recordingsPage.triggers.plate',
   audio: 'recordingsPage.triggers.audio',
+}
+
+/**
+ * Причины отказа детектора по-русски.
+ *
+ * Код приходит с числами («too_small:0.0021<0.0040»): числа нужны, чтобы
+ * понять, насколько не прошло и что менять в настройках, поэтому они
+ * остаются в подсказке, а в тексте — короткая фраза.
+ */
+const REASON_KEYS: Record<string, string> = {
+  low_confidence: 'detectionStats.why.lowConfidence',
+  class_not_allowed: 'detectionStats.why.classList',
+  too_small: 'detectionStats.why.tooSmall',
+  too_large: 'detectionStats.why.tooLarge',
+  aspect: 'detectionStats.why.aspect',
+  outside_zone: 'detectionStats.why.outsideZone',
+  ignore_zone: 'detectionStats.why.ignoreZone',
+  static: 'detectionStats.why.static',
+  cooldown: 'detectionStats.why.cooldown',
+  episode_active: 'detectionStats.why.episode',
+  recognition_channel: 'detectionStats.why.channel',
+  objects_disabled: 'detectionStats.why.disabled',
+}
+
+/** Код причины без числовой части. */
+function reasonCode(reason?: string): string {
+  if (!reason) return ''
+  const at = reason.indexOf(':')
+  return at > 0 ? reason.slice(0, at) : reason
+}
+
+/** Человеческая причина для строки журнала. */
+function reasonLabel(reason: string | undefined, t: (key: string) => string): string {
+  const code = reasonCode(reason)
+  return REASON_KEYS[code] ? t(REASON_KEYS[code]) : code || '—'
 }
 
 const CLASS_ICONS: Record<string, typeof User> = {
@@ -111,6 +148,7 @@ export default function DetectionStatsPage() {
   const [date, setDate] = useState(todayISO())
   const [stats, setStats] = useState<DetectionStats | null>(null)
   const [log, setLog] = useState<DetectionLogEntry[]>([])
+  const [decisions, setDecisions] = useState<DetectionDecisions | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   /** Живая лента выключена, когда вкладка не видна: не тратим запросы. */
@@ -138,20 +176,33 @@ export default function DetectionStatsPage() {
     }
   }, [])
 
+  const loadDecisions = useCallback(async () => {
+    try {
+      const { data } = await detectionDecisionsAPI.list({ limit: 40, minutes: 60 })
+      setDecisions(data)
+    } catch {
+      // Журнал решений — дополнение: без него страница остаётся полезной.
+    }
+  }, [])
+
   useEffect(() => {
     void loadStats(date)
   }, [date, loadStats])
 
   useEffect(() => {
     void loadLog()
+    void loadDecisions()
     const tick = () => {
-      if (document.visibilityState === 'visible') void loadLog()
+      if (document.visibilityState === 'visible') {
+        void loadLog()
+        void loadDecisions()
+      }
     }
     logTimer.current = window.setInterval(tick, LOG_REFRESH_MS)
     return () => {
       if (logTimer.current) window.clearInterval(logTimer.current)
     }
-  }, [loadLog])
+  }, [loadLog, loadDecisions])
 
   const hours = useMemo(() => {
     if (!stats) return []
@@ -189,6 +240,7 @@ export default function DetectionStatsPage() {
             onClick={() => {
               void loadStats(date)
               void loadLog()
+              void loadDecisions()
             }}
             disabled={loading}
           >
@@ -343,6 +395,117 @@ export default function DetectionStatsPage() {
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Почему объекты в кадре не стали событиями: причина на каждый отказ. */}
+      <div className="card" style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+          <h2 style={{ fontSize: 16, marginTop: 0 }}>{t('detectionStats.rejections')}</h2>
+          <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+            {t('detectionStats.rejectionsPeriod')}
+          </span>
+        </div>
+
+        <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', marginBottom: 16 }}>
+          <div className="stat-card">
+            <div className="stat-label">{t('detectionStats.accepted')}</div>
+            <div className="stat-value" style={{ color: 'var(--success)' }}>{decisions?.accepted ?? 0}</div>
+          </div>
+          <div className="stat-card">
+            <div className="stat-label">{t('detectionStats.rejectedTotal')}</div>
+            <div className="stat-value" style={{ color: 'var(--danger-text)' }}>{decisions?.rejected ?? 0}</div>
+          </div>
+          <div className="stat-card">
+            <div className="stat-label">{t('detectionStats.skippedTotal')}</div>
+            <div className="stat-value" style={{ color: 'var(--text-secondary)' }}>{decisions?.skipped ?? 0}</div>
+            <div className="stat-label">{t('detectionStats.skippedHint')}</div>
+          </div>
+        </div>
+
+        {(decisions?.by_reason.length ?? 0) > 0 && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
+            {decisions?.by_reason.map((item) => {
+              const total = decisions.rejected || 1
+              const share = Math.round((item.count / total) * 100)
+              return (
+                <span
+                  key={item.reason}
+                  title={`${item.reason}: ${item.count}`}
+                  style={{
+                    fontSize: 12,
+                    padding: '4px 10px',
+                    borderRadius: 6,
+                    background: 'rgba(255,59,92,0.10)',
+                    color: 'var(--danger-text)',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {reasonLabel(item.reason, t)} — {item.count} ({share}%)
+                </span>
+              )
+            })}
+          </div>
+        )}
+
+        {(decisions?.entries.length ?? 0) === 0 ? (
+          <p style={{ color: 'var(--text-secondary)', marginBottom: 0 }}>
+            {t('detectionStats.noRejections')}
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>{t('eventsPage.thTime')}</th>
+                  <th>{t('eventsPage.thCamera')}</th>
+                  <th>{t('eventsPage.thObject')}</th>
+                  <th>{t('eventsPage.thConfidence')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(decisions?.entries ?? []).slice(0, 25).map((d, i) => {
+                  const Icon = CLASS_ICONS[d.object_class] || Eye
+                  const isRejected = d.decision === 'rejected'
+                  return (
+                    <tr key={`${d.camera_id}-${d.timestamp}-${i}`}>
+                      <td style={{ whiteSpace: 'nowrap', fontSize: 13 }}>
+                        {new Date(d.timestamp).toLocaleTimeString()}
+                      </td>
+                      <td style={{ fontSize: 13 }}>{d.camera_id.slice(0, 8)}</td>
+                      <td>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <Icon size={15} style={{ color: isRejected ? 'var(--danger-text)' : 'var(--text-secondary)' }} />
+                          {d.object_class}
+                          {d.track_id !== undefined && (
+                            <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>ID:{d.track_id}</span>
+                          )}
+                        </span>
+                        {/* Причина — под объектом, а не в отдельной колонке:
+                            на узком экране отдельный столбец обрезался, а
+                            причина и есть ответ на главный вопрос страницы. */}
+                        <div
+                          style={{
+                            fontSize: 11,
+                            marginTop: 2,
+                            color: isRejected ? 'var(--danger-text)' : 'var(--text-secondary)',
+                          }}
+                          title={d.reason || ''}
+                        >
+                          {d.decision === 'rejected'
+                            ? reasonLabel(d.reason, t)
+                            : d.decision === 'accepted'
+                              ? t('detectionStats.decisionAccepted')
+                              : t('detectionStats.decisionSkipped')}
+                        </div>
+                      </td>
+                      <td>{Math.round(d.confidence * 100)}%</td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

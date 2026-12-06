@@ -287,3 +287,50 @@ if failures:
     print(f"ПРОВАЛЕНО: {len(failures)} — {failures}")
     raise SystemExit(1)
 print("Все тесты пройдены")
+
+# --- Причины отказа: журнал решений -------------------------------------
+#
+# Оператор видит в кадре машину, а события нет. Без причины это неотличимо
+# от поломки, поэтому каждый фильтр умеет назвать код отказа. Коды несут
+# числа: по ним видно, что именно менять в настройках.
+
+check("причина: мелкая рамка",
+      store.object_filter_reason(cfg_with(min_object_area=0.004), "person",
+                                 0.9, tiny, FW, FH).startswith("too_small:"))
+
+check("причина: слишком крупная рамка",
+      store.object_filter_reason(cfg_with(max_object_area=0.5), "person", 0.9,
+                                 {"x": 0, "y": 0, "w": 1900, "h": 1000},
+                                 FW, FH).startswith("too_large:"))
+
+check("причина: вытянутая рамка",
+      store.object_filter_reason(cfg_with(max_aspect_ratio=2.0), "person", 0.9,
+                                 {"x": 100, "y": 100, "w": 600, "h": 100},
+                                 FW, FH).startswith("aspect:"))
+
+check("причина: низкая уверенность",
+      store.object_filter_reason(cfg_with(min_confidence=0.6), "person", 0.42,
+                                 small, FW, FH).startswith("low_confidence:"))
+
+check("причина: класс не разрешён",
+      store.object_filter_reason(cfg_with(object_classes=["car"]), "person", 0.9,
+                                 small, FW, FH).startswith("class_not_allowed:"))
+
+check("причина: объект вне зоны",
+      store.object_filter_reason(
+          cfg_with(zone=[{"x": 0.0, "y": 0.0}, {"x": 0.2, "y": 0.0},
+                         {"x": 0.2, "y": 0.2}, {"x": 0.0, "y": 0.2}]),
+          "person", 0.9, small, FW, FH) == "outside_zone")
+
+check("причина: объект в чёрной зоне",
+      store.object_filter_reason(
+          cfg_with(ignore_zones=[[{"x": 0.0, "y": 0.0}, {"x": 1.0, "y": 0.0},
+                                  {"x": 1.0, "y": 1.0}, {"x": 0.0, "y": 1.0}]]),
+          "person", 0.9, small, FW, FH) == "ignore_zone")
+
+check("причина: объект прошёл фильтры — причины нет",
+      store.object_filter_reason(cfg_with(), "person", 0.9, small, FW, FH) == "")
+
+check("причина: тип object выключен",
+      store.should_report_reason(cfg_with(detect_types=["line"]), "person", 0.9,
+                                 small, FW, FH) == "objects_disabled")

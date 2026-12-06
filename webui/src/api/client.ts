@@ -3983,3 +3983,33 @@ export const detectionStatsAPI = {
   log: (limit = 50) =>
     api.get<{ entries: DetectionLogEntry[] }>('/stats/detection/log', { params: { limit } }),
 }
+
+/** Решение детектора по объекту кадра: принято, отклонено или пропущено. */
+export interface DetectionDecision {
+  camera_id: string
+  timestamp: string
+  object_class: string
+  track_id?: number
+  confidence: number
+  decision: 'accepted' | 'rejected' | 'skipped'
+  /** Код причины: too_small:0.0021<0.0040, cooldown:30s, episode_active… */
+  reason?: string
+}
+
+export interface DetectionDecisions {
+  entries: DetectionDecision[]
+  /** Сколько отказов на каждую причину за период (код без чисел). */
+  by_reason: { reason: string; count: number }[]
+  accepted: number
+  rejected: number
+  skipped: number
+  period_sec: number
+}
+
+/** Журнал решений: почему объект в кадре не стал событием. */
+export const detectionDecisionsAPI = {
+  list: (params?: { camera_id?: string; limit?: number; minutes?: number }) =>
+    api.get<DetectionDecisions>('/stats/detection/decisions', {
+      params: params ?? {},
+    }),
+}

@@ -261,6 +261,47 @@ class DetectionConfigStore:
         return self.passes_object_filters(cfg, obj_class, confidence, bbox,
                                           frame_w, frame_h)
 
+    def should_report_reason(self, cfg: DetectionConfig, obj_class: str,
+                             confidence: float, bbox: dict,
+                             frame_w: int, frame_h: int) -> str:
+        """Почему объект НЕ прошёл фильтры. Пустая строка — прошёл.
+
+        Отдельный вход нужен журналу решений: оператор видит в кадре машину,
+        а события нет, и без причины это неотличимо от поломки. Коды
+        короткие и стабильные — по ним же считается статистика отказов.
+        """
+        if not cfg.wants_objects:
+            return "objects_disabled"
+        return self.object_filter_reason(cfg, obj_class, confidence, bbox,
+                                         frame_w, frame_h)
+
+    def object_filter_reason(self, cfg: DetectionConfig, obj_class: str,
+                             confidence: float, bbox: dict,
+                             frame_w: int, frame_h: int) -> str:
+        """Причина отказа по проверкам «это вообще объект» (без wants_objects)."""
+        # Порог берём по классу, если он задан: у кошки и у человека
+        # одинаковое число даёт разное качество.
+        threshold = cfg.threshold_for(obj_class)
+        if confidence < threshold:
+            return f"low_confidence:{confidence:.2f}<{threshold:.2f}"
+        # Пустой список классов означает «ничего не искать» — так
+        # пользователь явно отключает обнаружение объектов.
+        if cfg.object_classes and obj_class not in cfg.object_classes:
+            return f"class_not_allowed:{obj_class}"
+        size_reason = self._size_reason(cfg, bbox, frame_w, frame_h)
+        if size_reason:
+            return size_reason
+
+        center = bbox_center(bbox, frame_w, frame_h)
+        # Белая зона: искать только внутри неё.
+        if cfg.zone and not point_in_polygon(center, cfg.zone):
+            return "outside_zone"
+        # Чёрные зоны: попал внутрь любой — объекта для нас нет.
+        for zone in cfg.ignore_zones:
+            if len(zone) >= 3 and point_in_polygon(center, zone):
+                return "ignore_zone"
+        return ""
+
     def passes_object_filters(self, cfg: DetectionConfig, obj_class: str,
                               confidence: float, bbox: dict,
                               frame_w: int, frame_h: int) -> bool:
@@ -312,21 +353,32 @@ class DetectionConfigStore:
         3. Форма близка к прямоугольной. Тени, столбы и отражения дают
            сильно вытянутые рамки, которые настоящими объектами не являются.
         """
+        return DetectionConfigStore._size_reason(cfg, bbox, frame_w, frame_h) == ""
+
+    @staticmethod
+    def _size_reason(cfg: DetectionConfig, bbox: dict, frame_w: int,
+                     frame_h: int) -> str:
+        """Причина отказа по размеру и форме рамки. Пустая строка — прошла.
+
+        Коды несут и числа: в журнале решений видно не только «слишком
+        мелко», но и насколько — по этому понятно, что менять в настройках.
+        """
         w = max(1, int(bbox.get("w", 0)))
         h = max(1, int(bbox.get("h", 0)))
         frame_area = max(1, frame_w * frame_h)
         area = (w * h) / frame_area
 
         if cfg.min_object_area > 0 and area < cfg.min_object_area:
-            return False
+            return f"too_small:{area:.4f}<{cfg.min_object_area:.4f}"
         if 0 < cfg.max_object_area < 1 and area > cfg.max_object_area:
-            return False
+            return f"too_large:{area:.3f}>{cfg.max_object_area:.3f}"
 
         if cfg.max_aspect_ratio > 0:
             long_side, short_side = max(w, h), max(1, min(w, h))
-            if long_side / short_side > cfg.max_aspect_ratio:
-                return False
-        return True
+            ratio = long_side / short_side
+            if ratio > cfg.max_aspect_ratio:
+                return f"aspect:{ratio:.1f}>{cfg.max_aspect_ratio:.1f}"
+        return ""
 
     # Горизонтальный/вертикальный объект, который стоит на месте, скорее
     # всего не цель, а предмет обстановки. Держим последнюю позицию и время,

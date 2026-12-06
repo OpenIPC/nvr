@@ -265,6 +265,36 @@ Accept: text/event-stream
 остальное — `object`. Оба запроса ограничены правами на камеры: события
 камер, недоступных пользователю, в ответ не попадают.
 
+### Почему объект не стал событием
+
+`GET /api/v1/stats/detection/decisions?camera_id=…&limit=100&minutes=60` —
+последние решения детектора и сводка отказов за период:
+
+```json
+{
+  "entries": [{"camera_id": "…", "timestamp": "…", "object_class": "truck",
+               "track_id": 13, "confidence": 0.31,
+               "decision": "rejected", "reason": "low_confidence:0.31<0.65"}],
+  "by_reason": [{"reason": "low_confidence", "count": 978},
+                {"reason": "class_not_allowed", "count": 211}],
+  "accepted": 1, "rejected": 1280, "skipped": 0,
+  "period_sec": 3600
+}
+```
+
+`decision` принимает три значения: `accepted` (объект стал событием),
+`rejected` (отклонён фильтром) и `skipped` — не отказ, а другой путь
+обработки (лицо и номер идут своим каналом, повторный кадр эпизода не
+пишется).
+
+Коды причин: `low_confidence`, `class_not_allowed`, `too_small`, `too_large`,
+`aspect`, `outside_zone`, `ignore_zone`, `static`, `cooldown`,
+`episode_active`, `recognition_channel`, `objects_disabled`. После двоеточия
+идут числа — фактическое значение и порог (`low_confidence:0.31<0.65`).
+
+Данные живут в памяти бэкенда (последние 300 решений на камеру): это картина
+«сейчас», а не история. Ответ ограничен правами на камеры.
+
 ### Несколько триггеров в одном событии
 
 У события и у записи архива есть массив `triggers` — все срабатывания, от

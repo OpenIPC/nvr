@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nvr/backend/internal/live"
 	"github.com/rs/zerolog/log"
 )
 
@@ -23,6 +24,9 @@ import (
 // искать нужную цифру среди чужих.
 type DetectionStatsHandler struct {
 	db *pgxpool.Pool
+	// decisions — последние решения детектора в памяти. nil допустим:
+	// страница статистики работает и без них, просто без причин отказов.
+	decisions *live.DecisionStore
 	// guard ограничивает статистику разрешёнными камерами: иначе оператор
 	// видел бы нагрузку по камерам, которых ему видеть нельзя.
 	guard *AccessGuard
@@ -36,6 +40,12 @@ func (h *DetectionStatsHandler) WithGuard(guard *AccessGuard) *DetectionStatsHan
 
 func NewDetectionStatsHandler(db *pgxpool.Pool) *DetectionStatsHandler {
 	return &DetectionStatsHandler{db: db}
+}
+
+// WithDecisions подключает хранилище решений детектора.
+func (h *DetectionStatsHandler) WithDecisions(store *live.DecisionStore) *DetectionStatsHandler {
+	h.decisions = store
+	return h
 }
 
 // kinds — типы срабатываний, по которым считается статистика. Порядок задаёт
@@ -435,4 +445,106 @@ func (h *DetectionStatsHandler) Log(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+// DecisionsResponse — последние решения детектора и сводка по причинам.
+type DecisionsResponse struct {
+	// Entries — последние решения, новые первыми.
+	Entries []live.Decision `json:"entries"`
+	// ByReason — сколько отказов пришлось на каждую причину за период.
+	ByReason []live.ReasonCount `json:"by_reason"`
+	// Accepted, Rejected, Skipped — итоги периода. skipped — не отказ, а
+	// другой путь обработки (лицо/номер идут своим каналом, повтор кадра
+	// эпизода не пишется).
+	Accepted int `json:"accepted"`
+	Rejected int `json:"rejected"`
+	Skipped  int `json:"skipped"`
+	// Period — за какой период считали причины, секунды.
+	Period int `json:"period_sec"`
+}
+
+// Decisions отдаёт журнал решений детектора: что прошло, что отклонено и
+// почему.
+//
+// Данные живут в памяти процесса (кольцевой буфер на камеру): это картина
+// «здесь и сейчас», а не история. За историей отказов нужно идти в журнал
+// контейнера детектора.
+//
+// Параметры запроса:
+//
+//	camera_id — одна камера; пусто — по всем доступным
+//	limit     — сколько решений вернуть (по умолчанию 100, максимум 500)
+//	minutes   — за какой период считать сводку причин (по умолчанию 60)
+func (h *DetectionStatsHandler) Decisions(w http.ResponseWriter, r *http.Request) {
+	if h.decisions == nil {
+		writeJSON(w, http.StatusOK, DecisionsResponse{Entries: []live.Decision{}, ByReason: []live.ReasonCount{}})
+		return
+	}
+
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	minutes, _ := strconv.Atoi(r.URL.Query().Get("minutes"))
+	if minutes <= 0 || minutes > 24*60 {
+		minutes = 60
+	}
+
+	cameraID := strings.TrimSpace(r.URL.Query().Get("camera_id"))
+	// Доступ к камерам проверяем и здесь: решения содержат имена классов и
+	// причины, по которым камера отбраковывает объекты — это такая же
+	// информация о камере, как события.
+	if cameraID != "" {
+		id, err := uuid.Parse(cameraID)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid camera_id"})
+			return
+		}
+		if h.guard != nil && !h.guard.Allows(r, id) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "camera is not accessible"})
+			return
+		}
+	} else if h.guard != nil {
+		allowed := allowedCameraFilter(r, h.guard)
+		if allowed != nil && len(allowed) == 0 {
+			// Камер не видно ни одной — решений тоже.
+			writeJSON(w, http.StatusOK, DecisionsResponse{Entries: []live.Decision{}, ByReason: []live.ReasonCount{}})
+			return
+		}
+	}
+
+	entries, reasons, accepted, rejected, skipped := h.decisions.Recent(
+		cameraID, time.Duration(minutes)*time.Minute, limit)
+
+	// Решения по недоступным камерам в ответ не попадают: фильтруем тем же
+	// списком, что и остальные запросы.
+	if cameraID == "" && h.guard != nil {
+		allowed := allowedCameraFilter(r, h.guard)
+		if allowed != nil {
+			permitted := make(map[string]bool, len(allowed))
+			for _, id := range allowed {
+				permitted[id.String()] = true
+			}
+			filtered := entries[:0]
+			for _, d := range entries {
+				if permitted[d.CameraID] {
+					filtered = append(filtered, d)
+				}
+			}
+			entries = filtered
+		}
+	}
+
+	if entries == nil {
+		entries = []live.Decision{}
+	}
+	if reasons == nil {
+		reasons = []live.ReasonCount{}
+	}
+
+	writeJSON(w, http.StatusOK, DecisionsResponse{
+		Entries:  entries,
+		ByReason: reasons,
+		Accepted: accepted,
+		Rejected: rejected,
+		Skipped:  skipped,
+		Period:   minutes * 60,
+	})
 }

@@ -158,6 +158,10 @@ func main() {
 	// Последние рамки кадра по камерам: наложение в просмотре рисуется
 	// по ним, а не по событиям (события пишутся эпизодами).
 	trackStore := live.NewTrackStore()
+	// Последние решения детектора: что прошло фильтры, что отклонено и
+	// почему. Нужны странице статистики — без них «камера видит машину,
+	// а события нет» неотличимо от поломки.
+	decisionStore := live.NewDecisionStore(300)
 
 	// NATS Detection Subscriber (сохраняет AI детекции в БД)
 	// Объявлен заранее: хранилище снимков появится после инициализации MinIO.
@@ -180,6 +184,7 @@ func main() {
 			detSubscriber = detSub
 			// Живые рамки кадра: наложение в просмотре рисуется по ним.
 			detSubscriber.WithTracks(trackStore)
+			detSubscriber.WithDecisions(decisionStore)
 		}
 	}
 
@@ -788,6 +793,7 @@ func main() {
 		ACSPlanSvc:       acsPlanSvc,
 		LiveHub:          liveHub,
 		TrackStore:       trackStore,
+		DecisionStore:    decisionStore,
 		SwitchSvc:        switchSvc,
 		CameraAPISvc:     cameraAPISvc,
 		FirmwareSvc:      firmwareSvc,

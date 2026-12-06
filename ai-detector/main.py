@@ -372,6 +372,14 @@ def build_plate_format(cfg) -> PlateFormat:
 # запасом. Одиночные срабатывания на текстурах не проходят.
 PLATE_CONFIRM_FRAMES = int(os.getenv("PLATE_CONFIRM_FRAMES", "2"))
 
+# Сколько решений по объектам кадра отдавать в журнал за один проход.
+#
+# Ограничение нужно, чтобы канал решений не превратился во второй поток
+# кадров: на шумной камере модель находит десятки рамок, и без предела
+# сообщения стали бы больше самих кадров. Отказы идут первыми — они и есть
+# то, ради чего журнал нужен.
+MAX_DECISIONS_PER_FRAME = int(os.getenv("DECISIONS_PER_FRAME", "12"))
+
 # Голоса по камерам: камера -> {номер: сколько кадров подряд он виден}.
 plate_votes: dict[str, dict[str, int]] = {}
 
@@ -871,6 +879,30 @@ async def main():
 
         logger.info(f"[{camera_id[:8]}] распознано {kind}: {len(probes)}")
 
+    async def publish_decisions(nc, camera_id, decisions, frame_size):
+        """Публикует решения по объектам кадра с причинами.
+
+        Зачем отдельный канал. В журнале событий видно только то, что
+        прошло фильтры. Оператор смотрит в кадр, видит машину и не
+        понимает, почему события нет: порог? зона? кулдаун? Раньше ответ
+        был только в журнале контейнера детектора, то есть недоступен из
+        интерфейса.
+
+        Тема: cameras.<id>.decisions. Payload — JSON, по решению на объект.
+        """
+        payload = {
+            "camera_id": camera_id,
+            "frame_w": frame_size[0] if frame_size else 0,
+            "frame_h": frame_size[1] if frame_size else 0,
+            "ts": round(time.time(), 3),
+            "decisions": decisions,
+        }
+        try:
+            await nc.publish(f"cameras.{camera_id}.decisions",
+                             json.dumps(payload).encode())
+        except Exception as e:
+            logger.debug(f"[{camera_id[:8]}] публикация решений: {e}")
+
     async def publish_tracks(nc, camera_id, raw_events, face_probes,
                              plate_probes, frame_size):
         """Публикует все рамки текущего кадра отдельным каналом.
@@ -1089,6 +1121,26 @@ async def main():
         # Применяем настройки камеры: классы, порог, зона, форма рамки,
         # неподвижность и пауза между событиями.
         events = []
+        # Решения этого кадра: что прошло, что отброшено и почему.
+        #
+        # Без них «камера видит машину, а события нет» неотличимо от
+        # поломки: оператору остаётся гадать, дело в пороге, зоне или
+        # кулдауне. Публикуем отдельным каналом, а не в журнал контейнера:
+        # решение, которое никто не читает в реальном времени, бесполезно.
+        decisions = []
+
+        def note(ev, decision, reason=""):
+            """Записывает решение по объекту кадра."""
+            if len(decisions) >= MAX_DECISIONS_PER_FRAME:
+                return
+            decisions.append({
+                "class": ev.get("object_class"),
+                "track_id": ev.get("track_id"),
+                "conf": round(float(ev.get("confidence") or 0.0), 3),
+                "decision": decision,
+                "reason": reason,
+            })
+
         if cfg is not None and img is not None:
             h, w = img.shape[:2]
 
@@ -1154,10 +1206,13 @@ async def main():
                     # двигался, а вторая машина за 30 с — это второе событие,
                     # а не повтор первого. Фильтры «это вообще объект»
                     # остаются: класс, порог, размер, форма, зона.
-                    if not config_store.passes_object_filters(
-                            cfg, ev["object_class"], ev["confidence"], ev["bbox"], w, h):
+                    line_reason = config_store.object_filter_reason(
+                        cfg, ev["object_class"], ev["confidence"], ev["bbox"], w, h)
+                    if line_reason:
+                        note(ev, "rejected", f"line:{line_reason}")
                         continue
                     ev["metadata"] = {"crossing": direction}
+                    note(ev, "accepted", f"line:{direction}")
                     events.append(ev)
                     # Пересечение — редкое и важное событие, поэтому пишем
                     # его отдельной строкой. Без неё работу линии можно было
@@ -1176,20 +1231,27 @@ async def main():
                 # object_class=plate/face без трека, хотя такие события
                 # публикуются отдельным каналом распознавания.
                 if ev.get("object_class") in RECOGNITION_CLASSES:
+                    # Лица и номера идут отдельным каналом распознавания:
+                    # это не отказ, а другой путь обработки.
+                    note(ev, "skipped", "recognition_channel")
                     continue
-                if not config_store.should_report(cfg, ev["object_class"],
-                                                  ev["confidence"], ev["bbox"], w, h):
+                report_reason = config_store.should_report_reason(
+                    cfg, ev["object_class"], ev["confidence"], ev["bbox"], w, h)
+                if report_reason:
+                    note(ev, "rejected", report_reason)
                     continue
                 # Неподвижный объект перестаём показывать: стул или тень не
                 # должны давать событие каждые несколько секунд.
                 if config_store.is_static(cfg, camera_id, ev["object_class"],
                                           ev["bbox"], w, h):
+                    note(ev, "rejected", "static")
                     continue
                 # Пауза камеры остаётся как жёсткий нижний предел: трекер
                 # иногда перевыдаёт track_id на каждом кадре, и тогда ключ
                 # эпизода меняется — без этой проверки событий стало бы
                 # больше, чем до эпизодов.
                 if config_store.in_cooldown(camera_id, ev["object_class"], cfg):
+                    note(ev, "rejected", f"cooldown:{cfg.cooldown_sec}s")
                     continue
                 # Эпизод вместо кадрового события: событие пишется только
                 # когда объект появился (или вернулся после долгого
@@ -1197,7 +1259,11 @@ async def main():
                 if not episodes.begin(camera_id, ev.get("track_id"),
                                       ev["object_class"], cfg.cooldown_sec,
                                       time.monotonic()):
+                    # Объект уже в эпизоде: событие по нему не пишется
+                    # повторно, пока он не ушёл из кадра.
+                    note(ev, "skipped", "episode_active")
                     continue
+                note(ev, "accepted", "episode_new")
                 events.append(ev)
 
         # dt_ms — это только детекция объектов (YOLO). Распознавание лиц и
@@ -1324,6 +1390,10 @@ async def main():
             # человека через кадр — почти никогда.
             await publish_tracks(nc, camera_id, raw_events, face_probes,
                                  plate_probes, frame_size)
+            # Решения по объектам кадра: что прошло и что отклонено, с
+            # причиной. Публикуем только когда есть что сказать.
+            if decisions:
+                await publish_decisions(nc, camera_id, decisions, frame_size)
 
             if events:
                 # Векторы кадров для поиска по смыслу. Считаем пакетом:

@@ -85,6 +85,10 @@ type DetectionSubscriber struct {
 	// tracks — последние рамки кадра по камерам. Из них рисуется наложение
 	// поверх видео: события пишутся эпизодами и для наложения не годятся.
 	tracks *live.TrackStore
+	// decisions — последние решения детектора: что прошло фильтры, что
+	// отклонено и почему. Без них «камера видит машину, а события нет»
+	// неотличимо от поломки.
+	decisions *live.DecisionStore
 }
 
 // CaptionSink принимает кадры событий на текстовое описание.
@@ -187,6 +191,16 @@ func (s *DetectionSubscriber) WithSavedSearch(matcher SavedSearchMatcher) *Detec
 // рамка появляется один раз за появление объекта, с задержкой.
 func (s *DetectionSubscriber) WithTracks(store *live.TrackStore) *DetectionSubscriber {
 	s.tracks = store
+	return s
+}
+
+// WithDecisions подключает хранилище решений детектора.
+//
+// Решение — это «что система сделала с объектом кадра»: приняла, отклонила
+// (и почему) или отдала другому каналу. Без них страница статистики может
+// рассказать только об успешных срабатываниях.
+func (s *DetectionSubscriber) WithDecisions(store *live.DecisionStore) *DetectionSubscriber {
+	s.decisions = store
 	return s
 }
 
@@ -325,6 +339,14 @@ func (s *DetectionSubscriber) Start(ctx context.Context) error {
 		log.Info().Msg("tracks subscriber started (cameras.*.tracks)")
 	}
 
+	// Решения детектора: почему объект в кадре не стал событием.
+	if s.decisions != nil {
+		if _, err := s.nc.Subscribe("cameras.*.decisions", s.saveDecisions); err != nil {
+			return err
+		}
+		log.Info().Msg("decisions subscriber started (cameras.*.decisions)")
+	}
+
 	return nil
 }
 
@@ -332,6 +354,49 @@ func (s *DetectionSubscriber) Start(ctx context.Context) error {
 //
 // Ошибки разбора только пишутся в журнал: рамки — украшение поверх видео,
 // и сбой в них не должен влиять ни на события, ни на запись.
+// saveDecisions разбирает решения детектора по объектам кадра.
+//
+// Ошибки только логируются: журнал решений — подсказка оператору, а не
+// условие работы детекции, и терять из-за него кадры нельзя.
+func (s *DetectionSubscriber) saveDecisions(msg *nats.Msg) {
+	var payload struct {
+		CameraID  string  `json:"camera_id"`
+		Timestamp float64 `json:"ts"`
+		Decisions []struct {
+			Class    string  `json:"class"`
+			TrackID  *int    `json:"track_id"`
+			Conf     float64 `json:"conf"`
+			Decision string  `json:"decision"`
+			Reason   string  `json:"reason"`
+		} `json:"decisions"`
+	}
+	if err := json.Unmarshal(msg.Data, &payload); err != nil {
+		log.Debug().Err(err).Msg("решения детектора: не разобраны")
+		return
+	}
+	if payload.CameraID == "" || len(payload.Decisions) == 0 {
+		return
+	}
+
+	at := time.Now()
+	if payload.Timestamp > 0 {
+		at = time.UnixMilli(int64(payload.Timestamp * 1000))
+	}
+	out := make([]live.Decision, 0, len(payload.Decisions))
+	for _, d := range payload.Decisions {
+		out = append(out, live.Decision{
+			CameraID: payload.CameraID,
+			Time:     at,
+			Class:    d.Class,
+			TrackID:  d.TrackID,
+			Conf:     d.Conf,
+			Decision: d.Decision,
+			Reason:   d.Reason,
+		})
+	}
+	s.decisions.Put(payload.CameraID, out)
+}
+
 func (s *DetectionSubscriber) saveTracks(msg *nats.Msg) {
 	var frame struct {
 		CameraID  string  `json:"camera_id"`
