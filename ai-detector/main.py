@@ -50,7 +50,12 @@ from detection_engines import (
     resolve_device as resolve_engine_device,
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+# Уровень задаётся переменной AI_LOG_LEVEL: при разборе «почему номер не
+# распознался» нужны отладочные строки (какой кадр отброшен и почему), а в
+# обычной работе они только забивают журнал.
+logging.basicConfig(
+    level=os.getenv("AI_LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("ai-detector")
 
 
