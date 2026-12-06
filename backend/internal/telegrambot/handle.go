@@ -87,6 +87,9 @@ func (b *Bot) reply(ctx context.Context, tg *notify.Telegram, token string, chat
 	botCfg := b.botSettings(ctx)
 
 	if botCfg.VoiceReply && b.tts != nil && strings.TrimSpace(text) != "" {
+		// «Записываю голосовое»: синтез занимает до нескольких секунд,
+		// и без индикатора человек успевает решить, что ответа не будет.
+		_ = tg.SendChatAction(ctx, token, formatChatID(chatID), "record_voice")
 		audio, err := b.tts.Speak(ctx, text, botCfg.Voice)
 		switch {
 		case err != nil:

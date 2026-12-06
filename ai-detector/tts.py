@@ -81,6 +81,15 @@ class SpeechSynthesizer:
                     trust_repo=True,
                 )
                 self._model = model
+                # Прогрев: первый синтез собирает графы torch и занимает
+                # секунды. Лучше потратить их на старте, чем заставлять
+                # первого спросившего ждать ответа.
+                try:
+                    model.apply_tts(text="проверка", speaker=self.voice,
+                                    sample_rate=self.sample_rate)
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("прогрев синтеза не удался: %s", e)
+
                 logger.info("синтез речи готов: %s", self.label)
                 self._loaded.set()
                 return True
