@@ -126,7 +126,18 @@ func (r *AudioRepo) ListWithMicrophone(ctx context.Context) ([]domain.AudioSetti
 // камере: {"speaker_enabled": true} отвечал 200, а чтение возвращало false).
 // Отдельный UPDATE читает значения после вставки и COALESCE применяет их к ним.
 func (r *AudioRepo) UpdateSettings(ctx context.Context, cameraID uuid.UUID, req domain.UpdateAudioSettingsRequest) (*domain.AudioSettings, error) {
-	if _, err := r.db.Exec(ctx,
+	// Вставка и обновление идут одной транзакцией: если обновление не удастся
+	// (отменили запрос, порвалась связь), строка с умолчаниями не останется
+	// в базе. Иначе PATCH вернул бы ошибку, а следующее чтение нашло бы
+	// «применённые» умолчания вместо присланных значений.
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin audio settings update: %w", err)
+	}
+	// После успешного Commit откат уже ничего не делает.
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx,
 		`INSERT INTO audio_settings (camera_id) VALUES ($1) ON CONFLICT (camera_id) DO NOTHING`,
 		cameraID,
 	); err != nil {
@@ -152,7 +163,7 @@ func (r *AudioRepo) UpdateSettings(ctx context.Context, cameraID uuid.UUID, req 
 		          speaker_enabled, speaker_codec, updated_at`
 
 	var s domain.AudioSettings
-	err := r.db.QueryRow(ctx, q,
+	err = tx.QueryRow(ctx, q,
 		cameraID, req.HasMicrophone, req.Enabled, req.Volume, req.SourceCodec,
 		req.Transcode, req.DetectAudio, req.AudioEvents, req.AudioThreshold,
 		req.SpeakerEnabled, req.SpeakerCodec,
@@ -163,6 +174,9 @@ func (r *AudioRepo) UpdateSettings(ctx context.Context, cameraID uuid.UUID, req 
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update audio settings: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit audio settings: %w", err)
 	}
 	if s.AudioEvents == nil {
 		s.AudioEvents = []string{}
