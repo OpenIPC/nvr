@@ -22,6 +22,7 @@ import (
 	"github.com/nvr/backend/internal/repository/postgres"
 	"github.com/nvr/backend/internal/service"
 	"github.com/nvr/backend/internal/sysinfo"
+	"github.com/nvr/backend/internal/telegrambot"
 	"github.com/nvr/backend/internal/tunnel"
 )
 
@@ -105,6 +106,10 @@ type RouterConfig struct {
 	// TelegramSpeaker — синтез речи для голосовых ответов бота. nil —
 	// бот отвечает текстом, и страница настроек честно это покажет.
 	TelegramSpeaker handlers.BotSpeaker
+	// TelegramBot — тот же помощник для мобильного чата. nil означает, что
+	// помощник не настроен: приложение получит понятный отказ, а не пустой
+	// экран.
+	TelegramBot *telegrambot.Bot
 	// SavedSearchSvc — сохранённые поиски и уведомления о совпадениях.
 	SavedSearchSvc *service.SavedSearchService
 	// AudioSvc обеспечивает звук с камер (транскодирование G.711 → AAC)
@@ -390,6 +395,30 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	tgBotH := handlers.NewTelegramBotHandler(settingsRepo)
 	if cfg.TelegramSpeaker != nil {
 		tgBotH = tgBotH.WithSpeaker(cfg.TelegramSpeaker)
+	}
+
+	// Чат с системой для мобильного приложения: те же ответы, что в
+	// Telegram, но по HTTP. Путь к файлу достаём по идентификатору, когда
+	// приложение просит его отдельным запросом.
+	recordPath := func(ctx context.Context, id uuid.UUID) (uuid.UUID, string, error) {
+		var cameraID uuid.UUID
+		var path string
+		err := cfg.DB.QueryRow(ctx,
+			`SELECT camera_id, file_path FROM recordings WHERE id = $1`, id).
+			Scan(&cameraID, &path)
+		return cameraID, path, err
+	}
+	snapshotPath := func(ctx context.Context, id uuid.UUID) (uuid.UUID, string, error) {
+		var cameraID uuid.UUID
+		var path string
+		err := cfg.DB.QueryRow(ctx,
+			`SELECT camera_id, snapshot_path FROM detection_events WHERE id = $1`, id).
+			Scan(&cameraID, &path)
+		return cameraID, path, err
+	}
+	assistantH := handlers.NewAssistantHandler(cfg.TelegramBot, cfg.StorageSvc, recordPath, snapshotPath)
+	if accessGuard != nil {
+		assistantH = assistantH.WithGuard(accessGuard)
 	}
 
 	notifyH := handlers.NewNotificationHandler(
@@ -754,6 +783,15 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// связи. Отдельно от уведомлений: у разговора свои правила
 			// (отвечать голосом, каким голосом, кому разрешено спрашивать),
 			// и сохранение одной страницы не должно затирать другую.
+			// Чат с системой из мобильного приложения: вопрос, озвучка
+			// ответа и файл, который помощник прислал.
+			r.Post("/assistant/ask", assistantH.Ask)
+			r.Post("/assistant/speech", assistantH.Speech)
+			// GET — для плеера: он умеет играть по адресу с заголовком
+			// авторизации, а POST ему недоступен.
+			r.Get("/assistant/speech", assistantH.Speech)
+			r.Get("/assistant/media/{kind}/{id}", assistantH.Media)
+
 			r.Get("/settings/telegram-bot", tgBotH.Get)
 			r.Patch("/settings/telegram-bot", tgBotH.Update)
 			r.Post("/settings/telegram-bot/test", tgBotH.Test)

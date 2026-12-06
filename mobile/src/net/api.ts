@@ -23,6 +23,7 @@ import type {
 import type { EventsPage } from '../events';
 import { t } from '../i18n';
 import type { SipLineInfo } from './sipClient';
+import type { AssistantAnswer } from './assistant';
 
 /**
  * Логин и пароль, сохранённые для автоматического повторного входа.
@@ -686,6 +687,28 @@ export class ApiClient {
    * приходит только с тем, что пользователю видно. Второй копии правила на
    * телефоне нет и не нужно.
    */
+  /**
+   * Вопрос помощнику: ответ и, если просили, файл с камеры.
+   *
+   * Таймаут длиннее обычного: ответ собирает языковая модель и зрячая
+   * модель описания кадра, а на процессоре это секунды.
+   */
+  async askAssistant(text: string): Promise<AssistantAnswer> {
+    const response = await this.http.post(
+      '/assistant/ask',
+      { text },
+      { timeout: 60000 },
+    );
+    if (response.status !== 200) {
+      throw toApiError(
+        response.status,
+        response.data,
+        new Error('помощник не ответил'),
+      );
+    }
+    return response.data as AssistantAnswer;
+  }
+
   async listEvents(params: {
     page?: number;
     pageSize?: number;

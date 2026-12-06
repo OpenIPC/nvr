@@ -13,6 +13,7 @@ const cameras = {
   calls: 'Звонки',
   events: 'События',
   search: 'Поиск',
+  assistant: 'Помощник',
   missed: 'Пропущенные',
   missedWithCount: 'Пропущенные · {{count}}',
   empty: 'Камер пока нет',

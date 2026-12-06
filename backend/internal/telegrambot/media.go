@@ -24,6 +24,7 @@ const maxVideoBytes = 45 << 20
 
 // clipRef — последняя запись камеры.
 type clipRef struct {
+	ID       uuid.UUID
 	Path     string
 	Start    time.Time
 	Duration float64
@@ -33,6 +34,7 @@ type clipRef struct {
 
 // snapshotRef — последний снимок события камеры.
 type snapshotRef struct {
+	ID      uuid.UUID
 	Path    string
 	Time    time.Time
 	Class   string
@@ -52,7 +54,7 @@ func (s *PGStore) LatestClip(ctx context.Context, cameraID uuid.UUID, since time
 	// Длительность считается из границ записи: отдельной колонки нет, а
 	// end_time - start_time — это и есть длина клипа.
 	err := s.db.QueryRow(ctx,
-		`SELECT file_path,
+		`SELECT id, file_path,
 		        start_time,
 		        EXTRACT(EPOCH FROM (end_time - start_time)),
 		        COALESCE(file_size, 0),
@@ -61,7 +63,7 @@ func (s *PGStore) LatestClip(ctx context.Context, cameraID uuid.UUID, since time
 		  WHERE camera_id = $1 AND start_time >= $2 AND COALESCE(file_path, '') <> ''
 		  ORDER BY start_time DESC
 		  LIMIT 1`, cameraID, since).
-		Scan(&c.Path, &c.Start, &c.Duration, &c.Size, &c.Trigger)
+		Scan(&c.ID, &c.Path, &c.Start, &c.Duration, &c.Size, &c.Trigger)
 	if err != nil {
 		// pgx.ErrNoRows — записей нет, это не ошибка.
 		if strings.Contains(err.Error(), "no rows") {
@@ -85,7 +87,7 @@ func (s *PGStore) LatestSnapshot(ctx context.Context, cameraID uuid.UUID, since 
 	// Подпись события лежит в отдельной таблице event_captions: у события
 	// её может не быть (модель ещё не описала кадр или подписи выключены).
 	err := s.db.QueryRow(ctx,
-		`SELECT e.snapshot_path,
+		`SELECT e.id, e.snapshot_path,
 		        e.timestamp,
 		        e.object_class,
 		        COALESCE(c.text, '')
@@ -95,7 +97,7 @@ func (s *PGStore) LatestSnapshot(ctx context.Context, cameraID uuid.UUID, since 
 		    AND COALESCE(e.snapshot_path, '') <> ''
 		  ORDER BY e.timestamp DESC
 		  LIMIT 1`, cameraID, since).
-		Scan(&snap.Path, &snap.Time, &snap.Class, &snap.Caption)
+		Scan(&snap.ID, &snap.Path, &snap.Time, &snap.Class, &snap.Caption)
 	if err != nil {
 		if strings.Contains(err.Error(), "no rows") {
 			return nil, nil
@@ -213,36 +215,55 @@ func stem(word string) string {
 	return ""
 }
 
-// mediaReply отвечает на просьбу прислать запись или снимок.
+// mediaPayload — готовый файл для отправки: в Telegram или в мобильный чат.
+type mediaPayload struct {
+	// Kind — "video" или "photo".
+	Kind string
+	Data []byte
+	// Caption — подпись: камера, время и описание кадра.
+	Caption string
+	// RecordingID или EventID — по ним файл можно запросить повторно
+	// (мобильный клиент качает его отдельным запросом).
+	RecordingID uuid.UUID
+	EventID     uuid.UUID
+	CameraName  string
+	When        time.Time
+}
+
+// mediaResult — итог разбора просьбы про медиа.
 //
-// handled=false означает, что это не просьба про медиа — пусть отвечает
-// обычный путь. Ошибки внутри уже отправлены человеку: возвращать их
-// наружу незачем, иначе он получит две подписи к одному вопросу.
-func (b *Bot) mediaReply(ctx context.Context, tg *notify.Telegram, token string, chatID int64, question string) bool {
+// Handled=false означает «это не просьба про медиа». Message заполняется,
+// когда файла нет: камера не названа, записи нет, файл не прочитался.
+// Разделение на Payload и Message позволяет и отправить в Telegram, и
+// вернуть в мобильный чат одно и то же решение.
+type mediaResult struct {
+	Handled bool
+	Payload *mediaPayload
+	Message string
+}
+
+// resolveMedia разбирает просьбу прислать запись или снимок.
+func (b *Bot) resolveMedia(ctx context.Context, question string) mediaResult {
 	if b.files == nil {
-		return false
+		return mediaResult{}
 	}
 
 	cameras, err := b.store.Cameras(ctx)
 	if err != nil {
-		return false
+		return mediaResult{}
 	}
 
 	intent, ok := parseMediaIntent(question, cameras)
 	if !ok {
-		return false
+		return mediaResult{}
 	}
 
-	id := formatChatID(chatID)
 	if intent.Camera == nil {
-		b.send(ctx, tg, token, chatID, b.cameraListHint(cameras))
-		return true
+		return mediaResult{Handled: true, Message: b.cameraListHint(cameras)}
 	}
 
 	cam := intent.Camera
 	since := time.Now().Add(-b.cfg.SummaryPeriod)
-
-	_ = tg.SendChatAction(ctx, token, id, "upload_video")
 
 	// Снимок нужен в любом случае: он и запасной вариант, и источник
 	// описания для видео.
@@ -260,48 +281,98 @@ func (b *Bot) mediaReply(ctx context.Context, tg *notify.Telegram, token string,
 		data, size, readErr := b.files.ReadStoredFile(ctx, clip.Path)
 		if readErr == nil && len(data) > 0 {
 			if size <= maxVideoBytes {
-				caption := b.mediaCaption(ctx, cam, clip.Start, clip.Duration, clip.Trigger, snap)
-				if err := tg.SendVideo(ctx, token, id, data, caption); err == nil {
-					log.Info().Str("camera", cam.Name).
-						Float64("seconds", clip.Duration).
-						Int64("bytes", size).
-						Msg("Telegram-бот: отправлено видео с камеры")
-					return true
-				} else {
-					log.Warn().Err(err).Msg("Telegram-бот: видео не отправилось")
-				}
-			} else {
-				b.send(ctx, tg, token, chatID, fmt.Sprintf(
-					"Запись с камеры «%s» весит %d МБ — Telegram столько не примет. Присылаю снимок.",
-					cam.Name, size>>20))
+				return mediaResult{Handled: true, Payload: &mediaPayload{
+					Kind:        "video",
+					Data:        data,
+					Caption:     b.mediaCaption(ctx, cam, clip.Start, clip.Duration, clip.Trigger, snap),
+					RecordingID: clip.ID,
+					CameraName:  cam.Name,
+					When:        clip.Start,
+				}}
 			}
+			// Клип больше лимита Telegram: снимок ниже, а причину скажем.
+			return mediaResult{Handled: true, Message: fmt.Sprintf(
+				"Запись с камеры «%s» весит %d МБ — столько не отправить. Присылаю снимок.",
+				cam.Name, size>>20), Payload: b.snapshotPayload(ctx, cam, snap, true)}
 		}
 	}
 
-	// Снимок: и когда видео не просили, и когда записи нет.
-	if snap != nil {
-		data, _, readErr := b.files.ReadStoredFile(ctx, snap.Path)
-		if readErr == nil && len(data) > 0 {
-			note := ""
-			if intent.Video {
-				// Просили видео, но записи нет. Без пояснения человек
-				// решит, что бот не понял, и будет просить снова.
-				note = "Записи за " + periodLabel(b.cfg.SummaryPeriod) +
-					" нет — это снимок последнего события."
-			}
-			caption := b.snapshotCaption(ctx, cam, snap, note)
-			if err := tg.SendPhoto(ctx, token, id, data, caption); err == nil {
-				log.Info().Str("camera", cam.Name).Msg("Telegram-бот: отправлен снимок")
-				return true
-			} else {
-				log.Warn().Err(err).Msg("Telegram-бот: снимок не отправился")
-			}
-		}
+	if p := b.snapshotPayload(ctx, cam, snap, intent.Video); p != nil {
+		return mediaResult{Handled: true, Payload: p}
 	}
 
-	b.send(ctx, tg, token, chatID, fmt.Sprintf(
+	return mediaResult{Handled: true, Message: fmt.Sprintf(
 		"За %s с камеры «%s» записей и снимков нет.",
-		periodLabel(b.cfg.SummaryPeriod), cam.Name))
+		periodLabel(b.cfg.SummaryPeriod), cam.Name)}
+}
+
+// snapshotPayload готовит снимок события, если он есть.
+func (b *Bot) snapshotPayload(ctx context.Context, cam *Camera, snap *snapshotRef, askedVideo bool) *mediaPayload {
+	if snap == nil {
+		return nil
+	}
+	data, _, err := b.files.ReadStoredFile(ctx, snap.Path)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+
+	note := ""
+	if askedVideo {
+		// Просили видео, но записи нет. Без пояснения человек решит, что
+		// бот не понял, и будет просить снова.
+		note = "Записи за " + periodLabel(b.cfg.SummaryPeriod) +
+			" нет — это снимок последнего события."
+	}
+
+	return &mediaPayload{
+		Kind:       "photo",
+		Data:       data,
+		Caption:    b.snapshotCaption(ctx, cam, snap, note),
+		EventID:    snap.ID,
+		CameraName: cam.Name,
+		When:       snap.Time,
+	}
+}
+
+// mediaReply отвечает на просьбу прислать запись или снимок в Telegram.
+//
+// handled=false означает, что это не просьба про медиа — пусть отвечает
+// обычный путь. Ошибки внутри уже отправлены человеку: возвращать их
+// наружу незачем, иначе он получит две подписи к одному вопросу.
+func (b *Bot) mediaReply(ctx context.Context, tg *notify.Telegram, token string, chatID int64, question string) bool {
+	result := b.resolveMedia(ctx, question)
+	if !result.Handled {
+		return false
+	}
+
+	id := formatChatID(chatID)
+
+	if result.Message != "" {
+		b.send(ctx, tg, token, chatID, escapeKeepTags(result.Message))
+	}
+
+	payload := result.Payload
+	if payload == nil {
+		return true
+	}
+
+	_ = tg.SendChatAction(ctx, token, id, "upload_video")
+
+	var err error
+	switch payload.Kind {
+	case "video":
+		err = tg.SendVideo(ctx, token, id, payload.Data, payload.Caption)
+	case "photo":
+		err = tg.SendPhoto(ctx, token, id, payload.Data, payload.Caption)
+	}
+	if err != nil {
+		log.Warn().Err(err).Str("kind", payload.Kind).Msg("Telegram-бот: медиа не отправилось")
+		return true
+	}
+
+	log.Info().Str("camera", payload.CameraName).Str("kind", payload.Kind).
+		Int64("bytes", int64(len(payload.Data))).
+		Msg("Telegram-бот: отправлено медиа")
 	return true
 }
 

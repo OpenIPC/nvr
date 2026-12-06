@@ -19,6 +19,7 @@ import net from './net';
 import sip from './sip';
 import tv from './tv';
 import cameraSettings from './cameraSettings';
+import assistant from './assistant';
 
 /** Все строки языка 'ru': по одной группе на экран или модуль. */
 const ru = {
@@ -43,6 +44,7 @@ const ru = {
   sip,
   tv,
   cameraSettings,
+  assistant,
 };
 
 export default ru;

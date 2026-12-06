@@ -740,6 +740,9 @@ func main() {
 	// настроек для кнопки «проверить голосом». Пусто — проверка отправит
 	// текст, и страница так и скажет.
 	var tgSpeaker telegrambot.Speaker
+	// Бот нужен и странице настроек, и чату в мобильном приложении:
+	// логика ответа у них общая.
+	var tgBot *telegrambot.Bot
 
 	if cfg.TelegramBotEnabled {
 		// Модель может быть не настроена: тогда бот отвечает готовой
@@ -773,7 +776,7 @@ func main() {
 			}
 		}
 
-		tgBot := telegrambot.New(telegrambot.Config{
+		tgBot = telegrambot.New(telegrambot.Config{
 			PollTimeout:     cfg.TelegramBotPollTimeout,
 			AllowedChats:    cfg.TelegramBotChats,
 			MaxVoiceSeconds: cfg.TelegramBotMaxVoiceSec,
@@ -877,6 +880,7 @@ func main() {
 		Embedder:         embedder,
 		FaceEmbedder:     faceEmbedder,
 		TelegramSpeaker:  tgSpeaker,
+		TelegramBot:      tgBot,
 		LLM:              llmClient,
 		SavedSearchSvc:   savedSearchSvc,
 		Go2rtcAPI:        cfg.Go2rtcAPI,

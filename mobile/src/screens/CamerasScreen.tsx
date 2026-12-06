@@ -201,6 +201,7 @@ export default function CamerasScreen({
   onOpenMissed,
   onOpenEvents,
   onOpenSearch,
+  onOpenAssistant,
 }: {
   onOpenCamera: (camera: Camera) => void;
   onOpenArchive: () => void;
@@ -215,6 +216,8 @@ export default function CamerasScreen({
   onOpenEvents: () => void;
   /** Поиск по архиву: фраза словами, лица и номера. */
   onOpenSearch: () => void;
+  /** Открыть чат с помощником. */
+  onOpenAssistant: () => void;
 }) {
   const { t } = useTranslation();
   const { client, current, token } = useApp();
@@ -316,6 +319,12 @@ export default function CamerasScreen({
               на вопрос «что было», просто разными способами. */}
           <Pressable style={styles.archiveButton} onPress={onOpenSearch}>
             <Text style={styles.archiveButtonText}>{t('cameras.search')}</Text>
+          </Pressable>
+          {/* Помощник — рядом с поиском: оба отвечают на вопрос «что
+              было», только поиск показывает кадры, а помощник
+              рассказывает словами. */}
+          <Pressable style={styles.archiveButton} onPress={onOpenAssistant}>
+            <Text style={styles.archiveButtonText}>{t('cameras.assistant')}</Text>
           </Pressable>
           <Pressable style={styles.archiveButton} onPress={onOpenMissed}>
             <Text

@@ -26,6 +26,7 @@ import CallsScreen from './src/screens/CallsScreen';
 import MissedCallsScreen from './src/screens/MissedCallsScreen';
 import EventsScreen from './src/screens/EventsScreen';
 import SearchScreen from './src/screens/SearchScreen';
+import AssistantScreen from './src/screens/AssistantScreen';
 import CallOverlay from './src/screens/CallOverlay';
 import TvApp from './src/tv/TvApp';
 import { isTelevision } from './src/tv/device';
@@ -51,6 +52,7 @@ type Route =
   | { name: 'calls' }
   | { name: 'missed' }
   | { name: 'search' }
+  | { name: 'assistant' }
   | { name: 'events' };
 
 function Router() {
@@ -192,6 +194,11 @@ function Router() {
       // а не поле в архиве: ответ — это кадры событий, а не список файлов.
       return <SearchScreen onBack={() => setRoute({ name: 'cameras' })} />;
 
+    case 'assistant':
+      // Разговор с системой: тот же помощник, что в Telegram, но внутри
+      // приложения — с озвучкой ответа и показом присланных файлов.
+      return <AssistantScreen onBack={() => setRoute({ name: 'cameras' })} />;
+
     case 'cameras':
     default:
       return (
@@ -203,6 +210,7 @@ function Router() {
           onOpenMissed={() => setRoute({ name: 'missed' })}
           onOpenEvents={() => setRoute({ name: 'events' })}
           onOpenSearch={() => setRoute({ name: 'search' })}
+          onOpenAssistant={() => setRoute({ name: 'assistant' })}
           onOpenServers={() => setRoute({ name: 'servers' })}
         />
       );

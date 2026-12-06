@@ -111,6 +111,9 @@ var routeRules = []Rule{
 	// право то же, что и на настройки сервера.
 	{Prefix: "/api/v1/config", Perm: domain.PermSettingsManage},
 	{Prefix: "/api/v1/notifications/register", Perm: ""},
+	// Чат с системой: вопрос и присланные записи — это события и архив,
+	// поэтому право то же, что на их просмотр.
+	{Prefix: "/api/v1/assistant", Perm: domain.PermEventsView},
 	{Prefix: "/api/v1/notifications/devices", Perm: domain.PermSettingsManage},
 	{Prefix: "/api/v1/notifications", Perm: domain.PermSettingsManage},
 	{Prefix: "/api/v1/webhooks", Perm: domain.PermSettingsManage},
