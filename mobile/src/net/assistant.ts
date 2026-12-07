@@ -20,10 +20,37 @@ export interface AssistantMedia {
   event_id?: string;
 }
 
+/**
+ * Разобранная задача наблюдения.
+ *
+ * Сервер возвращает её, когда человек попросил сообщать о событии
+ * («сообщи, когда увидишь номер 132»). Приложение показывает карточку,
+ * а после согласия отправляет её на POST /watch-tasks. Адресат не
+ * передаётся: сервер подставляет владельца токена.
+ */
+export interface WatchProposal {
+  title: string;
+  source_text: string;
+  summary: string;
+  detection_kinds: string[];
+  object_classes: string[];
+  colors: string[];
+  camera_ids: string[];
+  person_names: string[];
+  face_ids: string[];
+  match_types: string[];
+  plate_patterns: { mode: string; value: string }[];
+  cooldown_minutes: number;
+  once: boolean;
+  expires_at?: string;
+}
+
 /** Ответ помощника. */
 export interface AssistantAnswer {
   text: string;
   media?: AssistantMedia;
+  /** Задача наблюдения, ждущая подтверждения. */
+  proposal?: WatchProposal;
 }
 
 /**

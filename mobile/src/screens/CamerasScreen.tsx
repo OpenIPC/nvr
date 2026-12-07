@@ -202,6 +202,7 @@ export default function CamerasScreen({
   onOpenEvents,
   onOpenSearch,
   onOpenAssistant,
+  onOpenWatch,
 }: {
   onOpenCamera: (camera: Camera) => void;
   onOpenArchive: () => void;
@@ -216,6 +217,8 @@ export default function CamerasScreen({
   onOpenEvents: () => void;
   /** Поиск по архиву: фраза словами, лица и номера. */
   onOpenSearch: () => void;
+  /** Наблюдение: задачи, поставленные словами, и их выключение. */
+  onOpenWatch: () => void;
   /** Открыть чат с помощником. */
   onOpenAssistant: () => void;
 }) {
@@ -325,6 +328,11 @@ export default function CamerasScreen({
               рассказывает словами. */}
           <Pressable style={styles.archiveButton} onPress={onOpenAssistant}>
             <Text style={styles.archiveButtonText}>{t('cameras.assistant')}</Text>
+          </Pressable>
+          {/* Наблюдение рядом с помощником: задача ставится словами там,
+              а здесь её видно и можно выключить, не вспоминая фразу. */}
+          <Pressable style={styles.archiveButton} onPress={onOpenWatch}>
+            <Text style={styles.archiveButtonText}>{t('cameras.watch')}</Text>
           </Pressable>
           <Pressable style={styles.archiveButton} onPress={onOpenMissed}>
             <Text

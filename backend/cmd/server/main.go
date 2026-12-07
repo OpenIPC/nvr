@@ -37,6 +37,7 @@ import (
 	"github.com/nvr/backend/internal/sysinfo"
 	"github.com/nvr/backend/internal/telegrambot"
 	"github.com/nvr/backend/internal/tunnel"
+	"github.com/nvr/backend/internal/watcher"
 	"github.com/nvr/backend/pkg/logger"
 	"github.com/rs/zerolog/log"
 )
@@ -370,6 +371,11 @@ func main() {
 	// поэтому проверка на каждом событии почти ничего не стоит.
 	savedSearchSvc := service.NewSavedSearchService(db)
 
+	// Задачи наблюдения: «сообщи мне, когда увидишь номер 132». Доставка
+	// идёт по адресу из задачи, а не в общий канал, поэтому здесь же
+	// подключается доставщик.
+	watchSvc := watcher.NewService(db).WithDeliverer(watchDeliverer{notifier: notifier})
+
 	if detSubscriber != nil {
 		detSubscriber.WithRecording(recordingMgr)
 		detSubscriber.WithNotifier(notifierAdapter{svc: notifier})
@@ -378,6 +384,8 @@ func main() {
 		// следующем обновлении страницы.
 		detSubscriber.WithLive(liveHub)
 		detSubscriber.WithSavedSearch(service.SavedSearchAdapter{Service: savedSearchSvc})
+		// Задачи наблюдения проверяются на том же событии, что и поиски.
+		detSubscriber.WithWatch(watchAdapter{svc: watchSvc})
 	}
 
 	// Съёмка по событиям доступа: подключаем камеры, хранилище и запись.
@@ -710,6 +718,8 @@ func main() {
 	// только по точным признакам.
 	if embedder != nil {
 		savedSearchSvc.WithEmbedder(embedder)
+		// Смысловые задачи наблюдения считают вектор текста той же моделью.
+		watchSvc.WithEmbedder(embedder)
 	}
 
 	// Разбор запросов к архиву языковой моделью. Она живёт отдельным
@@ -776,11 +786,20 @@ func main() {
 			}
 		}
 
+		// Одно хранилище на сводку и на справочник лиц: второй экземпляр
+		// того же репозитория был бы лишним.
+		botStore := telegrambot.NewPGStore(db)
 		tgBot = telegrambot.New(telegrambot.Config{
 			PollTimeout:     cfg.TelegramBotPollTimeout,
 			AllowedChats:    cfg.TelegramBotChats,
 			MaxVoiceSeconds: cfg.TelegramBotMaxVoiceSec,
-		}, detectionSettingsRepo, telegrambot.NewPGStore(db), transcriber, tgSpeaker, answerer)
+		}, detectionSettingsRepo, botStore, transcriber, tgSpeaker, answerer).
+			// Задачи наблюдения создаются словами: «сообщи, когда...».
+			WithWatch(watchSvc, botStore)
+		if llmClient != nil {
+			// Модель разбирает фразы, которые не разобрать по словам.
+			tgBot.WithWatchPlanner(llmClient)
+		}
 
 		// Записи и снимки по запросу: «пришли видео с курятника».
 		// Хранилище знает и локальные пути, и MinIO; описание кадра даёт
@@ -883,6 +902,7 @@ func main() {
 		TelegramBot:      tgBot,
 		LLM:              llmClient,
 		SavedSearchSvc:   savedSearchSvc,
+		WatchSvc:         watchSvc,
 		Go2rtcAPI:        cfg.Go2rtcAPI,
 		Go2rtcPublicHost: cfg.Go2rtcPublicHost,
 		Scanner:          scanner,

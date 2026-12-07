@@ -24,6 +24,7 @@ import (
 	"github.com/nvr/backend/internal/sysinfo"
 	"github.com/nvr/backend/internal/telegrambot"
 	"github.com/nvr/backend/internal/tunnel"
+	"github.com/nvr/backend/internal/watcher"
 )
 
 type RouterConfig struct {
@@ -112,6 +113,9 @@ type RouterConfig struct {
 	TelegramBot *telegrambot.Bot
 	// SavedSearchSvc — сохранённые поиски и уведомления о совпадениях.
 	SavedSearchSvc *service.SavedSearchService
+	// WatchSvc — задачи наблюдения: адресные подписки «сообщи мне, если...».
+	// nil допустим: раздел просто не работает, остальная система — работает.
+	WatchSvc *watcher.Service
 	// AudioSvc обеспечивает звук с камер (транскодирование G.711 → AAC)
 	AudioSvc *service.AudioService
 	// HealthSvc собирает показатели здоровья камер OpenIPC (Majestic)
@@ -318,6 +322,8 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	archiveH := handlers.NewArchiveSearchHandler(cfg.DB, cfg.Embedder).WithLLM(cfg.LLM)
 	// Сохранённые поиски: критерии и уведомления о совпадениях.
 	savedH := handlers.NewSavedSearchHandler(cfg.SavedSearchSvc)
+	// Задачи наблюдения: адресные подписки на события, создаваемые словами.
+	watchH := handlers.NewWatchTaskHandler(cfg.WatchSvc)
 
 	// Проверка доступа к объектам — одна на все обработчики, которые
 	// показывают камеру, её поток, её записи или контроллер СКУД.
@@ -939,6 +945,13 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Post("/archive/saved-searches", savedH.Create)
 			r.Patch("/archive/saved-searches/{id}", savedH.Update)
 			r.Delete("/archive/saved-searches/{id}", savedH.Delete)
+
+			// Задачи наблюдения: «сообщи мне, когда увидишь номер 132».
+			// Адресные подписки, поэтому живут отдельно от поисков по архиву.
+			r.Get("/watch-tasks", watchH.List)
+			r.Post("/watch-tasks", watchH.Create)
+			r.Patch("/watch-tasks/{id}", watchH.Update)
+			r.Delete("/watch-tasks/{id}", watchH.Delete)
 
 			// СКУД
 			r.Get("/acs/controllers", acsH.ListControllers)

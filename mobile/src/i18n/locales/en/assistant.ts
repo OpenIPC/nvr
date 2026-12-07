@@ -12,6 +12,11 @@ const assistant = {
   micDenied: 'No microphone access: allow it in the phone settings',
   micFailed: 'Could not start recording',
   example3: 'Send a photo from the chicken coop camera',
+  watchTitle: 'Watch task',
+  watchCreate: 'Create task',
+  watchCancel: 'Cancel',
+  watchCreated: 'Task created: I will report when it matches',
+  watchFailed: 'Could not create the task',
 };
 
 export default assistant;

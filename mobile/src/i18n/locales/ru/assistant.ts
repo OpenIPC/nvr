@@ -12,6 +12,11 @@ const assistant = {
   micDenied: 'Нет доступа к микрофону: разрешите его в настройках телефона',
   micFailed: 'Не удалось начать запись',
   example3: 'Пришли фото с камеры на курятнике',
+  watchTitle: 'Задача наблюдения',
+  watchCreate: 'Создать задачу',
+  watchCancel: 'Отмена',
+  watchCreated: 'Задача создана: сообщу, когда совпадёт',
+  watchFailed: 'Не удалось создать задачу',
 };
 
 export default assistant;

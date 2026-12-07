@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/nvr/backend/internal/api/middleware"
 	"github.com/nvr/backend/internal/telegrambot"
 )
 
@@ -83,7 +84,7 @@ func (h *AssistantHandler) Ask(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 
-	answer := h.bot.AnswerForClient(ctx, text)
+	answer := h.bot.AnswerForClientAs(ctx, text, assistantUserID(r))
 	writeJSON(w, http.StatusOK, answer)
 }
 
@@ -192,11 +193,12 @@ func (h *AssistantHandler) Voice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	answer := h.bot.AnswerForClient(ctx, transcript)
+	answer := h.bot.AnswerForClientAs(ctx, transcript, assistantUserID(r))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"transcript": transcript,
 		"text":       answer.Text,
 		"media":      answer.Media,
+		"proposal":   answer.Proposal,
 	})
 }
 
@@ -275,6 +277,18 @@ func (h *AssistantHandler) Media(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentTypeFor(path))
 	_, _ = w.Write(data)
+}
+
+// assistantUserID достаёт пользователя из токена.
+//
+// Нужен задачам наблюдения: адресат в приложении — это учётная запись,
+// а не чат. Без пользователя (старый клиент) помощник отвечает как раньше,
+// но поставить задачу не сможет.
+func assistantUserID(r *http.Request) uuid.UUID {
+	if user := middleware.UserFromContext(r.Context()); user != nil {
+		return user.ID
+	}
+	return uuid.Nil
 }
 
 // contentTypeFor угадывает тип по расширению.

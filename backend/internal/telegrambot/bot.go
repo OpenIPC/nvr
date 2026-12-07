@@ -27,6 +27,7 @@ import (
 
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/notify"
+	"github.com/nvr/backend/internal/watcher"
 )
 
 // Settings отдаёт настройки: из настроек уведомлений берётся токен бота,
@@ -71,6 +72,31 @@ type Answerer interface {
 	// extraPrompt — дополнительные указания из настроек («называй камеры
 	// так же, как охрана»). Пустая строка означает встроенную инструкцию.
 	Answer(ctx context.Context, question, contextText, extraPrompt string) (string, error)
+}
+
+// FaceRef — человек из справочника лиц.
+//
+// Боту нужны имя и идентификатор: имя человек назвал словами, а задача
+// должна пережить переименование и слияние дублей, поэтому храним оба.
+type FaceRef struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// FaceBook отдаёт справочник лиц для разрешения имён.
+//
+// Может быть nil: тогда задача «сообщи о человеке Катя» не сможет найти
+// идентификатор и останется только с именем — это хуже, но не ошибка.
+type FaceBook interface {
+	KnownFaces(ctx context.Context) ([]FaceRef, error)
+}
+
+// WatchPlanner разбирает фразу в намерение задачи наблюдения.
+//
+// Может быть nil: тогда работает разбор по словам, и простые фразы
+// («номер 132», «Катя») всё равно понимаются.
+type WatchPlanner interface {
+	ParseWatch(ctx context.Context, text string) (*watcher.Intent, error)
 }
 
 // Camera — камера в сводке.
@@ -158,6 +184,18 @@ type Bot struct {
 	captioner    Captioner
 	captionModel string
 
+	// watch, planner и faces — задачи наблюдения. Могут быть nil: тогда
+	// разговор работает как раньше, без постановки задач словами.
+	watch   *watcher.Service
+	planner WatchPlanner
+	faces   FaceBook
+	// pending — задачи, ждущие подтверждения «да/нет» в конкретном чате.
+	// Хранится в памяти: перезапуск бота теряет необязанное состояние,
+	// и человек просто повторит фразу — это лучше, чем неверно записать
+	// задачу после сбоя.
+	pendingMu sync.Mutex
+	pending   map[int64]pendingWatch
+
 	// botCfg — настройки, прочитанные циклом опроса. Кэш на один-два
 	// десятка секунд: читать базу на каждое сообщение незачем, а
 	// перезапускать контейнер после правки в интерфейсе — тем более.
@@ -193,7 +231,23 @@ func New(cfg Config, settings Settings, store Store, asr Transcriber, tts Speake
 	if cfg.ReplyLimit <= 0 {
 		cfg.ReplyLimit = 3500
 	}
-	return &Bot{cfg: cfg, settings: settings, store: store, asr: asr, tts: tts, llm: llm}
+	return &Bot{
+		cfg: cfg, settings: settings, store: store, asr: asr, tts: tts, llm: llm,
+		pending: make(map[int64]pendingWatch),
+	}
+}
+
+// WithWatch подключает задачи наблюдения и справочник лиц.
+func (b *Bot) WithWatch(svc *watcher.Service, faces FaceBook) *Bot {
+	b.watch = svc
+	b.faces = faces
+	return b
+}
+
+// WithWatchPlanner подключает разбор фразы языковой моделью.
+func (b *Bot) WithWatchPlanner(p WatchPlanner) *Bot {
+	b.planner = p
+	return b
 }
 
 // botSettings возвращает настройки бота: из кэша опроса, а если его ещё

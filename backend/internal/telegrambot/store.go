@@ -22,6 +22,36 @@ func NewPGStore(db *pgxpool.Pool) *PGStore {
 	return &PGStore{db: db}
 }
 
+// KnownFaces возвращает справочник лиц для разрешения имён в задачах.
+//
+// Берём только включённые записи: выключенное лицо в распознавании не
+// участвует, и подписка на него никогда бы не сработала.
+func (s *PGStore) KnownFaces(ctx context.Context) ([]FaceRef, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("база недоступна")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	rows, err := s.db.Query(ctx,
+		`SELECT id, name FROM known_faces WHERE enabled ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []FaceRef
+	for rows.Next() {
+		var f FaceRef
+		if err := rows.Scan(&f.ID, &f.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // Cameras возвращает камеры в порядке имени.
 func (s *PGStore) Cameras(ctx context.Context) ([]Camera, error) {
 	if s == nil || s.db == nil {

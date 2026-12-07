@@ -14,6 +14,7 @@ const cameras = {
   events: 'Events',
   search: 'Search',
   assistant: 'Assistant',
+  watch: 'Watch',
   missed: 'Missed',
   missedWithCount: 'Missed · {{count}}',
   empty: 'No cameras yet',

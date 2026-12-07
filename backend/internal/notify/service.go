@@ -56,6 +56,9 @@ type Service struct {
 	// с постбуфером, поэтому событие и файл приходят в разное время.
 	pendingMu sync.Mutex
 	pending   map[string]pendingEvent
+	// pendingWatch — адресные уведомления задач наблюдения, ждущие клип.
+	// Отдельно от pending: у них свой получатель и свой текст.
+	pendingWatch map[string]pendingWatchAlert
 
 	// fcm и devices — канал push в мобильное приложение. Могут быть nil:
 	// установка работает и без приложения, и это штатное состояние.
@@ -84,11 +87,12 @@ const clipWaitTimeout = 90 * time.Second
 // NewService собирает сервис уведомлений.
 func NewService(settings SettingsSource, files FileReader, logger Logger) *Service {
 	return &Service{
-		settings: settings,
-		files:    files,
-		logger:   logger,
-		clients:  make(map[string]*Telegram),
-		pending:  make(map[string]pendingEvent),
+		settings:     settings,
+		files:        files,
+		logger:       logger,
+		clients:      make(map[string]*Telegram),
+		pending:      make(map[string]pendingEvent),
+		pendingWatch: make(map[string]pendingWatchAlert),
 		// Больше 8 одновременных отправок не нужно: мессенджеры ограничивают
 		// частоту, а очередь защищает от роста памяти при всплеске событий.
 		queue: make(chan struct{}, 8),
@@ -253,11 +257,26 @@ func (s *Service) AttachClip(cameraID uuid.UUID, eventTime time.Time, clipPath s
 			delete(s.pending, k)
 		}
 	}
+	// Задачи наблюдения ждут тот же клип, но отправляются адресно.
+	// Снимок в этом сообщении не повторяем: он уже ушёл сразу после события.
+	var matchedWatch []pendingWatchAlert
+	for k, p := range s.pendingWatch {
+		if p.alert.CameraID == cameraID && p.alert.Time.Equal(eventTime) {
+			matchedWatch = append(matchedWatch, p)
+			delete(s.pendingWatch, k)
+		}
+	}
 	s.pendingMu.Unlock()
 
 	for _, p := range matched {
 		p.event.ClipPath = clipPath
 		go s.send(context.Background(), p.event)
+	}
+	for _, p := range matchedWatch {
+		alert := p.alert
+		alert.ClipPath = clipPath
+		alert.SendSnapshot = false
+		go s.SendWatchAlert(context.Background(), alert)
 	}
 }
 

@@ -79,6 +79,9 @@ type DetectionSubscriber struct {
 	// savedSearch — сохранённые поиски: совпало событие — уходит отдельное
 	// уведомление. nil допустим: поиски могут быть не настроены.
 	savedSearch SavedSearchMatcher
+	// watch — задачи наблюдения: адресные подписки «сообщи мне, если...».
+	// nil допустим: задач может не быть вовсе.
+	watch WatchObserver
 	// captioner — описания событий зрячей моделью. nil допустим: подписи
 	// выключены, и событие сохраняется без описания.
 	captioner CaptionSink
@@ -132,6 +135,52 @@ type SavedSearchMatcher interface {
 	MarkTriggered(ctx context.Context, id uuid.UUID)
 }
 
+// WatchEvent — событие для задач наблюдения.
+//
+// Отдельный тип, а не SavedSearchMatch: подписке нужно знать, КТО или ЧТО
+// попал в кадр (лицо, номер, все триггеры сразу), а не только то, что
+// событие было. Пакет nats не должен зависеть от пакета наблюдений,
+// поэтому перевод делает адаптер рядом с точкой сборки.
+type WatchEvent struct {
+	EventID     uuid.UUID
+	CameraID    uuid.UUID
+	CameraName  string
+	ObjectClass string
+	Color       string
+	Kind        string
+	// TriggerType и TriggerDetail — главное срабатывание.
+	TriggerType   string
+	TriggerDetail string
+	MatchedName   string
+	MatchedID     uuid.UUID
+	// MatchType — результат справочника: unknown, known, blocked.
+	MatchType string
+	// PlateText — сырой номер от OCR: в триггере он бывает подписан
+	// («неизвестный: А123ВС»), а сравнивать нужно сам знак.
+	PlateText      string
+	Triggers       []WatchTrigger
+	Embedding      []float32
+	EmbeddingModel string
+	Time           time.Time
+	Snapshot       []byte
+}
+
+// WatchTrigger — одно срабатывание события.
+type WatchTrigger struct {
+	Type   string
+	Detail string
+}
+
+// WatchObserver принимает событие и сам решает, каким задачам оно
+// соответствует.
+//
+// Не возвращает совпадений намеренно: задержку повторов, доставку и
+// выключение задачи после первого срабатывания ведёт сервис наблюдений.
+// Подписчику детекций незачем знать эти подробности.
+type WatchObserver interface {
+	Observe(ctx context.Context, ev WatchEvent)
+}
+
 // SnapshotSaver сохраняет снимок события и возвращает путь к нему.
 // Реализуется StorageService; вынесен в интерфейс, чтобы не тянуть
 // сервисный слой в пакет nats.
@@ -182,6 +231,12 @@ func (s *DetectionSubscriber) WithRecording(rec EventRecorder) *DetectionSubscri
 // WithSavedSearch подключает сохранённые поиски.
 func (s *DetectionSubscriber) WithSavedSearch(matcher SavedSearchMatcher) *DetectionSubscriber {
 	s.savedSearch = matcher
+	return s
+}
+
+// WithWatch подключает задачи наблюдения.
+func (s *DetectionSubscriber) WithWatch(observer WatchObserver) *DetectionSubscriber {
+	s.watch = observer
 	return s
 }
 
@@ -691,6 +746,43 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 			log.Debug().Str("saved_search", hit.Name).Str("class", ev.ObjectClass).
 				Msg("событие совпало с сохранённым поиском")
 		}
+	}
+
+	// Задачи наблюдения: «сообщи, если увидишь номер 132». Проверяем после
+	// сохранения и после сохранённых поисков: подписка ссылается на уже
+	// существующее событие, и доставка идёт конкретному человеку.
+	if s.watch != nil {
+		watchTriggers := make([]WatchTrigger, 0, len(triggers))
+		for _, tr := range triggers {
+			watchTriggers = append(watchTriggers, WatchTrigger{
+				Type:   string(tr.Type),
+				Detail: tr.Detail,
+			})
+		}
+		color, _ := ev.Metadata["color"].(string)
+		plateText := ""
+		if ev.RecognizePlate != nil {
+			plateText = ev.RecognizePlate.Text
+		}
+		s.watch.Observe(context.Background(), WatchEvent{
+			EventID:        eventID,
+			CameraID:       cameraID,
+			CameraName:     cameraName,
+			ObjectClass:    ev.ObjectClass,
+			Color:          color,
+			Kind:           string(trigger),
+			TriggerType:    string(trigger),
+			TriggerDetail:  detail,
+			MatchedName:    match.Name,
+			MatchedID:      match.ID,
+			MatchType:      string(match.Type),
+			PlateText:      plateText,
+			Triggers:       watchTriggers,
+			Embedding:      ev.Embedding,
+			EmbeddingModel: ev.EmbeddingModel,
+			Time:           eventTime,
+			Snapshot:       SnapshotFromBase64(ev.SnapshotJPEG),
+		})
 	}
 
 	// Уведомление о событии. Снимок передаём уже декодированным: для

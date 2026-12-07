@@ -23,7 +23,8 @@ import type {
 import type { EventsPage } from '../events';
 import { t } from '../i18n';
 import type { SipLineInfo } from './sipClient';
-import type { AssistantAnswer } from './assistant';
+import type { AssistantAnswer, WatchProposal } from './assistant';
+import type { WatchTask } from './watch';
 
 /**
  * Логин и пароль, сохранённые для автоматического повторного входа.
@@ -709,6 +710,7 @@ export class ApiClient {
     transcript: string;
     text: string;
     media?: AssistantAnswer['media'];
+    proposal?: AssistantAnswer['proposal'];
   }> {
     const form = new FormData();
     form.append('audio', {
@@ -766,6 +768,70 @@ export class ApiClient {
       );
     }
     return response.data as AssistantAnswer;
+  }
+
+  /**
+   * Создаёт задачу наблюдения после подтверждения в карточке.
+   *
+   * Канал всегда push: задача из приложения адресована владельцу токена,
+   * и сервер сам подставляет получателя.
+   */
+  async createWatchTask(proposal: WatchProposal): Promise<void> {
+    const response = await this.http.post(
+      '/watch-tasks',
+      { ...proposal, channel: 'push' },
+      { timeout: 15000 },
+    );
+    if (response.status !== 201) {
+      throw toApiError(
+        response.status,
+        response.data,
+        new Error('watch task create failed'),
+      );
+    }
+  }
+
+  /** Список задач наблюдения текущего пользователя. */
+  async listWatchTasks(): Promise<WatchTask[]> {
+    const response = await this.http.get('/watch-tasks', { timeout: 15000 });
+    if (response.status !== 200) {
+      throw toApiError(
+        response.status,
+        response.data,
+        new Error('watch task list failed'),
+      );
+    }
+    return (response.data?.tasks ?? []) as WatchTask[];
+  }
+
+  /** Включает или выключает задачу, не удаляя критерии. */
+  async setWatchTaskActive(id: string, active: boolean): Promise<void> {
+    const response = await this.http.patch(
+      `/watch-tasks/${id}`,
+      { active },
+      { timeout: 15000 },
+    );
+    if (response.status !== 200) {
+      throw toApiError(
+        response.status,
+        response.data,
+        new Error('watch task update failed'),
+      );
+    }
+  }
+
+  /** Удаляет задачу наблюдения. */
+  async deleteWatchTask(id: string): Promise<void> {
+    const response = await this.http.delete(`/watch-tasks/${id}`, {
+      timeout: 15000,
+    });
+    if (response.status !== 204 && response.status !== 200) {
+      throw toApiError(
+        response.status,
+        response.data,
+        new Error('watch task delete failed'),
+      );
+    }
   }
 
   async listEvents(params: {

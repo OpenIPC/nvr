@@ -95,6 +95,11 @@ var routeRules = []Rule{
 	{Prefix: "/api/v1/plates", Perm: domain.PermEventsManage},
 	{Prefix: "/api/v1/recognition", Method: http.MethodGet, Perm: domain.PermEventsView},
 	{Prefix: "/api/v1/recognition", Perm: domain.PermDetectionManage},
+	// Задачи наблюдения — подписки на события: смотреть может тот, кому
+	// доступен раздел событий, а создавать и удалять — тот, кому доверено
+	// управление событиями.
+	{Prefix: "/api/v1/watch-tasks", Method: http.MethodGet, Perm: domain.PermEventsView},
+	{Prefix: "/api/v1/watch-tasks", Perm: domain.PermEventsManage},
 	// Видеоаналитика: чем считать, на каком устройстве и перезапуск
 	// контейнеров аналитики. Право то же, что на настройки детекции в
 	// карточке камеры: это одна и та же тема — что и как искать.

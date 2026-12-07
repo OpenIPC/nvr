@@ -28,6 +28,7 @@ import EventsScreen from './src/screens/EventsScreen';
 import ErrorBoundary from './src/components/ErrorBoundary';
 import SearchScreen from './src/screens/SearchScreen';
 import AssistantScreen from './src/screens/AssistantScreen';
+import WatchTasksScreen from './src/screens/WatchTasksScreen';
 import CallOverlay from './src/screens/CallOverlay';
 import TvApp from './src/tv/TvApp';
 import { isTelevision } from './src/tv/device';
@@ -54,6 +55,7 @@ type Route =
   | { name: 'missed' }
   | { name: 'search' }
   | { name: 'assistant' }
+  | { name: 'watch' }
   | { name: 'events' };
 
 function Router() {
@@ -206,6 +208,11 @@ function Router() {
       // приложения — с озвучкой ответа и показом присланных файлов.
       return <AssistantScreen onBack={() => setRoute({ name: 'cameras' })} />;
 
+    case 'watch':
+      // Наблюдение: задачи, поставленные словами. Создаются в помощнике,
+      // а здесь их видно и можно выключить или удалить.
+      return <WatchTasksScreen onBack={() => setRoute({ name: 'cameras' })} />;
+
     case 'cameras':
     default:
       return (
@@ -218,6 +225,7 @@ function Router() {
           onOpenEvents={() => setRoute({ name: 'events' })}
           onOpenSearch={() => setRoute({ name: 'search' })}
           onOpenAssistant={() => setRoute({ name: 'assistant' })}
+          onOpenWatch={() => setRoute({ name: 'watch' })}
           onOpenServers={() => setRoute({ name: 'servers' })}
         />
       );

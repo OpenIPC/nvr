@@ -14,6 +14,7 @@ const cameras = {
   events: 'События',
   search: 'Поиск',
   assistant: 'Помощник',
+  watch: 'Наблюдение',
   missed: 'Пропущенные',
   missedWithCount: 'Пропущенные · {{count}}',
   empty: 'Камер пока нет',

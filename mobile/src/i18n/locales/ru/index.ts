@@ -20,6 +20,7 @@ import sip from './sip';
 import tv from './tv';
 import cameraSettings from './cameraSettings';
 import assistant from './assistant';
+import watch from './watch';
 
 /** Все строки языка 'ru': по одной группе на экран или модуль. */
 const ru = {
@@ -45,6 +46,7 @@ const ru = {
   tv,
   cameraSettings,
   assistant,
+  watch,
 };
 
 export default ru;

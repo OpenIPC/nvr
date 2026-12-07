@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/nvr/backend/internal/watcher"
 )
 
 // Ответ для мобильного приложения.
@@ -33,11 +35,39 @@ type ClientMedia struct {
 	EventID     string `json:"event_id,omitempty"`
 }
 
+// ClientProposal — разобранная задача наблюдения для подтверждения.
+//
+// Приложение показывает её карточкой и отправляет на POST /watch-tasks
+// после согласия человека. Адресат (channel/target) здесь не передаётся:
+// сервер подставляет владельца токена сам — иначе приложение могло бы
+// подписать другого человека на свои события.
+type ClientProposal struct {
+	Title           string                 `json:"title"`
+	SourceText      string                 `json:"source_text"`
+	Summary         string                 `json:"summary"`
+	DetectionKinds  []string               `json:"detection_kinds"`
+	ObjectClasses   []string               `json:"object_classes"`
+	Colors          []string               `json:"colors"`
+	CameraIDs       []uuid.UUID            `json:"camera_ids"`
+	PersonNames     []string               `json:"person_names"`
+	FaceIDs         []uuid.UUID            `json:"face_ids"`
+	MatchTypes      []string               `json:"match_types"`
+	PlatePatterns   []watcher.PlatePattern `json:"plate_patterns"`
+	CooldownMinutes int                    `json:"cooldown_minutes"`
+	Once            bool                   `json:"once"`
+	// ExpiresAt — когда задача перестанет действовать. Пусто — бессрочно.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
 // ClientAnswer — ответ на вопрос в мобильном чате.
 type ClientAnswer struct {
 	// Text — текст ответа. У ответа с файлом это подпись к нему.
-	Text  string       `json:"text"`
+	Text string `json:"text"`
+	// Media — файл, который нужно показать.
 	Media *ClientMedia `json:"media,omitempty"`
+	// Proposal — задача наблюдения, ждущая подтверждения в приложении.
+	// Пусто — ответ не про задачу.
+	Proposal *ClientProposal `json:"proposal,omitempty"`
 }
 
 // AnswerForClient отвечает на вопрос без Telegram-обвязки.
@@ -46,7 +76,34 @@ type ClientAnswer struct {
 // медиа, свободный вопрос модели. Меняется только доставка — здесь ответ
 // возвращается, а не отправляется.
 func (b *Bot) AnswerForClient(ctx context.Context, question string) ClientAnswer {
+	return b.answerForClient(ctx, question, "", "")
+}
+
+// AnswerForClientAs отвечает от имени конкретного пользователя.
+//
+// Идентификатор нужен задачам наблюдения: адресат в приложении — это
+// пользователь, а не чат Telegram. Без него «мои задачи» не знали бы,
+// чьи именно, а созданная задача не имела бы получателя.
+func (b *Bot) AnswerForClientAs(ctx context.Context, question string, userID uuid.UUID) ClientAnswer {
+	if userID == uuid.Nil {
+		return b.AnswerForClient(ctx, question)
+	}
+	return b.answerForClient(ctx, question, "push", userID.String())
+}
+
+// answerForClient — общая реализация ответа для приложения.
+//
+// watchChannel/watchTarget пусты, когда разговор идёт без учётной записи
+// (например, старая версия клиента): тогда команды задач недоступны, а
+// остальные ответы работают как раньше.
+func (b *Bot) answerForClient(ctx context.Context, question, watchChannel, watchTarget string) ClientAnswer {
 	botCfg := b.botSettings(ctx)
+
+	if watchTarget != "" {
+		if proposal, text, ok := b.watchProposal(ctx, watchChannel, watchTarget, question); ok {
+			return ClientAnswer{Text: text, Proposal: proposal}
+		}
+	}
 
 	if reply, ok := b.localReply(ctx, question); ok {
 		return ClientAnswer{Text: plainText(reply)}

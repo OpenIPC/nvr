@@ -22,7 +22,11 @@ import { useTranslation } from 'react-i18next';
 
 import { useApp } from '../state/AppContext';
 import { describeNetworkError } from '../net/api';
-import type { AssistantAnswer, AssistantMedia } from '../net/assistant';
+import type {
+  AssistantAnswer,
+  AssistantMedia,
+  WatchProposal,
+} from '../net/assistant';
 import { mediaUrl, speechUrl } from '../net/assistant';
 import { colors, radius, spacing } from '../theme';
 
@@ -32,6 +36,8 @@ interface Message {
   mine: boolean;
   text: string;
   media?: AssistantMedia;
+  /** Разобранная задача наблюдения: показывается карточкой подтверждения. */
+  proposal?: WatchProposal;
   /** Ошибка отправки: показываем в ленте, а не всплывающим окном. */
   failed?: boolean;
 }
@@ -89,6 +95,7 @@ export default function AssistantScreen({ onBack }: { onBack: () => void }) {
           mine: false,
           text: answer.text,
           media: answer.media,
+          proposal: answer.proposal,
         },
       ]);
     } catch (e) {
@@ -185,6 +192,7 @@ export default function AssistantScreen({ onBack }: { onBack: () => void }) {
           mine: false,
           text: answer.text,
           media: answer.media,
+          proposal: answer.proposal,
         },
       ]);
     } catch (e) {
@@ -220,6 +228,8 @@ export default function AssistantScreen({ onBack }: { onBack: () => void }) {
           media={item.media}
         />
       )}
+
+      {item.proposal && <ProposalCard proposal={item.proposal} />}
 
       {!item.mine && !item.failed && item.text.length > 0 && (
         <Pressable
@@ -356,6 +366,80 @@ function MediaView({
   );
 }
 
+/**
+ * Карточка задачи наблюдения.
+ *
+ * Показывает разбор фразы до записи и спрашивает согласие: «сообщи, когда
+ * увидишь номер 132» может быть понято неверно, и создавать подписку без
+ * подтверждения нельзя. Состояние живёт в карточке — после создания или
+ * отмены кнопки исчезают.
+ */
+function ProposalCard({ proposal }: { proposal: WatchProposal }) {
+  const { t } = useTranslation();
+  const { client } = useApp();
+  const [state, setState] = useState<
+    'idle' | 'busy' | 'done' | 'error' | 'cancelled'
+  >('idle');
+
+  if (state === 'cancelled') {
+    return null;
+  }
+
+  const create = async () => {
+    if (!client || state === 'busy') return;
+    setState('busy');
+    try {
+      await client.createWatchTask(proposal);
+      setState('done');
+    } catch {
+      setState('error');
+    }
+  };
+
+  return (
+    <View style={styles.proposal}>
+      <Text style={styles.proposalTitle}>{t('assistant.watchTitle')}</Text>
+      <Text style={styles.proposalSummary}>{proposal.summary}</Text>
+      {state === 'done' ? (
+        <Text style={styles.proposalDone}>{t('assistant.watchCreated')}</Text>
+      ) : (
+        <>
+          {state === 'error' && (
+            <Text style={styles.proposalError}>{t('assistant.watchFailed')}</Text>
+          )}
+          <View style={styles.proposalRow}>
+            <Pressable
+              style={[
+                styles.proposalButton,
+                state === 'busy' && styles.proposalButtonDisabled,
+              ]}
+              onPress={() => void create()}
+              disabled={state === 'busy'}
+            >
+              {state === 'busy' ? (
+                <ActivityIndicator color={colors.background} size="small" />
+              ) : (
+                <Text style={styles.proposalButtonText}>
+                  {t('assistant.watchCreate')}
+                </Text>
+              )}
+            </Pressable>
+            <Pressable
+              style={styles.proposalCancel}
+              onPress={() => setState('cancelled')}
+              disabled={state === 'busy'}
+            >
+              <Text style={styles.proposalCancelText}>
+                {t('assistant.watchCancel')}
+              </Text>
+            </Pressable>
+          </View>
+        </>
+      )}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   header: {
@@ -449,4 +533,32 @@ const styles = StyleSheet.create({
   sendDisabled: { opacity: 0.5 },
   sendText: { color: colors.background, fontSize: 14, fontWeight: '600' },
   hiddenAudio: { width: 0, height: 0 },
+  proposal: {
+    marginTop: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    backgroundColor: colors.background,
+    gap: spacing.sm,
+  },
+  proposalTitle: { color: colors.primary, fontSize: 13, fontWeight: '600' },
+  proposalSummary: { color: colors.text, fontSize: 14, lineHeight: 20 },
+  proposalRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  proposalButton: {
+    backgroundColor: colors.primary,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  proposalButtonDisabled: { opacity: 0.5 },
+  proposalButtonText: {
+    color: colors.background,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  proposalCancel: { paddingHorizontal: spacing.sm, paddingVertical: spacing.sm },
+  proposalCancelText: { color: colors.textSecondary, fontSize: 14 },
+  proposalDone: { color: colors.primary, fontSize: 14 },
+  proposalError: { color: '#c0392b', fontSize: 13 },
 });

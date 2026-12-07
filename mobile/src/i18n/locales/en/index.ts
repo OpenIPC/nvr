@@ -20,6 +20,7 @@ import sip from './sip';
 import tv from './tv';
 import cameraSettings from './cameraSettings';
 import assistant from './assistant';
+import watch from './watch';
 
 /** Все строки языка 'en': по одной группе на экран или модуль. */
 const en = {
@@ -45,6 +46,7 @@ const en = {
   tv,
   cameraSettings,
   assistant,
+  watch,
 };
 
 export default en;
