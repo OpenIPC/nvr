@@ -2116,6 +2116,7 @@ export default {
     talkbackTitle: '양방향 (카메라 스피커)',
     speakerEnabled: '카메라로 소리 보내기 허용',
     speakerEnabledHint: '양방향 통화: 운영자가 마이크로 말하면 카메라 스피커로 나갑니다',
+    speakerAutoOn: '통화를 위해 카메라 스피커를 켰습니다',
     speakerCodec: '스피커 코덱',
     speakerCodecG711: 'G.711 (거의 모든 카메라와 호환)',
     speakerCodecAac: 'AAC (음질이 더 좋지만 지원하는 기기가 적음)',

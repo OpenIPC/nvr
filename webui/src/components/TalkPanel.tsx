@@ -11,6 +11,15 @@ interface Props {
   backchannel: boolean
   speakerEnabled: boolean
   /**
+   * Включить динамик камеры, если он ещё выключен.
+   *
+   * Нужен, чтобы «начать разговор» работало одним нажатием: иначе кнопка
+   * разговора либо не видна (панель не рисуется при выключенном динамике),
+   * либо ничего не делает — оператор жмёт «Разговор», слышит тишину и только
+   * потом находит второй переключатель.
+   */
+  onEnableSpeaker?: () => Promise<boolean | void> | boolean | void
+  /**
    * Команда от оболочки настольного приложения: true — начать разговор,
    * false — закончить. В браузере не передаётся вовсе.
    */
@@ -26,7 +35,7 @@ interface Props {
  * что WebSocket для звука требует отдельного протокола, а порции по
  * ~100 мс дают приемлемую задержку и работают через обычный HTTP.
  */
-export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkWanted }: Props) {
+export default function TalkPanel({ cameraId, backchannel, speakerEnabled, onEnableSpeaker, talkWanted }: Props) {
   const toast = useToast()
   const { t } = useTranslation()
   const { can } = usePermissions()
@@ -92,6 +101,13 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
     }
     setStarting(true)
     try {
+      // Динамик камеры включается сам при начале разговора: это условие
+      // слышимости, а не отдельное решение оператора. Если включить не
+      // удалось, разговор не начинаем: без динамика он немой.
+      if (!speakerEnabled) {
+        const ok = await onEnableSpeaker?.()
+        if (ok === false) return
+      }
       // Сначала спрашиваем разрешение на микрофон: без него начинать нечего.
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -186,7 +202,7 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
   useEffect(() => {
     if (talkWanted === undefined) return
 
-    if (talkWanted && backchannel && speakerEnabled && !talking && !starting) {
+    if (talkWanted && backchannel && !talking && !starting) {
       void start()
       return
     }
@@ -212,21 +228,6 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
         <Info size={16} style={{ flexShrink: 0, marginTop: 2 }} />
         <span>
           {t('talkPanel.noBackchannelHint')}
-        </span>
-      </div>
-    )
-  }
-
-  if (!speakerEnabled) {
-    return (
-      <div style={{
-        display: 'flex', alignItems: 'flex-start', gap: 8, padding: 12,
-        borderRadius: 8, background: 'rgba(0,0,0,0.02)', fontSize: 13,
-        color: 'var(--text-secondary)',
-      }}>
-        <Info size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-        <span>
-          {t('talkPanel.disabledHint')}
         </span>
       </div>
     )

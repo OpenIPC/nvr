@@ -97,6 +97,30 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
     }
   }
 
+  // Включает динамик камеры сам, по кнопке начала разговора.
+  //
+  // Зачем: без динамика звук в камеру не уходит, а отдельный переключатель
+  // оператор замечает только после тишины в ответ. Сохраняем сразу и ТОЛЬКО
+  // это поле: API обновляет частично (COALESCE в репозитории), поэтому
+  // несохранённые правки других полей не задеваются, а локальное состояние
+  // сливается по одному полю, а не заменяется ответом сервера целиком.
+  //
+  // Возвращает false, если включить не удалось: вызывающий не должен
+  // начинать разговор «в тишину».
+  const enableSpeaker = async (): Promise<boolean> => {
+    if (!settings) return false
+    if (settings.speaker_enabled) return true
+    try {
+      await audioAPI.updateSettings(cameraId, { speaker_enabled: true })
+      setSettings((prev) => (prev ? { ...prev, speaker_enabled: true } : prev))
+      toast.success(t('audioPanel.speakerAutoOn'))
+      return true
+    } catch {
+      toast.error(t('audioPanel.saveFailed'))
+      return false
+    }
+  }
+
   if (loading) {
     return (
       <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-secondary)' }}>
@@ -271,19 +295,19 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
         </div>
       )}
 
-      {/* Панель разговора: показывается только при включённой настройке.
+      {/* Панель разговора: видна всегда (если камера умеет принимать звук).
+          Динамик включается сам при начале разговора — см. enableSpeaker.
           Если камера не умеет принимать звук, панель объяснит это вместо
           неработающей кнопки. */}
-      {settings.speaker_enabled && (
-        <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
-          <TalkPanel
-            cameraId={cameraId}
-            backchannel={!!status?.backchannel}
-            speakerEnabled={settings.speaker_enabled}
-            talkWanted={talkWanted}
-          />
-        </div>
-      )}
+      <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+        <TalkPanel
+          cameraId={cameraId}
+          backchannel={!!status?.backchannel}
+          speakerEnabled={settings.speaker_enabled}
+          onEnableSpeaker={enableSpeaker}
+          talkWanted={talkWanted}
+        />
+      </div>
       <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 10 }}>
         {t('audioPanel.backchannelHint')}
       </p>

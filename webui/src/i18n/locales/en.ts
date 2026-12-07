@@ -2256,6 +2256,7 @@ export default {
     speakerEnabled: 'Allow sending sound to the camera',
     speakerEnabledHint:
       'Two-way audio: the operator talks into the microphone and the sound goes to the camera speaker',
+    speakerAutoOn: 'Camera speaker turned on for the conversation',
     speakerCodec: 'Speaker codec',
     speakerCodecG711: 'G.711 (compatible with almost every camera)',
     speakerCodecAac: 'AAC (better quality, not all cameras support it)',

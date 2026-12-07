@@ -2083,6 +2083,7 @@ export default {
     talkbackTitle: '对讲（摄像机扬声器）',
     speakerEnabled: '允许把声音送到摄像机',
     speakerEnabledHint: '双向通话：操作员对着麦克风说话，声音送到摄像机扬声器',
+    speakerAutoOn: '已为通话开启摄像机扬声器',
     speakerCodec: '扬声器编码',
     speakerCodecG711: 'G.711（几乎兼容所有摄像机）',
     speakerCodecAac: 'AAC（音质更好，但不是都支持）',
