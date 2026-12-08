@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Video, AlertTriangle, HardDrive,
   Shield, LogOut, Camera, Search, Settings, ScanFace, Volume2, Share2,
   LayoutGrid, Bell, Server, ScrollText, Activity, Users, Map, EthernetPort, UserCog,
-  PhoneCall, Cpu, BarChart3, Bot
+  PhoneCall, Cpu, BarChart3, Bot, BellRing
 } from 'lucide-react'
 
 // Ключи перевода, а не готовые подписи: подпись берётся из словаря
@@ -20,6 +20,9 @@ const navItems = [
   { to: '/cameras', icon: Video, key: 'nav.cameras', perm: 'cameras.view' },
   { to: '/scanner', icon: Search, key: 'nav.scanner', perm: 'cameras.manage' },
   { to: '/events', icon: AlertTriangle, key: 'nav.events', perm: 'events.view' },
+  // Задачи наблюдения идут сразу после событий: события — что произошло,
+  // задачи — о чём человек просил сообщить. Разбор один и тот же.
+  { to: '/watch-tasks', icon: BellRing, key: 'nav.watchTasks', perm: 'events.view' },
   { to: '/stats', icon: BarChart3, key: 'nav.stats', perm: 'events.view' },
   { to: '/audio-events', icon: Volume2, key: 'nav.audioEvents', perm: 'audio.listen' },
   { to: '/recordings', icon: HardDrive, key: 'nav.recordings', perm: 'archive.view' },

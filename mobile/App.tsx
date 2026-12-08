@@ -29,12 +29,14 @@ import ErrorBoundary from './src/components/ErrorBoundary';
 import SearchScreen from './src/screens/SearchScreen';
 import AssistantScreen from './src/screens/AssistantScreen';
 import WatchTasksScreen from './src/screens/WatchTasksScreen';
+import WatchTaskHitsScreen from './src/screens/WatchTaskHitsScreen';
 import CallOverlay from './src/screens/CallOverlay';
 import TvApp from './src/tv/TvApp';
 import { isTelevision } from './src/tv/device';
 import { subscribePushOpen } from './src/net/push';
 import { colors } from './src/theme';
 import type { Camera } from './src/types';
+import type { WatchTask } from './src/net/watch';
 
 /**
  * Экраны приложения.
@@ -56,6 +58,7 @@ type Route =
   | { name: 'search' }
   | { name: 'assistant' }
   | { name: 'watch' }
+  | { name: 'watchHits'; task: WatchTask }
   | { name: 'events' };
 
 function Router() {
@@ -211,7 +214,22 @@ function Router() {
     case 'watch':
       // Наблюдение: задачи, поставленные словами. Создаются в помощнике,
       // а здесь их видно и можно выключить или удалить.
-      return <WatchTasksScreen onBack={() => setRoute({ name: 'cameras' })} />;
+      return (
+        <WatchTasksScreen
+          onBack={() => setRoute({ name: 'cameras' })}
+          onOpenHits={(task) => setRoute({ name: 'watchHits', task })}
+        />
+      );
+
+    case 'watchHits':
+      // История срабатываний: проверка, что задача ловит именно то, что
+      // нужно, а не похожие номера и случайных людей.
+      return (
+        <WatchTaskHitsScreen
+          task={route.task}
+          onBack={() => setRoute({ name: 'watch' })}
+        />
+      );
 
     case 'cameras':
     default:

@@ -42,6 +42,38 @@ func (r *RetentionRepo) ExpiredRecordings(ctx context.Context, cutoff time.Time)
 	return out, rows.Err()
 }
 
+// OldestRecordings возвращает заданное число самых старых записей архива.
+//
+// Нужно для очистки по свободному месту: когда диск заполнен, срок хранения
+// уже не важен — удалять приходится то, что лежит дольше всего.
+func (r *RetentionRepo) OldestRecordings(ctx context.Context, limit int) ([]domain.ExpiredItem, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	const q = `
+		SELECT id::text, COALESCE(file_path, '')
+		FROM recordings
+		WHERE file_path IS NOT NULL AND file_path <> '' AND end_time IS NOT NULL
+		ORDER BY end_time ASC
+		LIMIT $1`
+
+	rows, err := r.db.Query(ctx, q, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query oldest recordings: %w", err)
+	}
+	defer rows.Close()
+
+	var out []domain.ExpiredItem
+	for rows.Next() {
+		var it domain.ExpiredItem
+		if err := rows.Scan(&it.ID, &it.Path); err != nil {
+			return nil, fmt.Errorf("scan oldest recording: %w", err)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
 // ExpiredEvents возвращает события со снимками старше cutoff.
 func (r *RetentionRepo) ExpiredEvents(ctx context.Context, cutoff time.Time) ([]domain.ExpiredItem, error) {
 	const q = `

@@ -24,7 +24,7 @@ import type { EventsPage } from '../events';
 import { t } from '../i18n';
 import type { SipLineInfo } from './sipClient';
 import type { AssistantAnswer, WatchProposal } from './assistant';
-import type { WatchTask } from './watch';
+import type { WatchTask, WatchHit } from './watch';
 
 /**
  * Логин и пароль, сохранённые для автоматического повторного входа.
@@ -802,6 +802,38 @@ export class ApiClient {
       );
     }
     return (response.data?.tasks ?? []) as WatchTask[];
+  }
+
+  /**
+   * История срабатываний задачи.
+   *
+   * before — время самого раннего уже показанного срабатывания: листаем по
+   * времени, а не по номеру страницы, иначе новые записи сдвигают список и
+   * одно и то же показывается дважды.
+   */
+  async listWatchTaskHits(
+    id: string,
+    options?: { limit?: number; before?: string },
+  ): Promise<WatchHit[]> {
+    const params: Record<string, string> = {};
+    if (options?.limit) {
+      params.limit = String(options.limit);
+    }
+    if (options?.before) {
+      params.before = options.before;
+    }
+    const response = await this.http.get(`/watch-tasks/${id}/hits`, {
+      params,
+      timeout: 15000,
+    });
+    if (response.status !== 200) {
+      throw toApiError(
+        response.status,
+        response.data,
+        new Error('watch task hits failed'),
+      );
+    }
+    return (response.data?.hits ?? []) as WatchHit[];
   }
 
   /** Включает или выключает задачу, не удаляя критерии. */

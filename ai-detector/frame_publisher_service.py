@@ -53,6 +53,17 @@ FAILURE_LOG_EVERY = 30
 # раз в секунду, поэтому пять — это около пяти секунд ожидания.
 FALLBACK_AFTER = 5
 
+# Частота кадров для камер, за которыми включено PTZ-слежение.
+#
+# При редких кадрах трекер узнаёт о смещении цели с задержкой, а за это
+# время человек уходит с края кадра — ведение срывается в поиск.
+#
+# Значение 4, а не 5: субпоток Vivotek SD9364 (`live4.sdp`) отдаёт ровно
+# 5 кадров/с (замер 07.12.2026, ffmpeg: 30 кадров за 6 с), и запрос ровно 5
+# приводил к регулярным «кадр не получен» с уходом на основной поток 1080p
+# при 60 к/с. Один кадр в секунду оставляем как запас на дрожание сети.
+PTZ_DETECT_FPS = 4.0
+
 
 def internal_stream_url(cam: dict, sub: bool) -> str:
     """Адрес потока внутри go2rtc вместо прямого подключения к камере.
@@ -363,7 +374,11 @@ def load_cameras(db_url: str) -> list[dict]:
                        -- Детекция включена для камеры. Кадры нужны только
                        -- ей: подписчик cameras.*.frame один — детектор,
                        -- и камеры без настроек он всё равно выбрасывает.
-                       COALESCE(d.enabled, false) AS wants_detection
+                       COALESCE(d.enabled, false) AS wants_detection,
+                       -- Включено ли PTZ-слежение: таким камерам нужен
+                       -- более частый поток кадров.
+                       COALESCE((c.settings->'ptz_track'->>'enabled')::boolean, false)
+                           AS wants_tracking
                 FROM cameras c
                 LEFT JOIN detection_settings d ON d.camera_id = c.id
                 WHERE COALESCE(NULLIF(c.sub_stream, ''), NULLIF(c.main_stream, ''), c.rtsp_url) IS NOT NULL
@@ -376,7 +391,8 @@ def load_cameras(db_url: str) -> list[dict]:
             return [
                 {"id": r[0], "name": r[1], "stream": r[2], "main_stream": r[3],
                  "username": r[4], "password": r[5], "plate_zone": r[6],
-                 "wants_plates": r[7], "wants_detection": r[8]}
+                 "wants_plates": r[7], "wants_detection": r[8],
+                 "wants_tracking": r[9]}
                 for r in cur.fetchall()
             ]
 
@@ -708,6 +724,18 @@ class FramePublisher:
             await asyncio.sleep(self.reload_every)
             await self.refresh_cameras()
 
+    def _detect_fps(self, cam: dict) -> float:
+        """Частота кадров для детекции этой камеры.
+
+        По умолчанию — общий интервал. Камерам с включённым PTZ-слежением
+        частоту поднимаем: при одном кадре в секунду трекер узнаёт о
+        смещении цели слишком поздно и теряет её.
+        """
+        base = max(0.1, 1.0 / self.interval) if self.interval > 0 else 1.0
+        if cam.get("wants_tracking"):
+            return max(base, PTZ_DETECT_FPS)
+        return base
+
     async def _camera_loop(self, cam: dict):
         """Цикл одной камеры: взять кадр → опубликовать → подождать интервал."""
         cam_id = cam["id"]
@@ -761,7 +789,7 @@ class FramePublisher:
         # только кадр прочитан, публикуем и сразу читаем следующий. Так между
         # кадрами нет накопления задержки, которое было бы, если поток
         # выдавал больше кадров, чем мы читаем.
-        fps = max(0.1, 1.0 / self.interval) if self.interval > 0 else 1.0
+        fps = self._detect_fps(cam)
         stream = FFmpegStream(url, self.width, None, fps=fps,
                               timeout=self.ffmpeg_timeout)
         stream.start()

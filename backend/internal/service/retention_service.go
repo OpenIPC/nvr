@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/nvr/backend/internal/domain"
@@ -17,6 +19,10 @@ import (
 type RetentionService struct {
 	storage *StorageService
 	db      RetentionDB
+
+	// Ограничитель частоты предупреждения о чужом месте на диске.
+	warnMu       sync.Mutex
+	lastDiskWarn time.Time
 }
 
 // RetentionDB — доступ к метаданным архива (реализуется репозиторием postgres).
@@ -25,6 +31,9 @@ type RetentionDB interface {
 	ExpiredRecordings(ctx context.Context, cutoff time.Time) ([]domain.ExpiredItem, error)
 	// ExpiredEvents возвращает события со снимками старше cutoff.
 	ExpiredEvents(ctx context.Context, cutoff time.Time) ([]domain.ExpiredItem, error)
+	// OldestRecordings возвращает N самых старых записей — для очистки по
+	// свободному месту, когда срок хранения ещё не истёк.
+	OldestRecordings(ctx context.Context, limit int) ([]domain.ExpiredItem, error)
 	// DeleteRecordings удаляет записи по id.
 	DeleteRecordings(ctx context.Context, ids []string) error
 	// ClearEventSnapshots обнуляет ссылки на снимки у событий.
@@ -91,7 +100,155 @@ func (r *RetentionService) RunOnce(ctx context.Context, settings *domain.ServerS
 		}
 	}
 
+	// Предел заполнения диска проверяем последним: сначала убираем то, у чего
+	// истёк срок, и только потом трогаем записи, которые ещё «молодые».
+	if n, freedBytes := r.enforceDiskLimit(ctx, settings.Storage); n > 0 {
+		deleted += n
+		freed += freedBytes
+	}
+
 	return deleted, freed
+}
+
+// CheckDisk проверяет занятость диска и при необходимости удаляет старые
+// записи. Вызывается чаще полной очистки: диск заполняется быстрее, чем
+// проходит час между проходами по сроку хранения.
+func (r *RetentionService) CheckDisk(ctx context.Context, settings *domain.ServerSettings) (int, int64) {
+	if settings == nil {
+		return 0, 0
+	}
+	return r.enforceDiskLimit(ctx, settings.Storage)
+}
+
+// enforceDiskLimit удаляет самые старые записи, пока занятость диска не
+// опустится до предела из настроек.
+//
+// Зачем второй предел вместе с глубиной хранения: сутки записи с 27 камер —
+// это десятки гигабайт, и диск кончается раньше, чем истекают сутки. Тогда
+// останавливается всё сразу — Postgres не может записать даже lock-файл
+// (случай 07.12.2026). Свободное место важнее срока: лучше потерять старый
+// час архива, чем сервер целиком.
+func (r *RetentionService) enforceDiskLimit(ctx context.Context, cfg domain.StorageConfig) (int, int64) {
+	if r.db == nil || cfg.MaxUsedPercent <= 0 {
+		return 0, 0
+	}
+	// Для MinIO место считает сам S3, локальный диск тут ни при чём.
+	if cfg.Backend != "" && cfg.Backend != "local" {
+		return 0, 0
+	}
+
+	path := archiveRoot(cfg.LocalPath)
+	used, _, _, ok := diskUsage(path)
+	if !ok || used <= cfg.MaxUsedPercent {
+		return 0, 0
+	}
+
+	// Цель с запасом в два процента: без него следующий проход через час
+	// снова упрётся в порог, а камера всё это время пишет в полный диск.
+	target := cfg.MaxUsedPercent - 2
+	if target < 10 {
+		target = 10
+	}
+
+	deleted, freed := 0, int64(0)
+	const batch = 50
+	for iter := 0; iter < 200; iter++ {
+		used, _, _, ok = diskUsage(path)
+		if !ok || used <= target {
+			break
+		}
+		items, err := r.db.OldestRecordings(ctx, batch)
+		if err != nil {
+			log.Warn().Err(err).Msg("очистка по месту: не удалось получить старые записи")
+			break
+		}
+		if len(items) == 0 {
+			break
+		}
+
+		ids := make([]string, 0, len(items))
+		for _, it := range items {
+			freed += r.removeFile(ctx, it.Path)
+			ids = append(ids, it.ID)
+		}
+		if err := r.db.DeleteRecordings(ctx, ids); err != nil {
+			log.Warn().Err(err).Msg("очистка по месту: не удалось удалить записи из БД")
+			break
+		}
+		deleted += len(ids)
+	}
+
+	if deleted > 0 {
+		used, _, _, _ = diskUsage(path)
+		log.Warn().Int("count", deleted).Int64("freed_bytes", freed).
+			Float64("used_percent", used).Float64("limit_percent", cfg.MaxUsedPercent).
+			Msg("очистка по месту: диск был заполнен, старые записи удалены")
+	}
+
+	// Очистка не помогла — значит место занимает не архив. Без этого
+	// сообщения видно только «записи удаляются, а диск полный»: 07.12.2026
+	// раздел забил кеш сборки Docker, и архив вычищался напрасно.
+	if used, totalBytes, freeBytes, ok := diskUsage(path); ok && used > cfg.MaxUsedPercent {
+		r.warnDiskFull(path, used, cfg.MaxUsedPercent, totalBytes, freeBytes, deleted)
+	}
+	return deleted, freed
+}
+
+// warnDiskFull пишет предупреждение не чаще раза в час: проверка идёт
+// каждые пять минут, и без ограничения журнал превратился бы в поток
+// одинаковых строк, среди которых не видно настоящих проблем.
+func (r *RetentionService) warnDiskFull(path string, used, limit float64, total, free int64, deleted int) {
+	r.warnMu.Lock()
+	if time.Since(r.lastDiskWarn) < time.Hour {
+		r.warnMu.Unlock()
+		return
+	}
+	r.lastDiskWarn = time.Now()
+	r.warnMu.Unlock()
+
+	const gib = float64(1 << 30)
+	log.Error().Str("path", path).
+		Float64("used_percent", used).Float64("limit_percent", limit).
+		Int64("total_bytes", total).Int64("free_bytes", free).Int("deleted", deleted).
+		Msg("очистка по месту: архив уже удалён, но диск всё равно заполнен — " +
+			"место занято не записями (проверьте кеш сборки Docker и журналы)")
+}
+
+// archiveRoot возвращает каталог, по которому судить о свободном месте.
+//
+// Идём вверх по пути, пока не найдём существующий каталог: папка архива
+// может быть ещё не создана, но раздел, на который она ляжет, уже известен.
+func archiveRoot(localPath string) string {
+	p := strings.TrimSpace(localPath)
+	if p == "" {
+		return "/"
+	}
+	for i := 0; i < 16; i++ {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			break
+		}
+		p = parent
+	}
+	return "/"
+}
+
+// diskUsage считает занятость раздела, на котором лежит путь.
+func diskUsage(path string) (usedPercent float64, totalBytes, freeBytes int64, ok bool) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, 0, 0, false
+	}
+	total := int64(st.Blocks) * int64(st.Bsize)
+	free := int64(st.Bavail) * int64(st.Bsize)
+	if total <= 0 {
+		return 0, 0, 0, false
+	}
+	used := float64(total-free) / float64(total) * 100
+	return used, total, free, true
 }
 
 // removeFile удаляет файл и возвращает его размер.
@@ -180,6 +337,11 @@ type ExpiredReport struct {
 	Recordings int   `json:"recordings"`
 	Snapshots  int   `json:"snapshots"`
 	TotalSize  int64 `json:"total_size"`
+	// Занятость раздела с архивом: без неё настройку «не больше 85%»
+	// приходится выставлять наугад.
+	DiskUsedPercent float64 `json:"disk_used_percent"`
+	DiskTotalBytes  int64   `json:"disk_total_bytes"`
+	DiskFreeBytes   int64   `json:"disk_free_bytes"`
 }
 
 // Preview считает, сколько объектов попадёт под очистку при текущих настройках,
@@ -189,6 +351,11 @@ func (r *RetentionService) Preview(ctx context.Context, settings *domain.ServerS
 		return &ExpiredReport{}, nil
 	}
 	rep := &ExpiredReport{}
+	if used, total, free, ok := diskUsage(archiveRoot(settings.Storage.LocalPath)); ok {
+		rep.DiskUsedPercent = used
+		rep.DiskTotalBytes = total
+		rep.DiskFreeBytes = free
+	}
 
 	if settings.Storage.RetentionDays > 0 {
 		cutoff := time.Now().AddDate(0, 0, -settings.Storage.RetentionDays)

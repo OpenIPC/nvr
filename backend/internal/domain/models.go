@@ -615,6 +615,14 @@ type StorageConfig struct {
 	Backend       string `json:"backend"`
 	LocalPath     string `json:"local_path"`
 	RetentionDays int    `json:"retention_days"`
+	// MaxUsedPercent — предел заполнения диска архивом, в процентах (0..99).
+	// Ноль — без ограничения: архив растёт, пока хватает места.
+	//
+	// Глубина хранения в днях ничего не говорит о размере: сутки записи
+	// с 27 камер — это десятки гигабайт, и место кончается раньше, чем
+	// истечёт срок. 07.12.2026 из-за этого перестала запускаться база:
+	// Postgres не смог записать даже postmaster.pid.
+	MaxUsedPercent float64 `json:"max_used_percent"`
 }
 
 // ServerSettings — глобальные настройки сервера.

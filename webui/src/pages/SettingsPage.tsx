@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HardDrive, Save, Loader2, Camera as CameraIcon, Server, AlertCircle } from 'lucide-react'
-import { settingsAPI, type ServerSettings, type StorageConfig } from '../api/client'
+import { settingsAPI, statsAPI, type ServerSettings, type StorageConfig, type StorageStat } from '../api/client'
 import { useToast } from '../context/ToastContext'
 
 /** Блок настроек одного хранилища (записи или снимки). */
@@ -10,15 +10,21 @@ function StorageSection({
   icon,
   hint,
   value,
+  usage,
   onChange,
 }: {
   title: string
   icon: React.ReactNode
   hint: string
   value: StorageConfig
+  /** Текущее состояние раздела: чтобы лимит не был абстрактным числом. */
+  usage?: StorageStat
   onChange: (v: StorageConfig) => void
 }) {
   const { t } = useTranslation()
+  // Порог достигнут — очистка уже режет архив; об этом надо сказать явно,
+  // иначе владелец узнаёт о потере записей только по факту.
+  const overLimit = !!usage && value.max_used_percent > 0 && usage.used_percent >= value.max_used_percent
   return (
     <div className="card" style={{ marginBottom: 16 }}>
       <h3 style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, fontSize: 15 }}>
@@ -80,6 +86,48 @@ function StorageSection({
           {t('settingsPage.retentionHint')}
         </span>
       </label>
+
+      {/* Второй предел — по месту на диске: глубина в днях не говорит,
+          сколько это гигабайт, и без него архив забивает раздел целиком. */}
+      {value.backend === 'local' && (
+        <label style={{ fontSize: 12, display: 'block', marginTop: 12 }}>
+          {t('settingsPage.maxUsedPercent')}
+          <input
+            type="number"
+            min={0}
+            max={99}
+            className="input"
+            value={value.max_used_percent ?? 0}
+            onChange={(e) => onChange({ ...value, max_used_percent: Math.max(0, Math.min(99, parseInt(e.target.value) || 0)) })}
+            style={{ width: 120, marginTop: 4 }}
+          />
+          <span style={{ display: 'block', color: 'var(--text-secondary)', marginTop: 4 }}>
+            {t('settingsPage.maxUsedPercentHint')}
+          </span>
+        </label>
+      )}
+
+      {usage && usage.backend === 'local' && !usage.error && (
+        <div style={{ marginTop: 12, fontSize: 12, color: 'var(--text-secondary)' }}>
+          <div>
+            {t('settingsPage.diskState', {
+              percent: usage.used_percent.toFixed(0),
+              used: usage.used_gb.toFixed(0),
+              total: usage.total_gb.toFixed(0),
+              free: usage.free_gb.toFixed(0),
+            })}
+          </div>
+          <div>
+            {t('settingsPage.archiveState', { size: usage.data_gb.toFixed(1) })}
+          </div>
+          {overLimit && (
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 6, color: 'var(--warning)' }}>
+              <AlertCircle size={13} style={{ marginTop: 1, flexShrink: 0 }} />
+              <span>{t('settingsPage.diskOverLimit')}</span>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -91,6 +139,15 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false)
   const [settings, setSettings] = useState<ServerSettings | null>(null)
   const [dirty, setDirty] = useState(false)
+  // Состояние разделов: показываем рядом с лимитом, чтобы «85%» было
+  // числом, которое можно сверить с реальностью, а не абстракцией.
+  const [usage, setUsage] = useState<StorageStat[]>([])
+
+  const loadUsage = () => {
+    statsAPI.get()
+      .then((res) => setUsage(res.data.storage || []))
+      .catch(() => { /* цифры не критичны: настройки важнее */ })
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -104,6 +161,7 @@ export default function SettingsPage() {
         if (!cancelled) error(e.response?.data?.error || t('settingsPage.loadFailed'))
       })
       .finally(() => { if (!cancelled) setLoading(false) })
+    loadUsage()
     return () => { cancelled = true }
   }, [error])
 
@@ -119,6 +177,7 @@ export default function SettingsPage() {
       const res = await settingsAPI.update(settings)
       setSettings(res.data)
       setDirty(false)
+      loadUsage()
       success(t('settingsPage.savedToast'))
     } catch (e: any) {
       error(e.response?.data?.error || t('settingsPage.saveFailed'))
@@ -156,6 +215,7 @@ export default function SettingsPage() {
         icon={<HardDrive size={18} style={{ color: 'var(--accent)' }} />}
         hint={t('settingsPage.recordingsHint')}
         value={settings.storage}
+        usage={usage.find((u) => u.kind === 'recordings')}
         onChange={(v) => patch('storage', v)}
       />
 
@@ -164,6 +224,7 @@ export default function SettingsPage() {
         icon={<CameraIcon size={18} style={{ color: 'var(--accent)' }} />}
         hint={t('settingsPage.snapshotsHint')}
         value={settings.snapshots}
+        usage={usage.find((u) => u.kind === 'snapshots')}
         onChange={(v) => patch('snapshots', v)}
       />
 

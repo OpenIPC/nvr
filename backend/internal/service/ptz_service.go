@@ -26,7 +26,21 @@ type PTZServiceClient struct {
 
 	mu      sync.Mutex
 	devices map[string]*ptzDevice // ip -> найденные токены
+	// soap — выбранная версия SOAP на камеру. Часть устройств (например,
+	// Vivotek SD9364) принимает только 1.1 и отвечает на 1.2 ошибкой
+	// пространства имён. Версию запоминаем, чтобы не платить лишним
+	// запросом на каждую команду.
+	soap map[string]soapVersion
 }
+
+// soapVersion — версия SOAP, которую понимает камера.
+type soapVersion int
+
+const (
+	soapUnknown soapVersion = iota
+	soap12                  // «современная»: application/soap+xml, action в заголовке
+	soap11                  // старая: text/xml + SOAPAction
+)
 
 // ptzDevice — закешированные токены ONVIF для конкретной камеры.
 type ptzDevice struct {
@@ -47,30 +61,81 @@ func NewPTZServiceClient() *PTZServiceClient {
 	return &PTZServiceClient{
 		client:  &http.Client{Timeout: 8 * time.Second},
 		devices: make(map[string]*ptzDevice),
+		soap:    make(map[string]soapVersion),
 	}
 }
 
-// SOAP-обёртка, общая для всех запросов ONVIF.
-const soapEnvelope = `<?xml version="1.0" encoding="UTF-8"?>
+// SOAP-обёртки. Держим обе версии: ONVIF допускает и 1.1, и 1.2, а
+// конкретная камера — только одну. Vivotek SD9364 принимает лишь 1.1.
+const (
+	soapEnvelope12 = `<?xml version="1.0" encoding="UTF-8"?>
 <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
   <s:Body>%s</s:Body>
 </s:Envelope>`
+	soapEnvelope11 = `<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+  <s:Body>%s</s:Body>
+</s:Envelope>`
+)
 
 // call выполняет ONVIF-запрос и возвращает тело ответа.
+// call выполняет ONVIF-запрос, подбирая версию SOAP.
+//
+// Сначала пробуем запомненную версию (или 1.2 по умолчанию). Если камера
+// ответила ошибкой пространства имён — повторяем запрос по SOAP 1.1 и
+// запоминаем это. Так один клиент работает и с Hikvision/Dahua (1.2), и с
+// Vivotek SD9364 (только 1.1).
 func (p *PTZServiceClient) call(ctx context.Context, ip, username, password, service, action, body string) ([]byte, error) {
 	if ip == "" {
 		return nil, fmt.Errorf("camera has no IP address")
 	}
 
+	v := p.soapVersion(ip)
+	if v == soapUnknown {
+		v = soap12
+	}
+
+	data, err := p.callVersion(ctx, ip, username, password, service, action, body, v)
+	if err == nil {
+		p.setSoapVersion(ip, v)
+		return data, nil
+	}
+	// Камера не поняла версию — переключаемся на другую и пробуем ещё раз.
+	if isNamespaceFault(data) {
+		other := soap11
+		if v == soap11 {
+			other = soap12
+		}
+		data2, err2 := p.callVersion(ctx, ip, username, password, service, action, body, other)
+		if err2 == nil {
+			p.setSoapVersion(ip, other)
+			return data2, nil
+		}
+		return data2, err2
+	}
+	return data, err
+}
+
+func (p *PTZServiceClient) callVersion(ctx context.Context, ip, username, password, service, action, body string, v soapVersion) ([]byte, error) {
+	envelope := soapEnvelope12
+	contentType := fmt.Sprintf(`application/soap+xml; charset=utf-8; action="%s"`, action)
+	if v == soap11 {
+		envelope = soapEnvelope11
+		contentType = "text/xml; charset=utf-8"
+	}
+
 	url := fmt.Sprintf("http://%s/onvif/%s", ip, service)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url,
-		bytes.NewReader([]byte(fmt.Sprintf(soapEnvelope, body))))
+		bytes.NewReader([]byte(fmt.Sprintf(envelope, body))))
 	if err != nil {
 		return nil, err
 	}
 	req.SetBasicAuth(username, password)
-	req.Header.Set("Content-Type",
-		fmt.Sprintf(`application/soap+xml; charset=utf-8; action="%s"`, action))
+	req.Header.Set("Content-Type", contentType)
+	if v == soap11 {
+		// В SOAP 1.1 действие передаётся отдельным заголовком.
+		req.Header.Set("SOAPAction", fmt.Sprintf(`"%s"`, action))
+	}
 
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -83,13 +148,34 @@ func (p *PTZServiceClient) call(ctx context.Context, ip, username, password, ser
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		// Тело нужно вызывающему: по нему видно, ошибка это версии SOAP
+		// или настоящий отказ камеры.
 		return data, fmt.Errorf("onvif returned status %d", resp.StatusCode)
 	}
 	// ONVIF сообщает об ошибке внутри тела с кодом 200.
-	if bytes.Contains(data, []byte("env:Fault")) {
+	if bytes.Contains(data, []byte("Fault")) {
 		return data, fmt.Errorf("onvif fault: %s", extractFaultReason(data))
 	}
 	return data, nil
+}
+
+// soapVersion возвращает запомненную версию SOAP для камеры.
+func (p *PTZServiceClient) soapVersion(ip string) soapVersion {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.soap[ip]
+}
+
+func (p *PTZServiceClient) setSoapVersion(ip string, v soapVersion) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.soap[ip] = v
+}
+
+// isNamespaceFault — камера не приняла версию SOAP.
+func isNamespaceFault(data []byte) bool {
+	return bytes.Contains(data, []byte("ter:Namespace")) ||
+		bytes.Contains(data, []byte("Namespace Error"))
 }
 
 // resolveTokens определяет токен медиапрофиля и PTZ-конфигурации.
@@ -237,6 +323,170 @@ func (p *PTZServiceClient) GotoPreset(ctx context.Context, ip, username, passwor
 	return err
 }
 
+// RelativeMove смещает камеру на заданный угол в градусах.
+//
+// Это основной способ слежения: команда завершается сама, и при падении
+// бэкенда камера остаётся там, куда доехала, а не продолжает движение,
+// как при ContinuousMove. Допустимые диапазоны (проверены на Vivotek
+// SD9364): pan ±180°, tilt ±90°.
+func (p *PTZServiceClient) RelativeMove(ctx context.Context, ip, username, password string,
+	panDeg, tiltDeg, speed float64,
+) error {
+	dev, err := p.resolveTokens(ctx, ip, username, password)
+	if err != nil {
+		return err
+	}
+
+	panDeg = clampPTZ(panDeg, -180, 180)
+	tiltDeg = clampPTZ(tiltDeg, -90, 90)
+	speed = clampPTZ(speed, 0.05, 1)
+	if speed == 0 {
+		speed = 0.5
+	}
+
+	body := fmt.Sprintf(
+		`<RelativeMove xmlns="http://www.onvif.org/ver20/ptz/wsdl">
+		   <ProfileToken>%s</ProfileToken>
+		   <Translation>
+		     <PanTilt x="%.3f" y="%.3f" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/SphericalTranslationSpaceDegrees"/>
+		   </Translation>
+		   <Speed>
+		     <PanTilt x="%.3f" y="%.3f" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/GenericSpeedSpace"/>
+		   </Speed>
+		 </RelativeMove>`,
+		dev.MediaProfileToken, panDeg, tiltDeg, speed, speed)
+
+	_, err = p.call(ctx, ip, username, password, "ptz_service",
+		"http://www.onvif.org/ver20/ptz/wsdl/RelativeMove", body)
+	return err
+}
+
+// AbsoluteMove наводит камеру в точку в generic-пространстве (-1..1).
+//
+// Совпадает с координатами GetStatus, поэтому удобно для возврата в
+// известную позицию без пресета. zoom < 0 означает «зум не менять».
+func (p *PTZServiceClient) AbsoluteMove(ctx context.Context, ip, username, password string,
+	pan, tilt, zoom, speed float64,
+) error {
+	dev, err := p.resolveTokens(ctx, ip, username, password)
+	if err != nil {
+		return err
+	}
+
+	pan = clampPTZ(pan, -1, 1)
+	tilt = clampPTZ(tilt, -1, 1)
+	speed = clampPTZ(speed, 0.05, 1)
+	if speed == 0 {
+		speed = 0.5
+	}
+
+	zoomXML := ""
+	if zoom >= 0 {
+		zoomXML = fmt.Sprintf(
+			`<Zoom x="%.5f" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace"/>`,
+			clampPTZ(zoom, 0, 1))
+	}
+
+	body := fmt.Sprintf(
+		`<AbsoluteMove xmlns="http://www.onvif.org/ver20/ptz/wsdl">
+		   <ProfileToken>%s</ProfileToken>
+		   <Position>
+		     <PanTilt x="%.5f" y="%.5f" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"/>
+		     %s
+		   </Position>
+		   <Speed>
+		     <PanTilt x="%.3f" y="%.3f" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/GenericSpeedSpace"/>
+		   </Speed>
+		 </AbsoluteMove>`,
+		dev.MediaProfileToken, pan, tilt, zoomXML, speed, speed)
+
+	_, err = p.call(ctx, ip, username, password, "ptz_service",
+		"http://www.onvif.org/ver20/ptz/wsdl/AbsoluteMove", body)
+	return err
+}
+
+// SetPreset сохраняет текущее положение под именем и возвращает токен.
+func (p *PTZServiceClient) SetPreset(ctx context.Context, ip, username, password, name string) (string, error) {
+	dev, err := p.resolveTokens(ctx, ip, username, password)
+	if err != nil {
+		return "", err
+	}
+
+	body := fmt.Sprintf(
+		`<SetPreset xmlns="http://www.onvif.org/ver20/ptz/wsdl">
+		   <ProfileToken>%s</ProfileToken>
+		   <PresetName>%s</PresetName>
+		 </SetPreset>`,
+		dev.MediaProfileToken, xmlEscape(name))
+
+	data, err := p.call(ctx, ip, username, password, "ptz_service",
+		"http://www.onvif.org/ver20/ptz/wsdl/SetPreset", body)
+	if err != nil {
+		return "", err
+	}
+
+	token := firstElementText(data, "PresetToken")
+	if token == "" {
+		// Камера сохранила позицию, но токен не вернула — назвать пресет
+		// для перехода нечем. Это ошибка, а не «успех без ответа».
+		return "", fmt.Errorf("камера не вернула токен пресета")
+	}
+	return token, nil
+}
+
+// RemovePreset удаляет сохранённую позицию.
+func (p *PTZServiceClient) RemovePreset(ctx context.Context, ip, username, password, token string) error {
+	dev, err := p.resolveTokens(ctx, ip, username, password)
+	if err != nil {
+		return err
+	}
+
+	body := fmt.Sprintf(
+		`<RemovePreset xmlns="http://www.onvif.org/ver20/ptz/wsdl">
+		   <ProfileToken>%s</ProfileToken>
+		   <PresetToken>%s</PresetToken>
+		 </RemovePreset>`,
+		dev.MediaProfileToken, xmlEscape(token))
+
+	_, err = p.call(ctx, ip, username, password, "ptz_service",
+		"http://www.onvif.org/ver20/ptz/wsdl/RemovePreset", body)
+	return err
+}
+
+// SetHomePosition запоминает текущее положение как «домашнее».
+func (p *PTZServiceClient) SetHomePosition(ctx context.Context, ip, username, password string) error {
+	dev, err := p.resolveTokens(ctx, ip, username, password)
+	if err != nil {
+		return err
+	}
+
+	body := fmt.Sprintf(
+		`<SetHomePosition xmlns="http://www.onvif.org/ver20/ptz/wsdl">
+		   <ProfileToken>%s</ProfileToken>
+		 </SetHomePosition>`, dev.MediaProfileToken)
+
+	_, err = p.call(ctx, ip, username, password, "ptz_service",
+		"http://www.onvif.org/ver20/ptz/wsdl/SetHomePosition", body)
+	return err
+}
+
+// GoHome переводит камеру в домашнее положение.
+func (p *PTZServiceClient) GoHome(ctx context.Context, ip, username, password string) error {
+	dev, err := p.resolveTokens(ctx, ip, username, password)
+	if err != nil {
+		return err
+	}
+
+	body := fmt.Sprintf(
+		`<GoHome xmlns="http://www.onvif.org/ver20/ptz/wsdl">
+		   <ProfileToken>%s</ProfileToken>
+		 </GoHome>`, dev.MediaProfileToken)
+
+	_, err = p.call(ctx, ip, username, password, "ptz_service",
+		"http://www.onvif.org/ver20/ptz/wsdl/GoHome", body)
+	return err
+}
+
 // GetPresets возвращает список сохранённых позиций (может быть пустым).
 func (p *PTZServiceClient) GetPresets(ctx context.Context, ip, username, password string) ([]PTZPreset, error) {
 	dev, err := p.resolveTokens(ctx, ip, username, password)
@@ -297,6 +547,27 @@ func parseAttrFloat(data []byte, element, attr string) float64 {
 	v, err := strconv.ParseFloat(string(m[1]), 64)
 	if err != nil {
 		return 0
+	}
+	return v
+}
+
+// firstElementText достаёт текст первого элемента с таким именем.
+func firstElementText(data []byte, element string) string {
+	re := regexp.MustCompile(`<(?:[a-zA-Z0-9]+:)?` + element + `[^>]*>([^<]*)<`)
+	m := re.FindSubmatch(data)
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(string(m[1]))
+}
+
+// clampPTZ ограничивает значение диапазоном.
+func clampPTZ(v, min, max float64) float64 {
+	if v < min {
+		return min
+	}
+	if v > max {
+		return max
 	}
 	return v
 }

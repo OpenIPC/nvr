@@ -511,6 +511,53 @@ export interface PTZPreset {
   name: string
 }
 
+export interface PTZAutoSettings {
+  enabled: boolean
+  /** Токен пресета, в который возвращаемся. */
+  home_preset: string
+  return_delay_sec: number
+  /** Снять текущее положение камеры как домашнее (разовое действие). */
+  remember_home?: boolean
+  /** Сохранены ли координаты дома. */
+  has_home?: boolean
+  home_pan?: number
+  home_tilt?: number
+  home_zoom?: number
+}
+
+export interface PTZAutoState {
+  settings: PTZAutoSettings
+  last_activity?: string
+  at_home: boolean
+}
+
+export interface PTZTrackSettings {
+  enabled: boolean
+  target_classes: string[]
+  min_confidence: number
+  confirm_frames: number
+  deadband: number
+  max_step_deg: number
+  speed: number
+  hfov_deg: number
+  vfov_deg: number
+  pan_sign: number
+  tilt_sign: number
+  lost_frames: number
+  coast_ticks: number
+  search_steps: number
+  search_step_deg: number
+  search_speed: number
+}
+
+export interface PTZTrackState {
+  settings: PTZTrackSettings
+  mode: 'idle' | 'candidate' | 'tracking' | 'coasting' | 'searching' | 'paused'
+  track_id?: number
+  candidate_frames: number
+  last_seen?: string
+}
+
 export interface DiscoveredCamera {
   ip: string
   mac?: string
@@ -2197,6 +2244,24 @@ export const ptzAPI = {
   presets: (id: string) => api.get<PTZPreset[]>(`/cameras/${id}/ptz/presets`),
   gotoPreset: (id: string, token: string) =>
     api.post<{ success: boolean }>(`/cameras/${id}/ptz/presets/goto`, { token }),
+  /** Сохранить текущее положение как пресет; вернёт токен. */
+  setPreset: (id: string, name: string) =>
+    api.post<{ token: string }>(`/cameras/${id}/ptz/presets`, { name }),
+  removePreset: (id: string, token: string) =>
+    api.delete<{ success: boolean }>(`/cameras/${id}/ptz/presets/${token}`),
+  /** Точное смещение в градусах — шаг или основа слежения. */
+  relativeMove: (id: string, panDeg: number, tiltDeg: number, speed = 0.5) =>
+    api.post<{ success: boolean }>(`/cameras/${id}/ptz/relative`, {
+      pan_deg: panDeg, tilt_deg: tiltDeg, speed,
+    }),
+  autoState: (id: string) =>
+    api.get<PTZAutoState>(`/cameras/${id}/ptz/auto`),
+  setAuto: (id: string, settings: PTZAutoSettings) =>
+    api.patch<PTZAutoSettings>(`/cameras/${id}/ptz/auto`, settings),
+  trackState: (id: string) =>
+    api.get<PTZTrackState>(`/cameras/${id}/ptz/track`),
+  setTrack: (id: string, settings: PTZTrackSettings) =>
+    api.patch<PTZTrackSettings>(`/cameras/${id}/ptz/track`, settings),
 }
 
 export const scannerAPI = {
@@ -3055,6 +3120,8 @@ export interface StorageConfig {
   backend: 'minio' | 'local'
   local_path: string
   retention_days: number
+  /** Предел заполнения диска архивом, %. 0 — без ограничения. */
+  max_used_percent: number
 }
 
 export interface ServerSettings {
@@ -4061,4 +4128,68 @@ export const detectionDecisionsAPI = {
     api.get<DetectionDecisions>('/stats/detection/decisions', {
       params: params ?? {},
     }),
+}
+
+// --- Задачи наблюдения ---
+
+/**
+ * Задача наблюдения — адресная подписка на будущие события.
+ *
+ * Отличается от сохранённого поиска по архиву тем, что у неё есть
+ * получатель: создаётся словами в помощнике или в боте, а здесь её видно,
+ * можно выключить, удалить и посмотреть историю срабатываний.
+ */
+export interface WatchTask {
+  id: string
+  title: string
+  source_text: string
+  channel: string
+  target: string
+  active: boolean
+  triggered_count: number
+  last_triggered_at?: string
+  expires_at?: string
+  cooldown_minutes: number
+  once: boolean
+  detection_kinds: string[]
+  object_classes: string[]
+  colors: string[]
+  camera_ids: string[]
+  match_types: string[]
+  person_names: string[]
+  face_ids: string[]
+  plate_patterns: { mode: string; value: string }[]
+  created_at: string
+}
+
+/** Одно срабатывание задачи: что, когда и на какой камере совпало. */
+export interface WatchHit {
+  id: string
+  task_id: string
+  event_id?: string
+  camera_id?: string
+  camera_name: string
+  event_type: string
+  detail: string
+  matched_name: string
+  object_class: string
+  /** Сколько совпадений подавила задержка повторов. */
+  suppressed_count: number
+  occurred_at: string
+}
+
+export const watchAPI = {
+  list: () => api.get<{ tasks: WatchTask[] }>('/watch-tasks'),
+  /**
+   * Включает или выключает задачу, не удаляя критерии.
+   *
+   * Выключение отдельно от удаления: «пока не надо» — не то же самое, что
+   * «забудь навсегда», и человек не должен бояться потерять формулировку.
+   */
+  setActive: (id: string, active: boolean) =>
+    api.patch<WatchTask>(`/watch-tasks/${id}`, { active }),
+  remove: (id: string) => api.delete(`/watch-tasks/${id}`),
+  /** История срабатываний. before — время самой ранней показанной записи. */
+  hits: (id: string, params?: { limit?: number; before?: string }) =>
+    api.get<{ hits: WatchHit[] }>(`/watch-tasks/${id}/hits`, { params: params ?? {} }),
 }

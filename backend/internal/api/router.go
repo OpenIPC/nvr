@@ -29,7 +29,12 @@ import (
 
 type RouterConfig struct {
 	CameraSvc *service.CameraService
-	EventSvc  *service.EventService
+	// PTZAutoSvc — авто-возврат PTZ-камеры в домашний пресет.
+	// nil допустим: раздел просто не работает.
+	PTZAutoSvc *service.PTZAutoService
+	// PTZTrackSvc — слежение за человеком.
+	PTZTrackSvc *service.PTZTrackService
+	EventSvc    *service.EventService
 	// CaptionStats — состояние очереди описаний кадров. nil означает
 	// «подписи выключены», и список событий не отдаёт это поле.
 	CaptionStats func() domain.CaptionQueueStatus
@@ -271,7 +276,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	if cfg.ExternalRTSPSvc != nil {
 		cameraH.WithStreams(cfg.ExternalRTSPSvc)
 	}
-	ptzH := handlers.NewPTZHandler(cfg.CameraSvc)
+	ptzH := handlers.NewPTZHandler(cfg.CameraSvc).
+		WithAuto(cfg.PTZAutoSvc).
+		WithTracker(cfg.PTZTrackSvc)
 	docsH := handlers.NewAPIDocHandler()
 	eventH := handlers.NewEventHandler(cfg.EventSvc)
 	if cfg.CaptionStats != nil {
@@ -678,8 +685,22 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/cameras/{id}/ptz/status", ptzH.Status)
 			r.Post("/cameras/{id}/ptz/move", ptzH.Move)
 			r.Post("/cameras/{id}/ptz/stop", ptzH.Stop)
+			// Точное смещение в градусах: основа слежения и «шаг вбок»
+			// из пульта. ContinuousMove остаётся для удержания кнопки.
+			r.Post("/cameras/{id}/ptz/relative", ptzH.RelativeMove)
 			r.Get("/cameras/{id}/ptz/presets", ptzH.Presets)
+			r.Post("/cameras/{id}/ptz/presets", ptzH.SetPreset)
+			r.Delete("/cameras/{id}/ptz/presets/{token}", ptzH.RemovePreset)
 			r.Post("/cameras/{id}/ptz/presets/goto", ptzH.GotoPreset)
+			// Домашняя позиция: к ней возвращаемся после слежения.
+			r.Post("/cameras/{id}/ptz/home/set", ptzH.SetHome)
+			r.Post("/cameras/{id}/ptz/home/goto", ptzH.GoHome)
+			// Авто-возврат: камера сама едет домой после простоя.
+			r.Get("/cameras/{id}/ptz/auto", ptzH.AutoSettings)
+			r.Patch("/cameras/{id}/ptz/auto", ptzH.UpdateAutoSettings)
+			// Слежение за человеком.
+			r.Get("/cameras/{id}/ptz/track", ptzH.TrackSettings)
+			r.Patch("/cameras/{id}/ptz/track", ptzH.UpdateTrackSettings)
 
 			// Управление камерой (OpenIPC: Majestic + reboot)
 			r.Post("/cameras/{id}/restart-streamer", cameraH.RestartStreamer)
@@ -950,6 +971,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// Адресные подписки, поэтому живут отдельно от поисков по архиву.
 			r.Get("/watch-tasks", watchH.List)
 			r.Post("/watch-tasks", watchH.Create)
+			// История срабатываний: по ней видно, что именно поймала
+			// задача, и можно проверить ложные срабатывания.
+			r.Get("/watch-tasks/{id}/hits", watchH.Hits)
 			r.Patch("/watch-tasks/{id}", watchH.Update)
 			r.Delete("/watch-tasks/{id}", watchH.Delete)
 

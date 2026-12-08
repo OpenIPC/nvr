@@ -107,6 +107,13 @@ func main() {
 		// напрямую: у камер ограничено число RTSP-сессий, и лишние
 		// подключения мешали открыть поток зрителю.
 		WithGo2rtcRTSP(cfg.Go2rtcRTSP)
+
+	// Авто-возврат PTZ в домашний пресет. При старте останавливает
+	// камеры (ContinuousMove мог остаться в движении) и дальше следит
+	// за простоем.
+	ptzAutoSvc := service.NewPTZAutoService(cameraSvc)
+	go ptzAutoSvc.Run(context.Background())
+
 	eventSvc := service.NewEventService(eventRepo)
 
 	// СКУД-адаптеры
@@ -160,6 +167,15 @@ func main() {
 	// Последние рамки кадра по камерам: наложение в просмотре рисуется
 	// по ним, а не по событиям (события пишутся эпизодами).
 	trackStore := live.NewTrackStore()
+
+	// Слежение PTZ: читает последние рамки и ведёт человека короткими
+	// RelativeMove. Запускается только после создания хранилища треков.
+	ptzTrackSvc := service.NewPTZTrackService(cameraSvc, trackStore)
+	// Трекер двигает камеру в обход API, поэтому авто-возврат должен знать
+	// об этих движениях — иначе он уведёт камеру к пресету во время ведения.
+	ptzTrackSvc.SetAuto(ptzAutoSvc)
+	go ptzTrackSvc.Run(context.Background())
+
 	// Последние решения детектора: что прошло фильтры, что отклонено и
 	// почему. Нужны странице статистики — без них «камера видит машину,
 	// а события нет» неотличимо от поломки.
@@ -412,6 +428,24 @@ func main() {
 	// Автоочистка архива по глубине хранения из настроек сервера.
 	// Запускается редко: удаление старых файлов не требует частых проходов.
 	retentionSvc := service.NewRetentionService(storageSvc, postgres.NewRetentionRepo(db))
+	// Проверка свободного места — отдельно и часто. Глубина хранения не
+	// защищает от заполнения диска: 07.12.2026 раздел был забит за сутки,
+	// и Postgres перестал запускаться. Пяти минут хватает, чтобы не дать
+	// диску кончиться между часовыми проходами.
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		time.Sleep(2 * time.Minute)
+		for {
+			if cfg, err := detectionSettingsRepo.GetServerSettings(context.Background()); err == nil {
+				if n, freed := retentionSvc.CheckDisk(context.Background(), cfg); n > 0 {
+					log.Warn().Int("deleted", n).Int64("freed_bytes", freed).
+						Msg("архив переполнил диск: старые записи удалены")
+				}
+			}
+			<-ticker.C
+		}
+	}()
 	go func() {
 		// Первый проход через минуту после старта, дальше раз в час.
 		time.Sleep(time.Minute)
@@ -868,6 +902,8 @@ func main() {
 
 	router := api.NewRouter(api.RouterConfig{
 		CameraSvc:    cameraSvc,
+		PTZAutoSvc:   ptzAutoSvc,
+		PTZTrackSvc:  ptzTrackSvc,
 		CaptionStats: captionStats,
 		CameraRepo:   cameraRepo,
 		EventSvc:     eventSvc,

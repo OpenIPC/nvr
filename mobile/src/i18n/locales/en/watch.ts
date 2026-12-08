@@ -17,6 +17,12 @@ const watch = {
   expires: 'Until {{when}}',
   once: 'Fires once',
   loadFailed: 'Could not load tasks',
+  history: 'History',
+  historyTitle: 'Trigger history',
+  historyEmpty: 'This task has not triggered yet.',
+  historyEmptyLegacy:
+    'The log has been kept since 8 December. The task triggered {{count}} times before that, but those cases were not saved.',
+  suppressed: 'suppressed matches: {{count}}',
   back: 'Back',
 };
 

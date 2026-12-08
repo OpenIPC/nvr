@@ -3,7 +3,9 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -177,4 +179,54 @@ func (h *WatchTaskHandler) ownsTask(r *http.Request, id uuid.UUID) bool {
 		}
 	}
 	return false
+}
+
+// Hits отдаёт историю срабатываний задачи.
+//
+// GET /api/v1/watch-tasks/{id}/hits?limit=50&before=RFC3339
+//
+// Зачем это нужно: в списке задач видно только «срабатывала N раз», и
+// человек не может проверить, не ошибается ли система. История показывает
+// камеру, время и совпавший признак — по ним можно понять, было ли это
+// ложное срабатывание.
+func (h *WatchTaskHandler) Hits(w http.ResponseWriter, r *http.Request) {
+	if h.svc == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "наблюдение не настроено"})
+		return
+	}
+
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "некорректный идентификатор"})
+		return
+	}
+	// Чужую историю не показываем: по ней видно, где и когда человек был.
+	if !h.ownsTask(r, id) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "задача не найдена"})
+		return
+	}
+
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if v, convErr := strconv.Atoi(raw); convErr == nil {
+			limit = v
+		}
+	}
+
+	// before — время самого раннего уже показанного срабатывания. Листаем
+	// по времени, а не по смещению: новые записи не должны сдвигать
+	// страницы и показывать одно и то же дважды.
+	var before *time.Time
+	if raw := strings.TrimSpace(r.URL.Query().Get("before")); raw != "" {
+		if t, parseErr := time.Parse(time.RFC3339, raw); parseErr == nil {
+			before = &t
+		}
+	}
+
+	items, err := h.svc.Hits(r.Context(), id, limit, before)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "не удалось прочитать историю"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hits": items})
 }

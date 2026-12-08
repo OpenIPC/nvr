@@ -26,7 +26,14 @@ import { colors, radius, spacing } from '../theme';
  * это не то же самое, что «забудь навсегда», и человек не должен бояться
  * потерять формулировку, если просто устал от сообщений.
  */
-export default function WatchTasksScreen({ onBack }: { onBack: () => void }) {
+export default function WatchTasksScreen({
+  onBack,
+  onOpenHits,
+}: {
+  onBack: () => void;
+  /** Открывает историю срабатываний выбранной задачи. */
+  onOpenHits: (task: WatchTask) => void;
+}) {
   const { t } = useTranslation();
   const { client } = useApp();
 
@@ -155,6 +162,15 @@ export default function WatchTasksScreen({ onBack }: { onBack: () => void }) {
         )}
 
         <View style={styles.actions}>
+          <Pressable
+            style={styles.action}
+            // История доступна всегда: пустой журнал — тоже ответ на
+            // вопрос «почему ничего не приходит».
+            onPress={() => onOpenHits(item)}
+            disabled={busy}
+          >
+            <Text style={styles.actionText}>{t('watch.history')}</Text>
+          </Pressable>
           <Pressable
             style={[styles.action, busy && styles.actionDisabled]}
             onPress={() => void toggle(item)}

@@ -9,6 +9,7 @@ import CamerasPage from './pages/CamerasPage'
 import CameraDetailPage from './pages/CameraDetailPage'
 import ScannerPage from './pages/ScannerPage'
 import EventsPage from './pages/EventsPage'
+import WatchTasksPage from './pages/WatchTasksPage'
 import DetectionStatsPage from './pages/DetectionStatsPage'
 import AudioEventsPage from './pages/AudioEventsPage'
 import RecordingsPage from './pages/RecordingsPage'
@@ -124,6 +125,17 @@ export default function App() {
                   element={
                     <RequirePermission perm="events.view">
                       <EventsPage />
+                    </RequirePermission>
+                  }
+                />
+                {/* Задачи наблюдения: человек просил сообщить о событии.
+                    История срабатываний здесь же — иначе нельзя проверить,
+                    ловит ли задача то, что нужно. */}
+                <Route
+                  path="/watch-tasks"
+                  element={
+                    <RequirePermission perm="events.view">
+                      <WatchTasksPage />
                     </RequirePermission>
                   }
                 />

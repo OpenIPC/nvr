@@ -279,6 +279,10 @@ func (s *Service) Observe(ctx context.Context, f Features) {
 
 		hit := buildHit(task, f)
 		hit.SuppressedCount = s.takeSuppressed(task.ID)
+		// Историю пишем до доставки: доставка уходит в горутину и может не
+		// дойти (Telegram недоступен, приложение закрыто), а сам факт
+		// срабатывания должен остаться в журнале задачи.
+		s.recordHit(ctx, hit)
 		if s.deliverer != nil {
 			// Доставка не должна задерживать обработку следующих событий:
 			// поход в Telegram занимает секунды, а события идут очередью.

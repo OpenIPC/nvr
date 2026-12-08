@@ -42,8 +42,8 @@ type CameraService struct {
 	// Пустое значение означает TCP (см. WithTransport).
 	srcTransport string
 	client       *http.Client
-	ssh        *CameraSSH
-	ptz        *PTZServiceClient
+	ssh          *CameraSSH
+	ptz          *PTZServiceClient
 	// externalRTSP публикует потоки под внешними адресами для сторонних
 	// систем. Может быть nil, если внешний доступ не настроен.
 	externalRTSP *ExternalRTSPService
@@ -68,9 +68,9 @@ func NewCameraService(repo *postgres.CameraRepo, mediaAPI string) *CameraService
 		repo:         repo,
 		srcTransport: "tcp",
 		mediaAPI:     strings.TrimSuffix(mediaAPI, "/"),
-		client:   &http.Client{Timeout: 5 * time.Second},
-		ssh:      NewCameraSSH(),
-		ptz:      NewPTZServiceClient(),
+		client:       &http.Client{Timeout: 5 * time.Second},
+		ssh:          NewCameraSSH(),
+		ptz:          NewPTZServiceClient(),
 	}
 	svc.warnedNoCreds.seen = make(map[string]bool)
 	return svc
@@ -193,6 +193,126 @@ func (s *CameraService) PTZGotoPreset(ctx context.Context, id uuid.UUID, presetT
 	}
 	username, password := credentialsFromSettings(cam.Settings)
 	return s.ptz.GotoPreset(ctx, cam.IP, username, password, presetToken)
+}
+
+// PTZGotoPresetFallback переходит к пресету, а если камера отвергла токен —
+// пробует по очереди пресеты из её списка. Возвращает токен, который сработал.
+//
+// Нужен из-за особенности Vivotek SD9364: SetPreset отвечает НОВЫМ токеном
+// (camctrl_c0_preset_i1), а сам пресет остаётся под прежним (i0). Записанный
+// в настройки новый токен даёт 500, и камера молча не возвращается домой.
+func (s *CameraService) PTZGotoPresetFallback(ctx context.Context, id uuid.UUID, presetToken string) (string, error) {
+	cam, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	username, password := credentialsFromSettings(cam.Settings)
+
+	if token := strings.TrimSpace(presetToken); token != "" {
+		if err := s.ptz.GotoPreset(ctx, cam.IP, username, password, token); err == nil {
+			return token, nil
+		} else {
+			log.Warn().Err(err).Str("camera", cam.Name).Str("preset", token).
+				Msg("ptz: пресет из настроек не сработал, ищу действующий")
+		}
+	}
+
+	presets, err := s.ptz.GetPresets(ctx, cam.IP, username, password)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range presets {
+		if p.Token == presetToken {
+			continue
+		}
+		if err := s.ptz.GotoPreset(ctx, cam.IP, username, password, p.Token); err == nil {
+			return p.Token, nil
+		}
+	}
+	return "", fmt.Errorf("ни один из %d пресетов камеры не сработал", len(presets))
+}
+
+// PTZRelativeMove смещает камеру на угол в градусах.
+//
+// Основной способ точного наведения: команда завершается сама, поэтому
+// не требует таймера остановки и безопасна при падении бэкенда.
+func (s *CameraService) PTZRelativeMove(ctx context.Context, id uuid.UUID, panDeg, tiltDeg, speed float64) error {
+	cam, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	username, password := credentialsFromSettings(cam.Settings)
+
+	// Пределы проверены на Vivotek SD9364; на других камерах они могут быть
+	// уже, но выход за них камера отвергнет сама — это лучше, чем крутить
+	// вслепую на произвольный угол.
+	panDeg = clampFloat(panDeg, -180, 180)
+	tiltDeg = clampFloat(tiltDeg, -90, 90)
+	if speed <= 0 {
+		speed = 0.5
+	}
+	speed = clampFloat(speed, 0.05, 1)
+
+	return s.ptz.RelativeMove(ctx, cam.IP, username, password, panDeg, tiltDeg, speed)
+}
+
+// PTZAbsoluteMove наводит камеру в точку generic-пространства ONVIF
+// (по осям -1..1), zoom < 0 означает «зум не менять».
+//
+// Возврат по координатам нужен потому, что пресеты есть далеко не на всех
+// камерах: на Vivotek SD9364 список пресетов пуст, и GotoPreset отвечает
+// 500. GetStatus + AbsoluteMove работают независимо от пресетов.
+func (s *CameraService) PTZAbsoluteMove(ctx context.Context, id uuid.UUID, pan, tilt, zoom, speed float64) error {
+	cam, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	username, password := credentialsFromSettings(cam.Settings)
+
+	if speed <= 0 {
+		speed = 0.5
+	}
+	return s.ptz.AbsoluteMove(ctx, cam.IP, username, password, pan, tilt, zoom, speed)
+}
+
+// PTZSetPreset сохраняет текущее положение и возвращает токен.
+func (s *CameraService) PTZSetPreset(ctx context.Context, id uuid.UUID, name string) (string, error) {
+	cam, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	username, password := credentialsFromSettings(cam.Settings)
+	return s.ptz.SetPreset(ctx, cam.IP, username, password, name)
+}
+
+// PTZRemovePreset удаляет сохранённую позицию.
+func (s *CameraService) PTZRemovePreset(ctx context.Context, id uuid.UUID, token string) error {
+	cam, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	username, password := credentialsFromSettings(cam.Settings)
+	return s.ptz.RemovePreset(ctx, cam.IP, username, password, token)
+}
+
+// PTZSetHome запоминает текущее положение как домашнее.
+func (s *CameraService) PTZSetHome(ctx context.Context, id uuid.UUID) error {
+	cam, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	username, password := credentialsFromSettings(cam.Settings)
+	return s.ptz.SetHomePosition(ctx, cam.IP, username, password)
+}
+
+// PTZGoHome переводит камеру в домашнее положение.
+func (s *CameraService) PTZGoHome(ctx context.Context, id uuid.UUID) error {
+	cam, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	username, password := credentialsFromSettings(cam.Settings)
+	return s.ptz.GoHome(ctx, cam.IP, username, password)
 }
 
 func clampFloat(v, min, max float64) float64 {
@@ -485,7 +605,7 @@ func (s *CameraService) Create(ctx context.Context, req domain.CreateCameraReque
 		Status:     "offline",
 		// Новая камера всегда включена: заводят её именно для того, чтобы
 		// смотреть. Выключение — отдельное действие в карточке.
-		Enabled:   true,
+		Enabled: true,
 		// Наложение по умолчанию: имя, время и рамки в левом верхнем углу.
 		// Настраивается потом в карточке камеры.
 		OSD:       domain.DefaultCameraOSD(),

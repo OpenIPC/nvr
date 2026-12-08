@@ -303,6 +303,11 @@ func validateStorage(s *domain.StorageConfig) error {
 	if s.RetentionDays < 0 || s.RetentionDays > 3650 {
 		return errStr("retention_days must be between 0 and 3650")
 	}
+	// 100% означало бы «занять весь диск»: запись остановится сама, когда
+	// не останется места ни базе, ни журналам. Верхняя граница — 99.
+	if s.MaxUsedPercent < 0 || s.MaxUsedPercent > 99 {
+		return errStr("max_used_percent must be between 0 and 99")
+	}
 	return nil
 }
 
