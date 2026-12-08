@@ -2,6 +2,7 @@ package agentmcp
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -90,11 +91,13 @@ func TestEventsListBuildsTheQueryFromAName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	for _, want := range []string{"camera_id=" + id.String(), "from=2026-12-07", "object_class=person", "page_size=5"} {
+	for _, want := range []string{"camera_id=" + id.String(), "object_class=person", "page_size=5"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("query %q does not contain %q", got, want)
 		}
 	}
+	// Сами даты проверяются в TestEventsListNormalisesDocumentedDates: там важно
+	// не «попало в строку», а то, что REST-обработчик сможет их прочитать.
 }
 
 func TestEventsListRefusesAnUnknownCamera(t *testing.T) {
@@ -222,3 +225,170 @@ func TestServerListsAllTools(t *testing.T) {
 		}
 	}
 }
+
+// Список камер REST отдаёт МАССИВОМ верхнего уровня, а разбор ответа -
+// объектом. До исправления массив попадал в поле raw строкой, и клиенту
+// приходилось разбирать JSON внутри JSON.
+func TestCamerasListKeepsAnArrayAnswerStructured(t *testing.T) {
+	o := Options{CamerasList: okJSON(nil, `[{"id":"c1","name":"Лобби"}]`)}
+	ctx := withUser(context.Background(), adminUser())
+	_, res, err := o.camerasList(ctx, nil, camerasListIn{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	m, _ := res.(map[string]any)
+	if _, raw := m["raw"]; raw {
+		t.Fatalf("the camera array was turned into raw text: %#v", res)
+	}
+	cams, _ := m["cameras"].([]any)
+	if len(cams) != 1 {
+		t.Fatalf("cameras not structured: %#v", res)
+	}
+}
+
+func TestCamerasListKeepsAnEmptyArrayStructured(t *testing.T) {
+	o := Options{CamerasList: okJSON(nil, `[]`)}
+	ctx := withUser(context.Background(), adminUser())
+	_, res, err := o.camerasList(ctx, nil, camerasListIn{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	m, _ := res.(map[string]any)
+	if _, raw := m["raw"]; raw {
+		t.Fatalf("an empty array must not become raw text: %#v", res)
+	}
+	if _, ok := m["cameras"]; !ok {
+		t.Fatalf("empty list must still answer a cameras field: %#v", res)
+	}
+}
+
+// Инструмент обещает «2026-12-07» и время без зоны, а REST-обработчик событий
+// читает только RFC3339 и секунды Unix: непрочитанное ограничение он молча
+// выбрасывает, и поиск отвечает за все времена.
+func TestEventsListNormalisesDocumentedDates(t *testing.T) {
+	var fromQ, toQ string
+	o := Options{EventsList: func(w http.ResponseWriter, r *http.Request) {
+		fromQ, toQ = r.URL.Query().Get("from"), r.URL.Query().Get("to")
+		_, _ = io.WriteString(w, `{"events":[],"total":0}`)
+	}}
+	ctx := withUser(context.Background(), adminUser())
+
+	if _, _, err := o.eventsList(ctx, nil, eventsListIn{From: "2026-12-07", To: "2026-12-07T15:04:05"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	from, err := time.Parse(time.RFC3339, fromQ)
+	if err != nil {
+		t.Fatalf("from=%q is not RFC3339: %v", fromQ, err)
+	}
+	if from.Day() != 7 || from.Hour() != 0 || from.Minute() != 0 {
+		t.Fatalf("date-only from must mean the start of that day, got %s", from)
+	}
+	to, err := time.Parse(time.RFC3339, toQ)
+	if err != nil {
+		t.Fatalf("to=%q is not RFC3339: %v", toQ, err)
+	}
+	if to.Day() != 7 || to.Hour() != 15 || to.Minute() != 4 || to.Second() != 5 {
+		t.Fatalf("zoneless time lost its value, got %s", to)
+	}
+
+	// Дата без времени в «to» - весь день: запрос в БД сравнивает timestamp <= to.
+	if _, _, err := o.eventsList(ctx, nil, eventsListIn{To: "2026-12-07"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	end, err := time.Parse(time.RFC3339, toQ)
+	if err != nil || end.Hour() != 23 || end.Minute() != 59 {
+		t.Fatalf("date-only to must mean the end of that day, got %q (%v)", toQ, err)
+	}
+}
+
+func TestEventsListRefusesAnUnparsableDate(t *testing.T) {
+	o := Options{EventsList: okJSON(nil, `{"events":[],"total":0}`)}
+	ctx := withUser(context.Background(), adminUser())
+	if _, _, err := o.eventsList(ctx, nil, eventsListIn{From: "вчера"}); err == nil {
+		t.Fatal("a bound the REST cannot read must be an error, not silently dropped")
+	}
+}
+
+// Два совпадения по части имени - это не повод взять первое: инструмент
+// включит чужую камеру. Нужен отказ с просьбой уточнить.
+func TestFindCameraRefusesAmbiguousNames(t *testing.T) {
+	o := Options{Cameras: camStub{
+		{ID: uuid.New(), Name: "Подъезд 1"},
+		{ID: uuid.New(), Name: "Подъезд 2"},
+	}}
+	if _, err := o.findCamera(context.Background(), "подъезд"); err == nil {
+		t.Fatal("two cameras match «подъезд»: must ask for a more specific name or an id")
+	}
+}
+
+func TestFindCameraPrefersTheExactName(t *testing.T) {
+	want := uuid.New()
+	o := Options{Cameras: camStub{
+		{ID: uuid.New(), Name: "Кухня-2"},
+		{ID: want, Name: "Кухня"},
+	}}
+	cam, err := o.findCamera(context.Background(), "кухня")
+	if err != nil || cam.ID != want {
+		t.Fatalf("exact name must win over a partial match: %v, %v", cam, err)
+	}
+}
+
+func TestFaceAppearancesRefusesAmbiguousPerson(t *testing.T) {
+	called := false
+	o := Options{
+		FacesList: okJSON(nil, `{"faces":[{"id":"f1","name":"Катерина"},{"id":"f2","name":"Катя Смирнова"}]}`),
+		FaceAppearances: func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			_, _ = io.WriteString(w, `{"appearances":[]}`)
+		},
+	}
+	ctx := withUser(context.Background(), adminUser())
+	_, _, err := o.faceAppearances(ctx, nil, faceAppearancesIn{Person: "кат"})
+	if err == nil {
+		t.Fatal("two faces match «кат»: must ask for a fuller name or a face_id")
+	}
+	if called {
+		t.Fatal("the handler must not run on an ambiguous name")
+	}
+	if !strings.Contains(err.Error(), "неоднознач") && !strings.Contains(err.Error(), "уточн") {
+		t.Fatalf("the error must ask for a more specific name, got: %v", err)
+	}
+}
+
+// Задача наблюдения уходит push-ом: он шлёт текст и идентификаторы, но не
+// вложения. Рекламировать send_snapshot/send_clip в схеме - значит обещать
+// доставку, которой нет (Qodo, PR #22).
+func TestWatchCreateDoesNotAdvertiseUndeliverableAttachments(t *testing.T) {
+	ctx := context.Background()
+	server := NewServer(Options{})
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, nil)
+	t1, t2 := mcp.NewInMemoryTransports()
+	go func() { _, _ = server.Connect(ctx, t1, nil) }()
+	cs, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer cs.Close()
+
+	res, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("list tools: %v", err)
+	}
+	for _, tool := range res.Tools {
+		if tool.Name != "watch_task_create" {
+			continue
+		}
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatalf("schema: %v", err)
+		}
+		for _, bad := range []string{"send_snapshot", "send_clip"} {
+			if strings.Contains(string(raw), bad) {
+				t.Fatalf("watch_task_create advertises %q, but push delivery cannot send it: %s", bad, raw)
+			}
+		}
+		return
+	}
+	t.Fatal("watch_task_create not listed")
+}
+

@@ -131,7 +131,7 @@ func NewServer(o Options) *mcp.Server {
 	}, o.watchTasksList)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "watch_task_create",
-		Description: "Поставить наблюдение: сообщить, когда событие совпадёт с критериями (камера, класс, цвет, человек, лицо, смысл). Уведомление придёт владельцу токена.",
+		Description: "Поставить наблюдение: сообщить, когда событие совпадёт с критериями (камера, класс, цвет, человек, лицо, смысл). Уведомление придёт владельцу токена push-сообщением: текст и идентификаторы события, без снимка и клипа.",
 	}, o.watchTaskCreate)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "watch_task_update",
@@ -209,8 +209,18 @@ func call(ctx context.Context, h http.HandlerFunc, method, target string, body a
 	out := map[string]any{}
 	raw := rec.Body.Bytes()
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &out); err != nil {
+		// Разбираем в any, а не сразу в map: часть обработчиков отвечает
+		// массивом верхнего уровня (список камер), и раньше такой ответ
+		// целиком превращался в строку raw, которую клиенту приходилось
+		// разбирать второй раз. Массив заворачивается в items, чтобы
+		// инструмент назвал поле по смыслу.
+		var decoded any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
 			out = map[string]any{"raw": string(raw)}
+		} else if m, ok := decoded.(map[string]any); ok {
+			out = m
+		} else {
+			out = map[string]any{"items": decoded}
 		}
 	}
 	if rec.Code >= http.StatusBadRequest {
@@ -244,19 +254,45 @@ func (o *Options) findCamera(ctx context.Context, ref string) (*domain.Camera, e
 		return nil, fmt.Errorf("камеры с id %s нет", id)
 	}
 	low := strings.ToLower(ref)
-	for i := range cams {
-		if strings.ToLower(cams[i].Name) == low {
-			return &cams[i], nil
+	// Точное имя важнее частичного, но внутри одного уровня совпадение
+	// должно быть единственным: два «Подъезда» - это не повод взять
+	// первый по порядку создания, а повод переспросить.
+	var exact, partial []domain.Camera
+	for _, c := range cams {
+		name := strings.ToLower(c.Name)
+		switch {
+		case name == low:
+			exact = append(exact, c)
+		case strings.Contains(name, low):
+			partial = append(partial, c)
 		}
 	}
-	for i := range cams {
-		if strings.Contains(strings.ToLower(cams[i].Name), low) {
-			return &cams[i], nil
+	candidates := exact
+	if len(candidates) == 0 {
+		candidates = partial
+	}
+	if len(candidates) == 1 {
+		c := candidates[0]
+		return &c, nil
+	}
+	if len(candidates) > 1 {
+		parts := make([]string, 0, len(candidates))
+		for _, c := range candidates {
+			// Скрытые камеры не выдаём даже в подсказке.
+			if o.allowsCamera(ctx, c.ID) {
+				parts = append(parts, fmt.Sprintf("%s (%s)", c.Name, c.ID))
+			}
+		}
+		if len(parts) > 0 {
+			return nil, fmt.Errorf("камера «%s» неоднозначна: подходят %s. Назови id или более точное имя",
+				ref, strings.Join(parts, ", "))
 		}
 	}
 	names := make([]string, 0, len(cams))
 	for _, c := range cams {
-		names = append(names, c.Name)
+		if o.allowsCamera(ctx, c.ID) {
+			names = append(names, c.Name)
+		}
 	}
 	return nil, fmt.Errorf("камера «%s» не найдена. Есть: %s", ref, strings.Join(names, ", "))
 }
@@ -314,17 +350,49 @@ func (o *Options) camerasList(ctx context.Context, _ *mcp.CallToolRequest, _ cam
 	if err != nil {
 		return nil, nil, err
 	}
+	// REST отвечает массивом, и call кладёт его в items: инструменту нужно
+	// осмысленное имя поля, а не обёртка транспорта.
+	if items, ok := res["items"]; ok {
+		return jsonResult(map[string]any{"cameras": items})
+	}
 	return jsonResult(res)
 }
 
 type eventsListIn struct {
 	Camera      string `json:"camera,omitempty" jsonschema:"имя или id камеры; пусто — все доступные"`
-	From        string `json:"from,omitempty" jsonschema:"начало периода: 2026-12-07 или 2026-12-07T15:04:05"`
-	To          string `json:"to,omitempty" jsonschema:"конец периода"`
+	From        string `json:"from,omitempty" jsonschema:"начало периода: 2026-12-07 (весь день), 2026-12-07T15:04:05 или RFC3339"`
+	To          string `json:"to,omitempty" jsonschema:"конец периода; дата без времени значит весь день включительно"`
 	ObjectClass string `json:"object_class,omitempty" jsonschema:"класс объекта: person, car, ..."`
 	Search      string `json:"search,omitempty" jsonschema:"поиск по тексту: подпись, номер, имя"`
 	Page        int    `json:"page,omitempty" jsonschema:"страница, с 1"`
 	PageSize    int    `json:"page_size,omitempty" jsonschema:"размер страницы, до 100"`
+}
+
+// normalizeTimeBound приводит время к RFC3339.
+//
+// REST-обработчик событий читает только RFC3339 и секунды Unix, а инструмент
+// обещает и «2026-12-07»: непрочитанное ограничение он молча выбрасывает, и
+// поиск отвечает за все времена. Дата без времени понимается в часовом поясе
+// сервера; для конца периода берётся конец дня, потому что запрос в БД
+// сравнивает timestamp <= to.
+func normalizeTimeBound(raw string, endOfDay bool) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.Format(time.RFC3339), nil
+	}
+	if t, err := time.ParseInLocation("2006-01-02T15:04:05", raw, time.Local); err == nil {
+		return t.Format(time.RFC3339), nil
+	}
+	if d, err := time.ParseInLocation("2006-01-02", raw, time.Local); err == nil {
+		if endOfDay {
+			d = d.AddDate(0, 0, 1).Add(-time.Nanosecond)
+		}
+		return d.Format(time.RFC3339), nil
+	}
+	return "", fmt.Errorf("время «%s» не понято: нужен 2026-12-07, 2026-12-07T15:04:05 или RFC3339", raw)
 }
 
 func (o *Options) eventsList(ctx context.Context, _ *mcp.CallToolRequest, in eventsListIn) (*mcp.CallToolResult, any, error) {
@@ -339,11 +407,19 @@ func (o *Options) eventsList(ctx context.Context, _ *mcp.CallToolRequest, in eve
 		}
 		q.Set("camera_id", cam.ID.String())
 	}
-	if in.From != "" {
-		q.Set("from", in.From)
+	from, err := normalizeTimeBound(in.From, false)
+	if err != nil {
+		return nil, nil, err
 	}
-	if in.To != "" {
-		q.Set("to", in.To)
+	to, err := normalizeTimeBound(in.To, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	if from != "" {
+		q.Set("from", from)
+	}
+	if to != "" {
+		q.Set("to", to)
 	}
 	if in.ObjectClass != "" {
 		q.Set("object_class", in.ObjectClass)
@@ -406,27 +482,37 @@ func (o *Options) faceAppearances(ctx context.Context, _ *mcp.CallToolRequest, i
 		}
 		faces, _ := list["faces"].([]any)
 		low := strings.ToLower(strings.TrimSpace(in.Person))
-		var exact, partial string
+		// Как и у камер: точное имя важнее частичного, но внутри уровня
+		// совпадение должно быть единственным - двух «Кать» нельзя
+		// различить по порядку в справочнике.
+		var exactIDs, partialIDs []string
+		var exactNames, partialNames []string
 		for _, raw := range faces {
 			f, ok := raw.(map[string]any)
 			if !ok {
 				continue
 			}
-			name := strings.ToLower(strings.TrimSpace(fmt.Sprint(f["name"])))
+			name := fmt.Sprint(f["name"])
 			fid := fmt.Sprint(f["id"])
-			if name == low && exact == "" {
-				exact = fid
-			}
-			if partial == "" && strings.Contains(name, low) {
-				partial = fid
+			switch {
+			case strings.ToLower(strings.TrimSpace(name)) == low:
+				exactIDs, exactNames = append(exactIDs, fid), append(exactNames, name)
+			case strings.Contains(strings.ToLower(name), low):
+				partialIDs, partialNames = append(partialIDs, fid), append(partialNames, name)
 			}
 		}
-		id = exact
-		if id == "" {
-			id = partial
+		ids, names := exactIDs, exactNames
+		if len(ids) == 0 {
+			ids, names = partialIDs, partialNames
 		}
-		if id == "" {
+		switch len(ids) {
+		case 1:
+			id = ids[0]
+		case 0:
 			return nil, nil, fmt.Errorf("человека «%s» нет в справочнике лиц", in.Person)
+		default:
+			return nil, nil, fmt.Errorf("человек «%s» неоднозначен: подходят %s. Уточни имя или назови face_id",
+				in.Person, strings.Join(names, ", "))
 		}
 	}
 	q := url.Values{}
@@ -527,8 +613,6 @@ type watchCreateIn struct {
 	QueryText      string   `json:"query_text,omitempty" jsonschema:"смысловой критерий словами (нужен semantic)"`
 	Semantic       *bool    `json:"semantic,omitempty"`
 	MinScore       *float64 `json:"min_score,omitempty"`
-	SendSnapshot   *bool    `json:"send_snapshot,omitempty"`
-	SendClip       *bool    `json:"send_clip,omitempty"`
 	CooldownMin    *int     `json:"cooldown_minutes,omitempty"`
 	Once           *bool    `json:"once,omitempty"`
 	ExpiresAt      string   `json:"expires_at,omitempty" jsonschema:"когда задача истекает, RFC3339"`
@@ -557,12 +641,6 @@ func (o *Options) watchTaskCreate(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	if in.MinScore != nil {
 		body["min_score"] = *in.MinScore
-	}
-	if in.SendSnapshot != nil {
-		body["send_snapshot"] = *in.SendSnapshot
-	}
-	if in.SendClip != nil {
-		body["send_clip"] = *in.SendClip
 	}
 	if in.CooldownMin != nil {
 		body["cooldown_minutes"] = *in.CooldownMin
