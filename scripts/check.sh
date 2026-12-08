@@ -18,7 +18,7 @@ if command -v docker >/dev/null 2>&1; then
         -v "$PWD/backend":/app \
         -v nvr-gomod:/go/pkg/mod \
         -v nvr-gocache:/root/.cache/go-build \
-        -w /app golang:1.22-alpine \
+        -w /app golang:1.25-alpine \
         sh -c "go build ./... && go test ./..."
 else
     echo "docker не найден — пропущено"

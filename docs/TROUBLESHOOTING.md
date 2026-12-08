@@ -630,22 +630,20 @@ MINIO_PUBLIC_ENDPOINT=192.168.1.111:9000
 go: go.mod requires go >= 1.25.0 (running go 1.22.12; GOTOOLCHAIN=local)
 ```
 
-**Причина:** команды `go get` и `go mod tidy` поднимают требование версии
-Go, а образ построен на `golang:1.22-alpine`.
+**Причина:** модулю действительно нужен Go 1.25 — его требует
+`github.com/modelcontextprotocol/go-sdk` (MCP-эндпоинт бэкенда). Это не
+случайное завышение от `go get`: на Go 1.22 сам SDK отказывается собираться.
 
-**Решение:** зафиксировать версию и понизить транзитивные зависимости:
+**Решение:** собирать на `golang:1.25-alpine`, как в `backend/Dockerfile` и
+`scripts/check.sh`. Не понижайте версию через `go mod edit -go=1.22` — SDK всё
+равно откажется, а понижение только спрячет настоящую причину.
+
+Если после `go get` версия в `go.mod` поднялась ещё выше, обновите образ в
+`backend/Dockerfile` и `scripts/check.sh` под неё, а не наоборот.
 
 ```bash
-cd backend
-go mod edit -go=1.22 -toolchain=none
-go get golang.org/x/crypto@v0.28.0 golang.org/x/net@v0.28.0 \
-       golang.org/x/sys@v0.26.0 golang.org/x/text@v0.19.0 \
-       golang.org/x/sync@v0.8.0 github.com/klauspost/compress@v1.17.9
-go mod edit -go=1.22 -toolchain=none
-head -4 go.mod     # должно быть go 1.22
+head -4 backend/go.mod   # go 1.25.0 или новее
 ```
-
-После любых `go get` проверяйте версию в `go.mod`.
 
 ---
 

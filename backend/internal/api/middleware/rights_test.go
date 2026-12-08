@@ -58,6 +58,9 @@ func TestPermissionFor(t *testing.T) {
 		{http.MethodGet, "/api/v1/recordings", domain.PermArchiveView},
 		{http.MethodGet, "/api/v1/recordings/file", domain.PermArchiveView},
 		{http.MethodDelete, "/api/v1/recordings/rec-1", domain.PermArchiveManage},
+		// Поиск по архиву словами читает тот же архив: право одно, иначе
+		// REST открывает больше, чем MCP-инструмент с тем же смыслом.
+		{http.MethodGet, "/api/v1/archive/search", domain.PermArchiveView},
 
 		// Пользователи и свои данные.
 		{http.MethodGet, "/api/v1/users", domain.PermUsersManage},

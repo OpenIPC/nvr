@@ -8,7 +8,7 @@
 
 | Сервис | Технология | Порт | Назначение |
 |---|---|---|---|
-| `backend` | Go 1.22, chi, pgx | 8080 | REST API, бизнес-логика |
+| `backend` | Go 1.25, chi, pgx | 8080 | REST API, бизнес-логика |
 | `webui` | React 18, TypeScript, nginx | 3001 | Веб-интерфейс |
 | `go2rtc` | go2rtc | 8554, 1984, 8555 | Приём RTSP, раздача MSE/WebRTC/HLS |
 | `rtsp-proxy` | nginx (модуль `stream`) | 9784 | RTSP для внешних систем |

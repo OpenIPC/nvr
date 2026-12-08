@@ -85,6 +85,10 @@ var routeRules = []Rule{
 	// Архив: смотреть и удалять — разные права.
 	{Prefix: "/api/v1/recordings", Method: http.MethodGet, Perm: domain.PermArchiveView},
 	{Prefix: "/api/v1/recordings", Perm: domain.PermArchiveManage},
+	// Поиск по архиву словами читает тот же архив, что и страница записей:
+	// без этого правила REST открывал бы больше, чем MCP-инструмент с тем
+	// же смыслом и тем же правом.
+	{Prefix: "/api/v1/archive/search", Method: http.MethodGet, Perm: domain.PermArchiveView},
 
 	// События и распознавание.
 	{Prefix: "/api/v1/events", Method: http.MethodGet, Perm: domain.PermEventsView},
@@ -181,10 +185,19 @@ const (
 	clientKey
 )
 
-// UserFromContext возвращает пользователя, загруженного проверкой прав.
+// UserFromContext достаёт пользователя, положенного RequirePermission.
 func UserFromContext(ctx context.Context) *domain.User {
 	user, _ := ctx.Value(userKey).(*domain.User)
 	return user
+}
+
+// ContextWithUser кладёт пользователя в контекст.
+//
+// Нужен там, где запрос строится в обход HTTP-цепочки: у MCP-инструментов
+// свой транспорт, и проверку прав делает сам инструмент, а в тестах
+// пользователь подставляется этим помощником.
+func ContextWithUser(ctx context.Context, user *domain.User) context.Context {
+	return context.WithValue(ctx, userKey, user)
 }
 
 // ClientFromContext возвращает клиента, из которого пришёл запрос.
@@ -272,12 +285,8 @@ func RequirePermission(users *service.UserService) func(http.Handler) http.Handl
 			// пользователей как работа человека.
 			users.TouchPresence(r.Context(), user.ID)
 
-			next.ServeHTTP(w, r.WithContext(
-				context.WithValue(
-					context.WithValue(r.Context(), userKey, user),
-					clientKey, client,
-				),
-			))
+			ctx := context.WithValue(r.Context(), clientKey, client)
+			next.ServeHTTP(w, r.WithContext(ContextWithUser(ctx, user)))
 		})
 	}
 }

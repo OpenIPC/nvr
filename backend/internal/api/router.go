@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/jwtauth/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nvr/backend/internal/agentmcp"
 	"github.com/nvr/backend/internal/api/handlers"
 	mw "github.com/nvr/backend/internal/api/middleware"
 	"github.com/nvr/backend/internal/discovery"
@@ -1216,6 +1217,29 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 				r.Put("/sip/rules/{id}", sipH.UpdateRule)
 				r.Delete("/sip/rules/{id}", sipH.DeleteRule)
 			}
+
+			// MCP: тот же API для сторонних агентов (Hermes, голосовой
+			// шлюз, OpenCode). Права проверяет каждый инструмент сам:
+			// middleware видит только путь /mcp и имён инструментов не
+			// знает, а инструменты переиспользуют те же обработчики.
+			r.Handle("/mcp", agentmcp.Handler(agentmcp.Options{
+				CamerasList:     cameraH.List,
+				EventsList:      eventH.List,
+				FacesList:       recogH.ListFaces,
+				FaceAppearances: recogH.FaceAppearances,
+				ArchiveSearch:   archiveH.Search,
+				WatchList:       watchH.List,
+				WatchCreate:     watchH.Create,
+				WatchUpdate:     watchH.Update,
+				WatchDelete:     watchH.Delete,
+				AssistantAsk:    assistantH.Ask,
+				Cameras:         cfg.CameraSvc,
+				BotStore:        telegrambot.NewPGStore(cfg.DB),
+				Storage:         cfg.StorageSvc,
+				Guard:           accessGuard,
+				TokenAuth:       tokenAuth,
+				PublicURL:       cfg.PublicURL,
+			}))
 		})
 	})
 

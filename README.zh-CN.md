@@ -572,7 +572,7 @@ sudo ./scripts/install-service.sh --uninstall   # 移除自启
 
 | 组件 | 技术 | 用途 |
 |---|---|---|
-| 后端 | Go 1.22、chi、pgx | REST API、业务逻辑、摄像头管理 |
+| 后端 | Go 1.25、chi、pgx | REST API、业务逻辑、摄像头管理 |
 | 网页界面 | React 18、TypeScript、Vite | 含 MSE/WebRTC 播放器、云台面板和设置的单页应用 |
 | 媒体服务器 | go2rtc | 接收 RTSP、分发 MSE/WebRTC、录像 |
 | 移动应用 | React Native、ExoPlayer | 在 Android 手机和电视上查看摄像头与录像 |
