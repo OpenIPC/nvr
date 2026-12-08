@@ -64,6 +64,13 @@ func Auth(tokenAuth *jwtauth.JWTAuth, keys *service.APIKeyService) func(http.Han
 					return
 				}
 			}
+			// Ссылка на клип подписана тем же ключом, что и сессия, но
+			// сессией не является: она разрешает скачать одну запись и не
+			// должна открывать остальной API.
+			if _, ok := token.Get("clip_path"); ok {
+				writeJSON(w, http.StatusUnauthorized, "ссылка на запись не даёт доступа к API")
+				return
+			}
 			next.ServeHTTP(w, r.WithContext(
 				jwtauth.NewContext(r.Context(), token, nil)))
 		})

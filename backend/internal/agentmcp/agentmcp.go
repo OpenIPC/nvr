@@ -83,11 +83,21 @@ type Options struct {
 // сообщений клиенту у нас нет, так что сессию хранить незачем.
 func Handler(o Options) http.Handler {
 	server := NewServer(o)
-	return mcp.NewStreamableHTTPHandler(
+	h := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
 	)
+	// Ассистент внутри MCP может отвечать до 60 секунд, а у сервера
+	// WriteTimeout 30: без продления срока записи на этом маршруте готовый
+	// ответ теряется по дороге к клиенту.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(mcpWriteBudget))
+		h.ServeHTTP(w, r)
+	})
 }
+
+// mcpWriteBudget покрывает ответ ассистента (60 с) с запасом на сериализацию.
+const mcpWriteBudget = 75 * time.Second
 
 // NewServer собирает MCP-сервер со всеми инструментами.
 func NewServer(o Options) *mcp.Server {
@@ -259,6 +269,11 @@ func (o *Options) findCamera(ctx context.Context, ref string) (*domain.Camera, e
 	// первый по порядку создания, а повод переспросить.
 	var exact, partial []domain.Camera
 	for _, c := range cams {
+		// Камера, которую вызывающий не видит, не участвует и в выборе:
+		// иначе её имя угадывалось бы через ответ инструмента.
+		if !o.allowsCamera(ctx, c.ID) {
+			continue
+		}
 		name := strings.ToLower(c.Name)
 		switch {
 		case name == low:
@@ -318,13 +333,21 @@ func (o *Options) mediaURL(ctx context.Context, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("нет токена в запросе: %w", err)
 	}
-	now := time.Now()
-	next := make(map[string]any, len(claims)+2)
-	for k, v := range claims {
-		next[k] = v
+	userID, _ := claims["user_id"]
+	if userID == nil {
+		return "", errors.New("в токене нет пользователя")
 	}
-	next["iat"] = now.Unix()
-	next["exp"] = now.Add(5 * time.Minute).Unix()
+	now := time.Now()
+	// Только пользователь и конкретная запись: если положить сюда все
+	// утверждения вызывающего, пятиминутная ссылка на клип станет
+	// полноценной сессией аккаунта. auth.go отвергает такой токен на всех
+	// обычных маршрутах, а здесь он годится ровно для path.
+	next := map[string]any{
+		"user_id":   userID,
+		"clip_path": path,
+		"iat":       now.Unix(),
+		"exp":       now.Add(5 * time.Minute).Unix(),
+	}
 
 	_, token, err := o.TokenAuth.Encode(next)
 	if err != nil {
@@ -622,10 +645,14 @@ func (o *Options) watchTaskCreate(ctx context.Context, _ *mcp.CallToolRequest, i
 	if _, err := requirePerm(ctx, domain.PermEventsManage); err != nil {
 		return nil, nil, err
 	}
+	ids, err := o.scopedCameraIDs(ctx, in.CameraIDs)
+	if err != nil {
+		return nil, nil, err
+	}
 	body := map[string]any{
 		"title":           in.Title,
 		"source_text":     in.SourceText,
-		"camera_ids":      nonNilUUIDs(in.CameraIDs),
+		"camera_ids":      ids,
 		"detection_kinds": in.DetectionKinds,
 		"object_classes":  in.ObjectClasses,
 		"colors":          in.Colors,
@@ -714,6 +741,48 @@ func nonNilUUIDs(in []string) []string {
 		return []string{}
 	}
 	return in
+}
+
+// scopedCameraIDs проверяет камеры задачи наблюдения и сводит пустой список
+// к тому, что владелец токена видит сейчас.
+//
+// Пустой список в API значит «любая камера»: подписка с чужим id или без
+// списка присылала бы адресату события с камер, которых он не видит.
+func (o *Options) scopedCameraIDs(ctx context.Context, ids []string) ([]string, error) {
+	out := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, raw := range ids {
+		id, err := uuid.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("камера «%s»: нужен id камеры", raw)
+		}
+		if !o.allowsCamera(ctx, id) {
+			return nil, fmt.Errorf("камера %s недоступна", id)
+		}
+		if !seen[id.String()] {
+			seen[id.String()] = true
+			out = append(out, id.String())
+		}
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	if o.Cameras == nil {
+		return nil, errors.New("список камер недоступен: назови камеры явно")
+	}
+	cams, err := o.Cameras.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("не удалось прочитать камеры: %w", err)
+	}
+	for _, c := range cams {
+		if o.allowsCamera(ctx, c.ID) {
+			out = append(out, c.ID.String())
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("не видно ни одной камеры")
+	}
+	return out, nil
 }
 
 type cameraSnapshotIn struct {

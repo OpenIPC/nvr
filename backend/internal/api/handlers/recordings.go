@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/jwtauth/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nvr/backend/internal/domain"
@@ -58,6 +59,28 @@ func (h *RecordingHandler) signedURL(filePath string) string {
 	return "/api/v1/recordings/file?path=" + url.QueryEscape(filePath)
 }
 
+// clipTokenAllowsPath проверяет, что ссылка на запись выдана именно для path.
+//
+// Токен клипа подписан тем же ключом, что и сессия, поэтому без этой привязки
+// он открывал бы любой файл, доступный аккаунту. Обычный токен сессии (без
+// отметки clip_path) здесь не ограничивается: его проверяет guard по доступу
+// к камере записи, как и раньше.
+func clipTokenAllowsPath(tokenAuth *jwtauth.JWTAuth, tokenStr, path string) bool {
+	if tokenAuth == nil || tokenStr == "" {
+		return true
+	}
+	tok, err := jwtauth.VerifyToken(tokenAuth, tokenStr)
+	if err != nil || tok == nil {
+		return true
+	}
+	raw, ok := tok.Get("clip_path")
+	if !ok {
+		return true
+	}
+	want, _ := raw.(string)
+	return want == path
+}
+
 // File отдаёт файл записи — из MinIO или с локального диска.
 // GET /api/v1/recordings/file?path=minio%3A... | local%3A%2F...
 //
@@ -71,6 +94,22 @@ func (h *RecordingHandler) File(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	if path == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is required"})
+		return
+	}
+
+	// Ссылка на клип подписана под конкретную запись: токен, пришедший с
+	// другим путём, не должен открывать чужой файл, даже если у аккаунта
+	// есть к нему доступ.
+	var tokenAuth *jwtauth.JWTAuth
+	if h.guard != nil {
+		tokenAuth = h.guard.tokenAuth
+	}
+	tokenStr := r.URL.Query().Get("jwt")
+	if tokenStr == "" {
+		tokenStr = r.URL.Query().Get("token")
+	}
+	if !clipTokenAllowsPath(tokenAuth, tokenStr, path) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "ссылка выдана на другую запись"})
 		return
 	}
 

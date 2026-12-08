@@ -85,6 +85,10 @@ var routeRules = []Rule{
 	// Архив: смотреть и удалять — разные права.
 	{Prefix: "/api/v1/recordings", Method: http.MethodGet, Perm: domain.PermArchiveView},
 	{Prefix: "/api/v1/recordings", Perm: domain.PermArchiveManage},
+	// Поиск по архиву словами читает тот же архив, что и страница записей:
+	// без этого правила REST открывал бы больше, чем MCP-инструмент с тем
+	// же смыслом и тем же правом.
+	{Prefix: "/api/v1/archive/search", Method: http.MethodGet, Perm: domain.PermArchiveView},
 
 	// События и распознавание.
 	{Prefix: "/api/v1/events", Method: http.MethodGet, Perm: domain.PermEventsView},

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +146,7 @@ func TestWatchCreateNeedsManageAndForcesPush(t *testing.T) {
 	}
 
 	ctx = withUser(context.Background(), adminUser())
+	o = Options{WatchCreate: h, Cameras: camStub{{ID: uuid.New(), Name: "Кухня"}}}
 	if _, _, err := o.watchTaskCreate(ctx, nil, watchCreateIn{Title: "номер 132", ObjectClasses: []string{"car"}}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -153,6 +155,34 @@ func TestWatchCreateNeedsManageAndForcesPush(t *testing.T) {
 	}
 	if !strings.Contains(body, `"object_classes":["car"]`) {
 		t.Fatalf("criteria not forwarded: %s", body)
+	}
+}
+
+// Камеры задачи наблюдения проверяются так же, как при доступе к событию:
+// подставленный id не должен превратиться в подписку на чужую камеру, а
+// пустой список в API значит «любая» - его нужно свести к видимым.
+func TestWatchCreateValidatesCameras(t *testing.T) {
+	var body string
+	h := func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body = string(raw)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":"x"}`)
+	}
+	ctx := withUser(context.Background(), adminUser())
+
+	o := Options{WatchCreate: h, Cameras: camStub{}}
+	if _, _, err := o.watchTaskCreate(ctx, nil, watchCreateIn{Title: "x", CameraIDs: []string{"кухня"}}); err == nil {
+		t.Fatal("a non-UUID camera id must be refused")
+	}
+
+	id := uuid.New()
+	o = Options{WatchCreate: h, Cameras: camStub{{ID: id, Name: "Кухня"}}}
+	if _, _, err := o.watchTaskCreate(ctx, nil, watchCreateIn{Title: "x"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(body, id.String()) {
+		t.Fatalf("an omitted camera list must be resolved to the visible cameras, body: %s", body)
 	}
 }
 
@@ -182,6 +212,40 @@ func TestMediaURLIsShortLivedAndKeepsTheCaller(t *testing.T) {
 	}
 	if uid, _ := verified.Get("user_id"); uid != "u-1" {
 		t.Fatalf("claims not carried: %v", uid)
+	}
+}
+
+// Ссылка на клип не должна быть пропуском в остальной API: она несёт только
+// пользователя и конкретную запись, которую разрешает скачать (Qodo, PR #22).
+func TestMediaURLIsBoundToTheRecordingAndNothingElse(t *testing.T) {
+	ta := jwtauth.New("HS256", []byte("test-secret"), nil)
+	o := Options{TokenAuth: ta, PublicURL: "http://nvr.local"}
+
+	tok := jwt.New()
+	_ = tok.Set("user_id", "u-1")
+	_ = tok.Set("role", "admin")
+	_ = tok.Set("permissions", map[string]any{"users.manage": true})
+	ctx := jwtauth.NewContext(context.Background(), tok, nil)
+
+	link, err := o.mediaURL(ctx, "local:/nvr/video/a.mp4")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	raw := link[strings.Index(link, "jwt=")+4:]
+	verified, err := jwtauth.VerifyToken(ta, raw)
+	if err != nil {
+		t.Fatalf("minted token does not verify: %v", err)
+	}
+	if p, _ := verified.Get("clip_path"); p != "local:/nvr/video/a.mp4" {
+		t.Fatalf("clip_path = %v, want the recording path", p)
+	}
+	for _, forbidden := range []string{"role", "permissions"} {
+		if v, ok := verified.Get(forbidden); ok {
+			t.Fatalf("the clip link carries %q (%v): it would be a full account credential", forbidden, v)
+		}
+	}
+	if uid, _ := verified.Get("user_id"); uid != "u-1" {
+		t.Fatalf("user_id not carried: %v", uid)
 	}
 }
 
@@ -390,5 +454,31 @@ func TestWatchCreateDoesNotAdvertiseUndeliverableAttachments(t *testing.T) {
 		return
 	}
 	t.Fatal("watch_task_create not listed")
+}
+
+// deadlineWriter запоминает срок записи, который выставил обработчик.
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+	set      bool
+}
+
+func (d *deadlineWriter) SetWriteDeadline(t time.Time) error {
+	d.deadline, d.set = t, true
+	return nil
+}
+
+// Ассистент отвечает до 60 секунд, а у сервера WriteTimeout 30: без
+// продления срока записи готовый ответ теряется по дороге к клиенту.
+func TestHandlerExtendsTheWriteDeadlinePastTheAssistantBudget(t *testing.T) {
+	h := Handler(Options{})
+	w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")))
+	if !w.set {
+		t.Fatal("the handler did not set a write deadline: a 60s assistant answer dies at the server's 30s WriteTimeout")
+	}
+	if left := time.Until(w.deadline); left < 70*time.Second {
+		t.Fatalf("write deadline in %s is too short for the 60s assistant budget", left)
+	}
 }
 
