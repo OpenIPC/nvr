@@ -619,7 +619,7 @@ sudo ./scripts/install-service.sh --uninstall   # 자동 시작 제거
 
 | 구성 요소 | 기술 | 용도 |
 |---|---|---|
-| 백엔드 | Go 1.22, chi, pgx | REST API, 비즈니스 로직, 카메라 관리 |
+| 백엔드 | Go 1.25, chi, pgx | REST API, 비즈니스 로직, 카메라 관리 |
 | 웹 인터페이스 | React 18, TypeScript, Vite | MSE/WebRTC 플레이어, PTZ 조작판, 설정이 있는 SPA |
 | 미디어 서버 | go2rtc | RTSP 수신, MSE/WebRTC 배포, 녹화 |
 | 모바일 앱 | React Native, ExoPlayer | Android 휴대폰과 TV에서 카메라와 녹화 보기 |

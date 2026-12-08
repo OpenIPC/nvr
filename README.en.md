@@ -714,7 +714,7 @@ An interactive list of endpoints is available on a running server:
 
 | Component | Technology | Purpose |
 |---|---|---|
-| Backend | Go 1.22, chi, pgx | REST API, business logic, camera control |
+| Backend | Go 1.25, chi, pgx | REST API, business logic, camera control |
 | Web interface | React 18, TypeScript, Vite | SPA with an MSE/WebRTC player, a PTZ pad and settings |
 | Media server | go2rtc | RTSP ingest, MSE/WebRTC delivery, recording |
 | Mobile app | React Native, ExoPlayer | Viewing cameras and the archive from an Android phone and TV |
