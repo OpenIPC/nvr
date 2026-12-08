@@ -13,6 +13,11 @@ func TestCameraEventsFromSettingsDefaults(t *testing.T) {
 	if s.MinIntervalSec != 10 {
 		t.Fatalf("интервал по умолчанию = %d, ожидался 10", s.MinIntervalSec)
 	}
+	// Порог по умолчанию — половина: ниже него ночная бортовая детекция
+	// выдаёт в основном шум матрицы.
+	if s.MinConfidence != 0.5 {
+		t.Fatalf("порог по умолчанию = %v, ожидался 0.5", s.MinConfidence)
+	}
 }
 
 func TestCameraEventsFromSettingsMap(t *testing.T) {
@@ -23,10 +28,28 @@ func TestCameraEventsFromSettingsMap(t *testing.T) {
 			"motion":           false,
 			"objects":          true,
 			"min_interval_sec": float64(3),
+			"min_confidence":   float64(0.65),
 		},
 	})
 	if !s.Enabled || s.Source != "hikvision" || s.Motion || !s.Objects || s.MinIntervalSec != 3 {
 		t.Fatalf("настройки разобраны неверно: %+v", s)
+	}
+	if s.MinConfidence != 0.65 {
+		t.Fatalf("порог = %v, ожидался 0.65", s.MinConfidence)
+	}
+}
+
+// Явный ноль — это «не фильтровать», а не «значение по умолчанию»:
+// иначе на новой камере нельзя было бы посмотреть, что она присылает.
+func TestCameraEventsExplicitZeroThreshold(t *testing.T) {
+	s := CameraEventsFromSettings(map[string]any{
+		CameraEventsKey: map[string]any{
+			"enabled":        true,
+			"min_confidence": float64(0),
+		},
+	})
+	if s.MinConfidence != 0 {
+		t.Fatalf("порог = %v, ожидался 0", s.MinConfidence)
 	}
 }
 

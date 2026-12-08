@@ -146,7 +146,8 @@ func signature(cam domain.Camera, s domain.CameraEventsSettings) string {
 	// Учётные данные входят в подпись: после смены пароля источник должен
 	// переподключиться. Без этого он держал бы старое соединение до обрыва,
 	// а новый пароль применялся бы только после перезапуска сервера.
-	return fmt.Sprintf("%s|%s|%s|%s|%t|%t|%d", cam.IP, user, pass, s.Source, s.Motion, s.Objects, s.MinIntervalSec)
+	return fmt.Sprintf("%s|%s|%s|%s|%t|%t|%d|%.3f", cam.IP, user, pass, s.Source,
+		s.Motion, s.Objects, s.MinIntervalSec, s.MinConfidence)
 }
 
 func (m *Manager) startLocked(parent context.Context, cam domain.Camera, settings domain.CameraEventsSettings, sig string) {
@@ -245,6 +246,19 @@ func (m *Manager) emit(cam domain.Camera, settings domain.CameraEventsSettings, 
 			return nil
 		}
 		if ev.ObjectClass != "motion" && !settings.Objects {
+			return nil
+		}
+		// Порог уверенности: бортовая детекция ночью объявляет машинами
+		// шум матрицы с уверенностью 0.12–0.2. Наш детектор такие рамки
+		// отсекает своим порогом, а события камеры раньше шли все подряд.
+		//
+		// К движению порог не применяем: у него нет класса и своя
+		// уверенность (0.5) — фильтровать его значило бы молча выключать
+		// приём движения при любом пороге выше половины.
+		if ev.ObjectClass != "motion" && ev.Confidence < settings.MinConfidence {
+			log.Debug().Str("camera", cam.Name).Str("class", ev.ObjectClass).
+				Float64("confidence", ev.Confidence).Float64("threshold", settings.MinConfidence).
+				Msg("камерные события: отброшено по порогу уверенности")
 			return nil
 		}
 	}

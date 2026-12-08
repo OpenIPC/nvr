@@ -1845,6 +1845,14 @@ export interface CameraEventsSettings {
   motion: boolean
   objects: boolean
   min_interval_sec: number
+  /**
+   * Порог уверенности для событий с классом объекта.
+   *
+   * Бортовая детекция ночью объявляет машинами шум матрицы с уверенностью
+   * 0.12–0.2; наш детектор такие рамки отсекает своим порогом, а события
+   * камеры раньше принимались все подряд. 0 — не фильтровать.
+   */
+  min_confidence: number
 }
 
 export const camerasAPI = {

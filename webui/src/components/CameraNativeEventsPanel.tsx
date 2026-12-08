@@ -121,6 +121,22 @@ export default function CameraNativeEventsPanel({ cameraId }: { cameraId: string
             onChange={(e) => update('min_interval_sec', Number(e.target.value) || 1)}
           />
         </label>
+
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+          {t('cameraEventsPanel.minConfidence')}
+          <input
+            className="input"
+            type="number"
+            min={0}
+            max={1}
+            step={0.05}
+            value={form.min_confidence ?? 0.5}
+            onChange={(e) => update('min_confidence', Math.min(1, Math.max(0, Number(e.target.value))))}
+          />
+          <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+            {t('cameraEventsPanel.minConfidenceHint')}
+          </span>
+        </label>
       </div>
 
       <div style={{ display: 'flex', gap: 18, marginBottom: 14 }}>

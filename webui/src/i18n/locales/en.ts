@@ -44,6 +44,9 @@ export default {
     enabled: 'Accept camera events',
     source: 'Source',
     sourceAuto: 'Detect automatically',
+    minConfidence: 'Confidence threshold',
+    minConfidenceHint:
+      'Camera events below this confidence are dropped. At night on-board detection reports sensor noise as cars with 0.12–0.2 confidence. 0 — no filtering.',
     interval: 'Merge repeats, seconds',
     motion: 'Motion without a class',
     objects: 'Objects: people, vehicles, animals',

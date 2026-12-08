@@ -30,6 +30,16 @@ type CameraEventsSettings struct {
 	// за этот интервал. Камера присылает детекции несколько раз в секунду,
 	// и без склейки журнал заполнялся бы одинаковыми записями.
 	MinIntervalSec int `json:"min_interval_sec"`
+	// MinConfidence — порог уверенности для событий с классом объекта.
+	//
+	// Бортовая детекция ночью выдаёт десятки «машин» с уверенностью
+	// 0.12–0.2 там, где ничего не проехало: шум матрицы модель принимает
+	// за объект. Наш собственный детектор такие рамки отсекает порогом
+	// из настроек детекции, а события камеры раньше принимались все
+	// подряд — и журнал заполнялся выдумками.
+	//
+	// 0 — не фильтровать (нужно для отладки на новой камере).
+	MinConfidence float64 `json:"min_confidence"`
 }
 
 // CameraEventsKey — ключ в cameras.settings, под которым лежат настройки.
@@ -53,6 +63,12 @@ func NormalizeCameraEventsSettings(s CameraEventsSettings) CameraEventsSettings 
 	if s.MinIntervalSec > 3600 {
 		s.MinIntervalSec = 3600
 	}
+	if s.MinConfidence < 0 {
+		s.MinConfidence = 0
+	}
+	if s.MinConfidence > 1 {
+		s.MinConfidence = 1
+	}
 	return s
 }
 
@@ -70,6 +86,9 @@ func ValidateCameraEventsSettings(s CameraEventsSettings) error {
 	if s.MinIntervalSec < 0 || s.MinIntervalSec > 3600 {
 		return fmt.Errorf("интервал склейки должен быть от 0 до 3600 секунд")
 	}
+	if s.MinConfidence < 0 || s.MinConfidence > 1 {
+		return fmt.Errorf("порог уверенности должен быть от 0 до 1")
+	}
 	return nil
 }
 
@@ -79,7 +98,13 @@ func ValidateCameraEventsSettings(s CameraEventsSettings) error {
 // float64. Отсутствие блока означает «выключено»: старые установки не
 // должны начать принимать события после обновления сами по себе.
 func CameraEventsFromSettings(settings map[string]any) CameraEventsSettings {
-	s := CameraEventsSettings{Source: "auto", Motion: true, Objects: true, MinIntervalSec: 10}
+	// MinConfidence по умолчанию 0.5: ниже него ночная бортовая детекция
+	// выдаёт в основном шум. Явный ноль в настройках означает «не
+	// фильтровать» и сохраняется как есть.
+	s := CameraEventsSettings{
+		Source: "auto", Motion: true, Objects: true,
+		MinIntervalSec: 10, MinConfidence: 0.5,
+	}
 	if settings == nil {
 		return s
 	}
@@ -108,6 +133,12 @@ func CameraEventsFromSettings(settings map[string]any) CameraEventsSettings {
 			s.MinIntervalSec = int(n)
 		case int:
 			s.MinIntervalSec = n
+		}
+		switch c := v["min_confidence"].(type) {
+		case float64:
+			s.MinConfidence = c
+		case int:
+			s.MinConfidence = float64(c)
 		}
 	}
 	return NormalizeCameraEventsSettings(s)

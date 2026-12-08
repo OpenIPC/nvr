@@ -240,7 +240,8 @@ GET /api/v1/cameras/{id}/camera-events
   "source": "auto",
   "motion": true,
   "objects": true,
-  "min_interval_sec": 10
+  "min_interval_sec": 10,
+  "min_confidence": 0.5
 }
 ```
 
@@ -249,7 +250,7 @@ PUT /api/v1/cameras/{id}/camera-events
 Content-Type: application/json
 
 {"enabled": true, "source": "auto", "motion": true,
- "objects": true, "min_interval_sec": 10}
+ "objects": true, "min_interval_sec": 10, "min_confidence": 0.5}
 ```
 
 | Поле | Значение |
@@ -259,6 +260,7 @@ Content-Type: application/json
 | `motion` | события движения без класса объекта |
 | `objects` | события с классом: человек, машина, животное |
 | `min_interval_sec` | склейка повторов одного класса с одного места |
+| `min_confidence` | порог уверенности для событий с классом; ниже — отбрасываются. По умолчанию 0.5, `0` — не фильтровать |
 
 События публикуются в ту же шину, что и детекции собственного
 `ai-detector`, поэтому попадают в журнал, архив, уведомления, вебхуки
