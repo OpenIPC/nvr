@@ -17,11 +17,11 @@ import (
 	"github.com/nvr/backend/internal/domain"
 )
 
-// adminUser is enough for every permission check: the admin role is
-// allowed everything by domain.User.HasPermission.
+// adminUser достаточно для любой проверки прав: роль администратора
+// проходит все проверки в domain.User.HasPermission.
 func adminUser() *domain.User { return &domain.User{Role: domain.RoleAdmin} }
 
-// viewerUser has no rights at all unless they are listed.
+// viewerUser без прав, кроме перечисленных явно.
 func viewerUser(perms ...string) *domain.User {
 	m := map[string]any{}
 	for _, p := range perms {
@@ -34,7 +34,7 @@ func withUser(ctx context.Context, u *domain.User) context.Context {
 	return middleware.ContextWithUser(ctx, u)
 }
 
-// okJSON answers a fixed JSON body and records that it was called.
+// okJSON отвечает фиксированным JSON и отмечает, что его вызвали.
 func okJSON(called *bool, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if called != nil {
@@ -222,5 +222,3 @@ func TestServerListsAllTools(t *testing.T) {
 		}
 	}
 }
-
-// silence an unused import when the file is edited piecemeal
