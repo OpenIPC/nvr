@@ -452,8 +452,12 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
       {/* Типы детекции */}
       <h4 style={{ fontSize: 14, margin: '0 0 8px' }}>{t('detectionPanel.whatToFind')}</h4>
       <div style={{ display: 'grid', gap: 6, marginBottom: 18 }}>
-        {/* Переменная цикла переименована в dt: имя t занято функцией перевода */}
-        {DETECT_TYPES.map((dt) => (
+        {/* Переменная цикла переименована в dt: имя t занято функцией перевода.
+            Тип "plate" в этом списке не показываем: номерами управляет
+            отдельный выбор «кто читает номер» (выше). Две галочки на одно
+            действие спорили друг с другом — снятая галочка «Номера»
+            возвращалась после сохранения. */}
+        {DETECT_TYPES.filter((dt) => dt !== 'plate').map((dt) => (
           <label key={dt} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, cursor: 'pointer', padding: '6px 8px', borderRadius: 6, background: form.detect_types.includes(dt) ? 'rgba(120,140,255,0.08)' : 'transparent' }}>
             <input
               type="checkbox"

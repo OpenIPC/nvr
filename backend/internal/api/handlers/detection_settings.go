@@ -93,25 +93,15 @@ func (h *DetectionSettingsHandler) UpdateSettings(w http.ResponseWriter, r *http
 		return
 	}
 
-	// Выбор «кто читает номер» держит detect_types в согласии с собой.
-	//
-	// В detect_types тип "plate" означает «наш детектор ищет и читает
-	// номера». Если выбрана камера, наш OCR надо выключить, иначе на один
-	// номер придут два события: от камеры и от сервера. Обратное тоже
-	// верно: выбрали сервер — тип возвращается.
-	if req.PlateSource != nil {
-		wantServer := *req.PlateSource == "server" || *req.PlateSource == "both"
-		if req.DetectTypes == nil {
-			// Типы не передали — берём текущие, чтобы не стереть остальные.
-			types := []string{}
-			if current, err := h.repo.GetIfExists(r.Context(), id); err == nil && current != nil {
-				types = current.DetectTypes
-			}
-			req.DetectTypes = withDetectType(types, "plate", wantServer)
-		} else {
-			req.DetectTypes = withDetectType(req.DetectTypes, "plate", wantServer)
+	// Источник номеров и тип "plate" в detect_types держим в согласии.
+	currentTypes := []string(nil)
+	if req.PlateSource != nil && req.DetectTypes == nil {
+		// Типы не передали — берём текущие, чтобы не стереть остальные.
+		if current, err := h.repo.GetIfExists(r.Context(), id); err == nil && current != nil {
+			currentTypes = current.DetectTypes
 		}
 	}
+	syncPlateSource(&req, currentTypes)
 
 	s, err := h.repo.Update(r.Context(), id, req)
 	if err != nil {
@@ -156,6 +146,48 @@ func (h *DetectionSettingsHandler) UpdateServerSettings(w http.ResponseWriter, r
 		return
 	}
 	writeJSON(w, http.StatusOK, s)
+}
+
+// syncPlateSource приводит источник номеров и detect_types в согласие.
+//
+// В detect_types тип "plate" означает «наш детектор ищет и читает номера».
+// Выбор «камера» снимает его, иначе на один номер придут два события — от
+// камеры и от сервера; «сервер»/«оба» возвращают.
+//
+// Обратный случай тоже важен: клиент может не знать про plate_source (старая
+// версия интерфейса) и просто снять галочку «Номера» — detect_types приходит
+// без plate, а источник не передан. Раньше источник оставался server, сервер
+// добавлял plate обратно, и галочка в интерфейсе «возвращалась сама». Поэтому
+// явное снятие типа выключает номера целиком.
+//
+// currentTypes нужны только когда источник передан, а типы — нет.
+func syncPlateSource(req *domain.UpdateDetectionSettingsRequest, currentTypes []string) {
+	if req.PlateSource != nil {
+		wantServer := *req.PlateSource == "server" || *req.PlateSource == "both"
+		types := req.DetectTypes
+		if types == nil {
+			types = currentTypes
+		}
+		if types == nil {
+			types = []string{}
+		}
+		req.DetectTypes = withDetectType(types, "plate", wantServer)
+		return
+	}
+	if req.DetectTypes != nil && !hasDetectType(req.DetectTypes, "plate") {
+		off := "off"
+		req.PlateSource = &off
+	}
+}
+
+// hasDetectType сообщает, есть ли тип в списке.
+func hasDetectType(types []string, want string) bool {
+	for _, t := range types {
+		if t == want {
+			return true
+		}
+	}
+	return false
 }
 
 // withDetectType добавляет или убирает тип детекции, сохраняя порядок.
