@@ -429,8 +429,17 @@ written. Aborting.» — камера остаётся рабочей на пр�
 | Сообщение | Причина | Что делать |
 |---|---|---|
 | `cannot turn into the split one … ${rootmtd}` | раздел задан переменной в `bootargs` | `fw_setenv bootargs` с явным числом (см. выше) |
-| `fixed-slot layout, and there is no env partition to keep a copy of` | у камеры нет отдельного раздела `env` — загрузчик хранит настройки внутри раздела `boot` (`gk7205v300` без `env` в `/proc/mtd`) | обновить штатно нельзя: некому сохранить копию настроек загрузчика перед сменой разметки. Оставить камеру на текущей прошивке либо прошивать через U-Boot по TFTP с консолью |
+| `fixed-slot layout, and there is no env partition to keep a copy of` | у камеры нет отдельного раздела `env` — загрузчик хранит настройки внутри раздела `boot` (`gk7205v300` без `env` в `/proc/mtd`) | обновить **через веб-интерфейс самой камеры**: он прошивает полный образ и создаёт раздел `env` — проверено на 192.168.1.12 (2.6.10.24 → 2.6.12.08, после обновления в `/proc/mtd` появились `u-boot` и `env`) |
 | `Cannot unmount /mnt/mmcblk0p1: it is in use (by majestic)` | в камеру вставлена SD-карта, `majestic` её держит | остановить стример, отмонтировать карту, повторить: `/etc/init.d/S95majestic stop; umount /mnt/mmcblk0p1; sysupgrade -r` |
+
+> **Осторожно с образами из `OpenIPC/builder`.** Для части плат
+> (`gk7205v200`, плата Tiandy) обновлятор берёт образ не из `firmware`, а
+> из `builder` (`openipc.gk7205v200_lite_tiandy-tc-c321n-nor-split.tgz`).
+> На камере 192.168.1.5 (сенсор OS02G10) после такого обновления камера
+> не поднялась: в логе есть «preparing to flash (kernel=0 rootfs=1)», но
+> нет ни «Handing PID 1 over to the RAM root», ни «Writing … at 0x50000».
+> Флеш при этом, скорее всего, цел — сначала передёрните питание, и только
+> если камера не вернулась, восстанавливайте через UART/TFTP.
 
 Если `bootargs` ссылается на `mtdparts`, а не на `rootmtd` (например,
 `mtdparts=${mtdparts}`), править ничего не нужно: эту переменную
