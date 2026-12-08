@@ -11,6 +11,23 @@ interface Props {
   backchannel: boolean
   speakerEnabled: boolean
   /**
+   * Подтверждён ли динамик сервером.
+   *
+   * Тумблер «Разрешить передачу звука на камеру» правит ЧЕРНОВИК: оператор мог
+   * включить его и не нажать «Сохранить». По черновику нельзя решить, что
+   * настройка уже сохранена, поэтому запуск разговора смотрит именно сюда.
+   */
+  speakerPersisted?: boolean
+  /**
+   * Включить динамик камеры, если он ещё выключен.
+   *
+   * Нужен, чтобы «начать разговор» работало одним нажатием: иначе кнопка
+   * разговора либо не видна (панель не рисуется при выключенном динамике),
+   * либо ничего не делает — оператор жмёт «Разговор», слышит тишину и только
+   * потом находит второй переключатель.
+   */
+  onEnableSpeaker?: () => Promise<boolean | void> | boolean | void
+  /**
    * Команда от оболочки настольного приложения: true — начать разговор,
    * false — закончить. В браузере не передаётся вовсе.
    */
@@ -26,7 +43,7 @@ interface Props {
  * что WebSocket для звука требует отдельного протокола, а порции по
  * ~100 мс дают приемлемую задержку и работают через обычный HTTP.
  */
-export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkWanted }: Props) {
+export default function TalkPanel({ cameraId, backchannel, speakerEnabled, speakerPersisted, onEnableSpeaker, talkWanted }: Props) {
   const toast = useToast()
   const { t } = useTranslation()
   const { can } = usePermissions()
@@ -42,6 +59,23 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null)
   // Счётчик отправленных порций: по нему видно, идёт ли реальная передача.
   const sentRef = useRef(0)
+  // Сессия на сервере, начатая ЭТОЙ панелью. Панель смонтирована всегда, и
+  // безусловный stopTalk при размонтировании останавливал бы чужой разговор
+  // на той же камере: сервер закрывает сессию по cameraID, не по клиенту.
+  const startedRef = useRef(false)
+  // Номер попытки запуска. Остановка, смена камеры и размонтирование его
+  // увеличивают: продолжение после await не должно открывать микрофон, если
+  // попытку уже отменили.
+  const attemptRef = useRef(0)
+  // Панель могла размонтироваться, пока браузер спрашивал разрешение на
+  // микрофон или шёл запрос к серверу: продолжение не должно оставлять
+  // микрофон включённым. Отдельный эффект, а не соседний: тот срабатывает и
+  // на смене камеры, когда панель ещё жива.
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   /** Освобождает микрофон и аудиоконтекст. */
   const cleanup = useCallback(() => {
@@ -62,8 +96,12 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
   // иначе браузер оставит индикатор записи включённым.
   useEffect(() => {
     return () => {
+      attemptRef.current += 1
       cleanup()
-      void audioAPI.stopTalk(cameraId).catch(() => {})
+      if (startedRef.current) {
+        startedRef.current = false
+        void audioAPI.stopTalk(cameraId).catch(() => {})
+      }
     }
   }, [cameraId, cleanup])
 
@@ -86,12 +124,37 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
   )
 
   const start = async () => {
+    // Право проверяется ДО побочных действий. Кнопку оно и так скрывает, но
+    // команда из настольного приложения приходит мимо отрисовки: без этой
+    // проверки запуск успел бы изменить настройки камеры и запросить микрофон
+    // до отказа сервера.
+    if (!can('audio.talk')) {
+      toast.error(t('noRightsHint'))
+      return
+    }
     if (!backchannel) {
       toast.error(t('talkPanel.noBackchannel'))
       return
     }
+    const attempt = ++attemptRef.current
+    // Попытка ещё актуальна: её не отменили и панель не размонтировалась.
+    const current = () => attempt === attemptRef.current && mountedRef.current
     setStarting(true)
     try {
+      // Динамик камеры включается сам при начале разговора: это условие
+      // слышимости в интерфейсе, а не отдельное решение оператора.
+      //
+      // Best-effort, и НЕ причина не начинать разговор. Серверный путь
+      // разговора (`StartTalk`) вообще не читает speaker_enabled: флаг
+      // хранится для интерфейса, а слышимость определяет AudioOutput самой
+      // камеры. Сохранить флаг может не каждый: PATCH настроек камеры
+      // требует права cameras.manage, а на разговор достаточно audio.talk.
+      // Поэтому неудачное сохранение (например, 403) даёт тост с ошибкой,
+      // но не отнимает связь у того, кому она разрешена.
+      if (!speakerPersisted) {
+        await onEnableSpeaker?.()
+        if (!current()) return
+      }
       // Сначала спрашиваем разрешение на микрофон: без него начинать нечего.
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -104,8 +167,23 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
         },
       })
       streamRef.current = stream
+      if (!current()) {
+        // Отменили, пока браузер спрашивал разрешение: микрофон не оставляем
+        // включённым (cleanup уже мог пройти до получения потока).
+        stream.getTracks().forEach((t) => t.stop())
+        streamRef.current = null
+        return
+      }
 
       await audioAPI.startTalk(cameraId, 8000, 'g711')
+      startedRef.current = true
+      if (!current()) {
+        // Отменили, пока сервер поднимал сессию: закрываем её сразу, иначе
+        // она жила бы с открытым микрофоном на камере.
+        startedRef.current = false
+        void audioAPI.stopTalk(cameraId).catch(() => {})
+        return
+      }
 
       // Камеры ждут звук на 8 кГц, поэтому просим контекст с этой частотой.
       // Если браузер не поддерживает — он даст свою, и мы ресемплим ниже.
@@ -160,7 +238,12 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
       toast.success(t('talkPanel.started'))
     } catch (e: any) {
       cleanup()
-      void audioAPI.stopTalk(cameraId).catch(() => {})
+      // Останавливаем серверную сессию только если ЭТА панель её открыла:
+      // иначе отказ на полпути закрывал бы чужой разговор.
+      if (startedRef.current) {
+        startedRef.current = false
+        void audioAPI.stopTalk(cameraId).catch(() => {})
+      }
       const msg = e?.response?.data?.error
         || (e?.name === 'NotAllowedError' ? t('talkPanel.micDenied') : t('talkPanel.startFailed'))
       toast.error(msg)
@@ -170,11 +253,17 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
   }
 
   const stop = async () => {
+    // Отменяем незавершённый запуск: его продолжение после await не должно
+    // снова открыть микрофон.
+    attemptRef.current += 1
     cleanup()
-    try {
-      await audioAPI.stopTalk(cameraId)
-    } catch {
-      // Остановка не критична: сессия завершится по таймауту на сервере.
+    if (startedRef.current) {
+      startedRef.current = false
+      try {
+        await audioAPI.stopTalk(cameraId)
+      } catch {
+        // Остановка не критична: сессия завершится по таймауту на сервере.
+      }
     }
     setTalking(false)
     toast.success(t('talkPanel.finished'))
@@ -183,10 +272,18 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
   // Кнопка «Разговор» в заголовке окна настольного приложения переключает
   // связь снаружи страницы. Реагируем на смену команды, а не на нажатие:
   // страница может быть открыта после того, как кнопку уже нажали.
+  //
+  // Защёлка на команду обязательна: провалившийся запуск возвращает starting
+  // в false, команда остаётся true, и эффект запускал бы start() снова и
+  // снова — с повторными запросами настроек и тостами ошибок.
+  const wantedSeenRef = useRef<boolean | undefined>(undefined)
   useEffect(() => {
     if (talkWanted === undefined) return
+    if (!backchannel) return // статус камеры ещё не пришёл
+    if (wantedSeenRef.current === talkWanted) return
+    wantedSeenRef.current = talkWanted
 
-    if (talkWanted && backchannel && speakerEnabled && !talking && !starting) {
+    if (talkWanted && !talking && !starting) {
       void start()
       return
     }
@@ -198,7 +295,15 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
     // каждой отрисовке: в зависимостях держим только команду и состояние
     // разговора, иначе эффект зациклился бы.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [talkWanted, talking, starting, backchannel, speakerEnabled])
+  }, [talkWanted, talking, starting, backchannel])
+
+  // Выключили передачу звука на камеру во время разговора: панель больше не
+  // размонтируется (она видна всегда), поэтому остановку делаем явно.
+  // Раньше её делало размонтирование.
+  useEffect(() => {
+    if (!speakerEnabled && talking) void stop()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [speakerEnabled, talking])
 
   // Камера не умеет принимать звук — показываем пояснение вместо кнопки,
   // чтобы оператор не искал несуществующую функцию.
@@ -212,21 +317,6 @@ export default function TalkPanel({ cameraId, backchannel, speakerEnabled, talkW
         <Info size={16} style={{ flexShrink: 0, marginTop: 2 }} />
         <span>
           {t('talkPanel.noBackchannelHint')}
-        </span>
-      </div>
-    )
-  }
-
-  if (!speakerEnabled) {
-    return (
-      <div style={{
-        display: 'flex', alignItems: 'flex-start', gap: 8, padding: 12,
-        borderRadius: 8, background: 'rgba(0,0,0,0.02)', fontSize: 13,
-        color: 'var(--text-secondary)',
-      }}>
-        <Info size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-        <span>
-          {t('talkPanel.disabledHint')}
         </span>
       </div>
     )

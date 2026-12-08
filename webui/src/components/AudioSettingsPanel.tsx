@@ -38,6 +38,10 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
+  // Последнее ПОДТВЕРЖДЁННОЕ сервером значение динамика. Тумблер ниже правит
+  // черновик: оператор мог включить его и не нажать «Сохранить», поэтому по
+  // черновику нельзя решить, что настройка уже записана.
+  const [speakerSaved, setSpeakerSaved] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -48,6 +52,7 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
       // пустым «Загрузка…» на каждой offline-камере.
       const settingsRes = await audioAPI.getSettings(cameraId)
       setSettings(settingsRes.data)
+      setSpeakerSaved(!!settingsRes.data.speaker_enabled)
       setDirty(false)
       setLoading(false)
       setStatusLoading(true)
@@ -85,6 +90,7 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
         speaker_codec: settings.speaker_codec,
       })
       setSettings(updated.data)
+      setSpeakerSaved(!!updated.data.speaker_enabled)
       setDirty(false)
       toast.success(t('audioPanel.saved'))
       // Статус мог измениться (запустилось или остановилось перекодирование),
@@ -94,6 +100,34 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
       toast.error(t('audioPanel.saveFailed'))
     } finally {
       setSaving(false)
+    }
+  }
+
+  // Включает динамик камеры сам, по кнопке начала разговора.
+  //
+  // Зачем: без динамика звук в камеру не уходит, а отдельный переключатель
+  // оператор замечает только после тишины в ответ. Сохраняем сразу и ТОЛЬКО
+  // это поле: API обновляет частично (COALESCE в репозитории), поэтому
+  // несохранённые правки других полей не задеваются, а локальное состояние
+  // сливается по одному полю, а не заменяется ответом сервера целиком.
+  //
+  // Возвращает false, если включить не удалось (но разговор из-за этого не
+  // прерывается: см. TalkPanel.start).
+  const enableSpeaker = async (): Promise<boolean> => {
+    if (!settings) return false
+    // Смотрим на СОХРАНЁННОЕ значение, а не на черновик: включённый, но не
+    // сохранённый тумблер иначе выглядел бы как уже записанная настройка, и
+    // после перезагрузки она снова оказалась бы выключенной.
+    if (speakerSaved) return true
+    try {
+      await audioAPI.updateSettings(cameraId, { speaker_enabled: true })
+      setSettings((prev) => (prev ? { ...prev, speaker_enabled: true } : prev))
+      setSpeakerSaved(true)
+      toast.success(t('audioPanel.speakerAutoOn'))
+      return true
+    } catch {
+      toast.error(t('audioPanel.saveFailed'))
+      return false
     }
   }
 
@@ -271,19 +305,20 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
         </div>
       )}
 
-      {/* Панель разговора: показывается только при включённой настройке.
+      {/* Панель разговора: видна всегда (если камера умеет принимать звук).
+          Динамик включается сам при начале разговора — см. enableSpeaker.
           Если камера не умеет принимать звук, панель объяснит это вместо
           неработающей кнопки. */}
-      {settings.speaker_enabled && (
-        <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
-          <TalkPanel
-            cameraId={cameraId}
-            backchannel={!!status?.backchannel}
-            speakerEnabled={settings.speaker_enabled}
-            talkWanted={talkWanted}
-          />
-        </div>
-      )}
+      <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+        <TalkPanel
+          cameraId={cameraId}
+          backchannel={!!status?.backchannel}
+          speakerEnabled={settings.speaker_enabled}
+          speakerPersisted={speakerSaved}
+          onEnableSpeaker={enableSpeaker}
+          talkWanted={talkWanted}
+        />
+      </div>
       <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 10 }}>
         {t('audioPanel.backchannelHint')}
       </p>
