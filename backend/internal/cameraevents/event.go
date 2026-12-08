@@ -30,6 +30,22 @@ type Event struct {
 	Confidence  float64            `json:"confidence"`
 	BBox        map[string]float64 `json:"bbox,omitempty"`
 	Metadata    map[string]any     `json:"metadata,omitempty"`
+	// RecognizePlate — прочитанный камерой номер.
+	//
+	// Камера отдаёт только текст: ни картинки номера, ни уверенности в
+	// нашем формате. Текст идёт тем же полем, что присылает наш OCR, —
+	// подписчик дальше не различает, кто прочитал номер.
+	RecognizePlate *PlateProbe `json:"recognize_plate,omitempty"`
+	// SnapshotJPEG — кадр события в base64, снятый с камеры в момент
+	// чтения. Нужен, чтобы событие было с картинкой: сама камера по
+	// WebSocket её не присылает.
+	SnapshotJPEG string `json:"snapshot_jpeg,omitempty"`
+}
+
+// PlateProbe — результат чтения номера.
+type PlateProbe struct {
+	Text       string  `json:"text"`
+	Confidence float64 `json:"confidence"`
 }
 
 // Publisher — шина, в которую уходят события.

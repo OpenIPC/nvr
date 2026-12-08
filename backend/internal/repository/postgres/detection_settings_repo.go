@@ -33,7 +33,7 @@ func (r *DetectionSettingsRepo) Get(ctx context.Context, cameraID uuid.UUID) (*d
 		          zone, ignore_zones, line, line_direction, save_snapshots, record_mode,
 		          prebuffer_sec, postbuffer_sec, cooldown_sec,
 		          plate_zone, plate_min_length, plate_max_length, plate_pattern,
-		          plate_min_confidence,
+		          plate_min_confidence, plate_source,
 		          min_object_area, max_object_area, max_aspect_ratio, static_seconds,
 		          face_min_confidence, face_requires_person, class_thresholds, updated_at`
 
@@ -44,7 +44,7 @@ func (r *DetectionSettingsRepo) Get(ctx context.Context, cameraID uuid.UUID) (*d
 		&zoneRaw, &ignoreZonesRaw, &lineRaw, &s.LineDirection, &s.SaveSnapshots, &s.RecordMode,
 		&s.PrebufferSec, &s.PostbufferSec, &s.CooldownSec,
 		&plateZoneRaw, &s.PlateMinLength, &s.PlateMaxLength, &s.PlatePattern,
-		&s.PlateMinConfidence,
+		&s.PlateMinConfidence, &s.PlateSource,
 		&s.MinObjectArea, &s.MaxObjectArea, &s.MaxAspectRatio, &s.StaticSeconds,
 		&s.FaceMinConfidence, &s.FaceRequiresPerson, &classThresholdsRaw, &s.UpdatedAt,
 	)
@@ -68,7 +68,7 @@ func (r *DetectionSettingsRepo) GetIfExists(ctx context.Context, cameraID uuid.U
 		       zone, ignore_zones, line, line_direction, save_snapshots, record_mode,
 		       prebuffer_sec, postbuffer_sec, cooldown_sec,
 		       plate_zone, plate_min_length, plate_max_length, plate_pattern,
-		       plate_min_confidence,
+		       plate_min_confidence, plate_source,
 		       min_object_area, max_object_area, max_aspect_ratio, static_seconds,
 		       face_min_confidence, face_requires_person, class_thresholds, updated_at
 		FROM detection_settings WHERE camera_id = $1`
@@ -80,7 +80,7 @@ func (r *DetectionSettingsRepo) GetIfExists(ctx context.Context, cameraID uuid.U
 		&zoneRaw, &ignoreZonesRaw, &lineRaw, &s.LineDirection, &s.SaveSnapshots, &s.RecordMode,
 		&s.PrebufferSec, &s.PostbufferSec, &s.CooldownSec,
 		&plateZoneRaw, &s.PlateMinLength, &s.PlateMaxLength, &s.PlatePattern,
-		&s.PlateMinConfidence,
+		&s.PlateMinConfidence, &s.PlateSource,
 		&s.MinObjectArea, &s.MaxObjectArea, &s.MaxAspectRatio, &s.StaticSeconds,
 		&s.FaceMinConfidence, &s.FaceRequiresPerson, &classThresholdsRaw, &s.UpdatedAt,
 	)
@@ -107,7 +107,7 @@ func (r *DetectionSettingsRepo) ListEnabled(ctx context.Context) ([]domain.Detec
 		       zone, ignore_zones, line, line_direction, save_snapshots, record_mode,
 		       prebuffer_sec, postbuffer_sec, cooldown_sec,
 		       plate_zone, plate_min_length, plate_max_length, plate_pattern,
-		       plate_min_confidence,
+		       plate_min_confidence, plate_source,
 		       min_object_area, max_object_area, max_aspect_ratio, static_seconds,
 		       face_min_confidence, face_requires_person, class_thresholds, updated_at
 		FROM detection_settings WHERE enabled = true`
@@ -127,7 +127,7 @@ func (r *DetectionSettingsRepo) ListEnabled(ctx context.Context) ([]domain.Detec
 			&zoneRaw, &ignoreZonesRaw, &lineRaw, &s.LineDirection, &s.SaveSnapshots, &s.RecordMode,
 			&s.PrebufferSec, &s.PostbufferSec, &s.CooldownSec,
 			&plateZoneRaw, &s.PlateMinLength, &s.PlateMaxLength, &s.PlatePattern,
-			&s.PlateMinConfidence,
+			&s.PlateMinConfidence, &s.PlateSource,
 			&s.MinObjectArea, &s.MaxObjectArea, &s.MaxAspectRatio, &s.StaticSeconds,
 			&s.FaceMinConfidence, &s.FaceRequiresPerson, &classThresholdsRaw, &s.UpdatedAt,
 		); err != nil {
@@ -168,6 +168,7 @@ func (r *DetectionSettingsRepo) Update(ctx context.Context, cameraID uuid.UUID, 
 			plate_max_length    = COALESCE($16, detection_settings.plate_max_length),
 			plate_pattern       = COALESCE($17, detection_settings.plate_pattern),
 			plate_min_confidence = COALESCE($18, detection_settings.plate_min_confidence),
+			plate_source         = COALESCE($27, detection_settings.plate_source),
 			min_object_area      = COALESCE($19, detection_settings.min_object_area),
 			max_object_area      = COALESCE($20, detection_settings.max_object_area),
 			max_aspect_ratio     = COALESCE($21, detection_settings.max_aspect_ratio),
@@ -180,7 +181,7 @@ func (r *DetectionSettingsRepo) Update(ctx context.Context, cameraID uuid.UUID, 
 		          zone, ignore_zones, line, line_direction, save_snapshots, record_mode,
 		          prebuffer_sec, postbuffer_sec, cooldown_sec,
 		          plate_zone, plate_min_length, plate_max_length, plate_pattern,
-		          plate_min_confidence,
+		          plate_min_confidence, plate_source,
 		          min_object_area, max_object_area, max_aspect_ratio, static_seconds,
 		          face_min_confidence, face_requires_person, class_thresholds, updated_at`
 
@@ -227,12 +228,13 @@ func (r *DetectionSettingsRepo) Update(ctx context.Context, cameraID uuid.UUID, 
 		req.PlateMinConfidence,
 		req.MinObjectArea, req.MaxObjectArea, req.MaxAspectRatio, req.StaticSeconds,
 		req.FaceMinConfidence, req.FaceRequiresPerson, classThresholdsJSON, ignoreZonesJSON,
+		req.PlateSource,
 	).Scan(
 		&s.CameraID, &s.Enabled, &s.ObjectClasses, &s.MinConfidence, &s.DetectTypes,
 		&zoneRaw, &ignoreZonesRaw, &lineRaw, &s.LineDirection, &s.SaveSnapshots, &s.RecordMode,
 		&s.PrebufferSec, &s.PostbufferSec, &s.CooldownSec,
 		&plateZoneRaw, &s.PlateMinLength, &s.PlateMaxLength, &s.PlatePattern,
-		&s.PlateMinConfidence,
+		&s.PlateMinConfidence, &s.PlateSource,
 		&s.MinObjectArea, &s.MaxObjectArea, &s.MaxAspectRatio, &s.StaticSeconds,
 		&s.FaceMinConfidence, &s.FaceRequiresPerson, &classThresholdsRaw, &s.UpdatedAt,
 	)
@@ -261,6 +263,26 @@ func decodeThresholds(raw []byte) map[string]float64 {
 		return map[string]float64{}
 	}
 	return out
+}
+
+// PlateSource сообщает, кто читает номера на этой камере: сервер, камера
+// или оба.
+//
+// Отдельный лёгкий запрос, а не Get: менеджер камерных событий спрашивает
+// его на каждое чтение номера, и тянуть ради одного поля всю строку
+// настроек с полигонами незачем. Нет строки — значит настройки ещё не
+// трогали, и работает поведение по умолчанию: читает наш OCR.
+func (r *DetectionSettingsRepo) PlateSource(ctx context.Context, cameraID uuid.UUID) (string, error) {
+	const q = `SELECT COALESCE(plate_source, 'server') FROM detection_settings WHERE camera_id = $1`
+	var src string
+	err := r.db.QueryRow(ctx, q, cameraID).Scan(&src)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "server", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("plate source: %w", err)
+	}
+	return src, nil
 }
 
 // Delete удаляет настройки камеры (вызывается при удалении камеры).

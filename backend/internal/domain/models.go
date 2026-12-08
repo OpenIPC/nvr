@@ -537,11 +537,17 @@ type DetectionSettings struct {
 	PlateZone []Point `json:"plate_zone"`
 	// Правила проверки формата номера: длина и шаблон допустимых символов.
 	// Отсекают мусор вида «COMOTO», который OCR принимает за номер.
-	PlateMinLength     int       `json:"plate_min_length"`
-	PlateMaxLength     int       `json:"plate_max_length"`
-	PlatePattern       string    `json:"plate_pattern"`
-	PlateMinConfidence float64   `json:"plate_min_confidence"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	PlateMinLength     int     `json:"plate_min_length"`
+	PlateMaxLength     int     `json:"plate_max_length"`
+	PlatePattern       string  `json:"plate_pattern"`
+	PlateMinConfidence float64 `json:"plate_min_confidence"`
+	// PlateSource — кто читает номер: сервер, камера или оба.
+	//
+	// На камерах OpenIPC с прошивкой Ultimate чтение идёт на их NPU:
+	// камера отдаёт готовый текст, и серверу остаётся только записать
+	// событие. На остальных камерах читает наш OCR.
+	PlateSource string    `json:"plate_source"`
+	UpdatedAt   time.Time `json:"updated_at"`
 
 	// Фильтры точности: отсекают ложные срабатывания детектора.
 	// MinObjectArea — минимальная площадь объекта в долях от площади кадра.
@@ -593,6 +599,8 @@ type UpdateDetectionSettingsRequest struct {
 	PlateMaxLength     *int      `json:"plate_max_length,omitempty"`
 	PlatePattern       *string   `json:"plate_pattern,omitempty"`
 	PlateMinConfidence *float64  `json:"plate_min_confidence,omitempty"`
+	// PlateSource — off, server, camera или both. nil = не менять.
+	PlateSource *string `json:"plate_source,omitempty"`
 
 	// Фильтры точности. Указатели: nil означает «не менять значение».
 	MinObjectArea      *float64 `json:"min_object_area,omitempty"`

@@ -20,16 +20,37 @@ import (
 // бы лишние обращения к базе. Сами источники работают непрерывно.
 const reconcileInterval = 30 * time.Second
 
+// plateDedupInterval — минимальный интервал между событиями об одном
+// номере с одной камеры.
+//
+// Камера подтверждает чтение несколькими кадрами и может сообщить один
+// и тот же номер дважды за проезд. Полминуты — столько машина и стоит в
+// кадре у ворот.
+const plateDedupInterval = 30 * time.Second
+
 // dedupWindow — сколько хранить отметки отправленных событий.
 //
 // Дольше максимального интервала склейки (3600 секунд), иначе запись
 // исчезла бы раньше, чем перестала быть нужной.
 const dedupWindow = 2 * time.Hour
 
+// PlateSourceReader сообщает, кто читает номера на камере.
+//
+// Отдельный узкий интерфейс, а не весь репозиторий настроек детекции:
+// менеджеру камерных событий нужно ровно одно значение, и подменять его
+// в тестах проще функцией, чем зависимостью от базы.
+type PlateSourceReader interface {
+	PlateSource(ctx context.Context, cameraID uuid.UUID) (string, error)
+}
+
 // Manager запускает и останавливает источники событий по настройкам камер.
 type Manager struct {
 	repo *postgres.CameraRepo
 	pub  Publisher
+	// plates — откуда брать решение «читает камера или сервер».
+	// nil допустим: тогда номера с камер не принимаются (поведение до
+	// появления настройки).
+	plates PlateSourceReader
 
 	mu      sync.Mutex
 	workers map[uuid.UUID]*worker
@@ -51,6 +72,12 @@ func NewManager(repo *postgres.CameraRepo, pub Publisher) *Manager {
 		workers:  make(map[uuid.UUID]*worker),
 		lastSent: make(map[string]time.Time),
 	}
+}
+
+// WithPlateSource подключает источник решения «кто читает номера».
+func (m *Manager) WithPlateSource(reader PlateSourceReader) *Manager {
+	m.plates = reader
+	return m
 }
 
 // Start работает до отмены ctx, сверяя запущенные источники с базой.
@@ -206,11 +233,20 @@ func (m *Manager) emit(cam domain.Camera, settings domain.CameraEventsSettings, 
 	if ev.ObjectClass == "" {
 		return nil
 	}
-	if ev.ObjectClass == "motion" && !settings.Motion {
-		return nil
-	}
-	if ev.ObjectClass != "motion" && !settings.Objects {
-		return nil
+	// Номера — отдельная ветка: их источник выбирается настройкой
+	// детекции, а не галочкой «объекты». Камера с NPU читает номер сама,
+	// и выключать ради этого приём объектов с неё незачем.
+	if ev.ObjectClass == "plate" {
+		if !m.cameraReadsPlates(cam) {
+			return nil
+		}
+	} else {
+		if ev.ObjectClass == "motion" && !settings.Motion {
+			return nil
+		}
+		if ev.ObjectClass != "motion" && !settings.Objects {
+			return nil
+		}
 	}
 
 	ev.CameraID = cam.ID.String()
@@ -228,10 +264,22 @@ func (m *Manager) emit(cam domain.Camera, settings domain.CameraEventsSettings, 
 	// секунд, и повторные события о нём не нужны.
 	key := fmt.Sprintf("%s|%s|%.1f|%.1f", cam.ID, ev.ObjectClass,
 		ev.BBox["x"]*10, ev.BBox["y"]*10)
+	interval := time.Duration(settings.MinIntervalSec) * time.Second
+	if ev.ObjectClass == "plate" {
+		// Номер склеиваем по тексту, а не по месту в кадре: рамка у
+		// каждого чтения своя, а машина одна. И держим дольше: один
+		// проезд не должен давать десяток записей.
+		if ev.RecognizePlate != nil {
+			key = fmt.Sprintf("%s|plate|%s", cam.ID, ev.RecognizePlate.Text)
+		}
+		if interval < plateDedupInterval {
+			interval = plateDedupInterval
+		}
+	}
 
 	now := time.Now()
 	m.mu.Lock()
-	if last, ok := m.lastSent[key]; ok && now.Sub(last) < time.Duration(settings.MinIntervalSec)*time.Second {
+	if last, ok := m.lastSent[key]; ok && now.Sub(last) < interval {
 		m.mu.Unlock()
 		return nil
 	}
@@ -251,6 +299,27 @@ func (m *Manager) emit(cam domain.Camera, settings domain.CameraEventsSettings, 
 	log.Debug().Str("camera", cam.Name).Str("class", ev.ObjectClass).
 		Str("source", source).Msg("камерное событие отправлено")
 	return nil
+}
+
+// cameraReadsPlates сообщает, читает ли номер сама камера.
+//
+// Спрашиваем настройку детекции, а не настройки приёма событий: именно там
+// пользователь выбирает «камера / сервер / оба». Ошибка чтения настройки
+// трактуется как «нет»: лучше пропустить событие, чем записать его в
+// журнал, когда пользователь выбрал серверное чтение.
+func (m *Manager) cameraReadsPlates(cam domain.Camera) bool {
+	if m.plates == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	src, err := m.plates.PlateSource(ctx, cam.ID)
+	if err != nil {
+		log.Debug().Err(err).Str("camera", cam.Name).
+			Msg("камерные события: не удалось прочитать источник номеров")
+		return false
+	}
+	return src == "camera" || src == "both"
 }
 
 func (m *Manager) stopLocked(id uuid.UUID) {

@@ -7,6 +7,7 @@ import {
 import {
   detectionAPI, OBJECT_CLASSES, DETECT_TYPES, PLATE_PATTERNS, detectPatternKey,
   type DetectionSettings, type DetectType, type Point, type RecordMode,
+  type PlateSource,
 } from '../api/client'
 import { useToast } from '../context/ToastContext'
 
@@ -83,6 +84,8 @@ function toForm(s: DetectionSettings) {
     plate_max_length: s.plate_max_length ?? 12,
     plate_pattern: s.plate_pattern || '',
     plate_min_confidence: s.plate_min_confidence ?? 0.3,
+    // Кто читает номер: наш сервер, камера с NPU или оба.
+    plate_source: (s.plate_source || 'server') as PlateSource,
     // Фильтры точности: отсекают ложные срабатывания.
     min_object_area: s.min_object_area ?? 0.004,
     max_object_area: s.max_object_area ?? 0.9,
@@ -221,6 +224,23 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
   const patch = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => {
     setForm((f) => (f ? { ...f, [key]: value } : f))
     setDirty(true)
+  }
+
+  /**
+   * Смена источника чтения номеров.
+   *
+   * Держим detect_types в согласии: тип "plate" означает «наш сервер ищет
+   * и читает номера». Если выбрана камера, серверный OCR надо выключить —
+   * иначе на один номер придут два события. Сервер делает то же самое,
+   * но интерфейс не должен показывать несогласованное состояние до
+   * сохранения.
+   */
+  const setPlateSource = (value: PlateSource) => {
+    if (!form) return
+    const wantServer = value === 'server' || value === 'both'
+    const types = form.detect_types.filter((x) => x !== 'plate')
+    patch('plate_source', value)
+    patch('detect_types', (wantServer ? [...types, 'plate'] : types) as DetectType[])
   }
 
   const toggleArrayItem = <T,>(arr: T[], item: T): T[] =>
@@ -559,6 +579,33 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
           )}
         </>
       )}
+
+      {/* Кто читает номер. Выбор стоит выше зоны и формата: от него
+          зависит, нужны ли они вообще — камера ищет номер сама. */}
+      <h4 style={{ fontSize: 14, margin: '0 0 4px' }}>
+        {t('detectionPanel.plateSourceTitle')}
+      </h4>
+      <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 8px' }}>
+        {t('detectionPanel.plateSourceHint')}
+      </p>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+        {(['off', 'server', 'camera', 'both'] as PlateSource[]).map((value) => (
+          <label key={value} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13 }}>
+            <input
+              type="radio"
+              name={`plate-source-${cameraId}`}
+              checked={form.plate_source === value}
+              onChange={() => setPlateSource(value)}
+            />
+            <span>
+              {t(`detectionPanel.plateSource_${value}`)}
+              <span style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)' }}>
+                {t(`detectionPanel.plateSource_${value}_hint`)}
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
 
       {/* Распознавание номеров: зона и правила формата */}
       {form.detect_types.includes('plate') && (

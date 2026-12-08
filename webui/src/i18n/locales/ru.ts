@@ -1455,6 +1455,21 @@ export default {
     crossingsCount: 'Пересечения за {{hours}} ч: вперёд — {{forward}}, назад — {{backward}}',
     removeLine: 'Убрать линию',
 
+    plateSourceTitle: 'Кто читает номер',
+    plateSourceHint:
+      'Камеры OpenIPC с прошивкой Ultimate читают номера на своём NPU: тогда видеокарта сервера свободна. На остальных камерах номер читает наш сервер.',
+    plateSource_off: 'Не читать',
+    plateSource_off_hint: 'События о номерах не создаются, номер в кадре никого не интересует.',
+    plateSource_server: 'Наш сервер',
+    plateSource_server_hint:
+      'OCR на видеокарте сервера. Работает с любой камерой, но занимает GPU.',
+    plateSource_camera: 'Камера',
+    plateSource_camera_hint:
+      'Читает NPU камеры (прошивка Ultimate). Событие придёт с её кадром, сервер только запишет.',
+    plateSource_both: 'Камера и сервер',
+    plateSource_both_hint:
+      'Оба сразу — нужно, чтобы сравнить качество на живых номерах. Даёт два события на один номер.',
+
     plateTitle: 'Распознавание номеров',
     plateHintEmpty:
       'Зона не задана — поиск идёт по всему кадру. Два клика по кадру задают прямоугольник.',

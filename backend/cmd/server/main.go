@@ -505,7 +505,10 @@ func main() {
 				Msg("камерные события недоступны: нет связи с NATS")
 		} else {
 			defer evNC.Close()
-			cameraEvents := cameraevents.NewManager(cameraRepo, natsEventPublisher{conn: evNC})
+			// Источник решения «кто читает номера» — настройки детекции:
+			// на камере с NPU чтение идёт на ней, иначе на нашем сервере.
+			cameraEvents := cameraevents.NewManager(cameraRepo, natsEventPublisher{conn: evNC}).
+				WithPlateSource(detectionSettingsRepo)
 			go cameraEvents.Start(context.Background())
 		}
 	}

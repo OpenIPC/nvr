@@ -93,6 +93,26 @@ func (h *DetectionSettingsHandler) UpdateSettings(w http.ResponseWriter, r *http
 		return
 	}
 
+	// Выбор «кто читает номер» держит detect_types в согласии с собой.
+	//
+	// В detect_types тип "plate" означает «наш детектор ищет и читает
+	// номера». Если выбрана камера, наш OCR надо выключить, иначе на один
+	// номер придут два события: от камеры и от сервера. Обратное тоже
+	// верно: выбрали сервер — тип возвращается.
+	if req.PlateSource != nil {
+		wantServer := *req.PlateSource == "server" || *req.PlateSource == "both"
+		if req.DetectTypes == nil {
+			// Типы не передали — берём текущие, чтобы не стереть остальные.
+			types := []string{}
+			if current, err := h.repo.GetIfExists(r.Context(), id); err == nil && current != nil {
+				types = current.DetectTypes
+			}
+			req.DetectTypes = withDetectType(types, "plate", wantServer)
+		} else {
+			req.DetectTypes = withDetectType(req.DetectTypes, "plate", wantServer)
+		}
+	}
+
 	s, err := h.repo.Update(r.Context(), id, req)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -136,6 +156,29 @@ func (h *DetectionSettingsHandler) UpdateServerSettings(w http.ResponseWriter, r
 		return
 	}
 	writeJSON(w, http.StatusOK, s)
+}
+
+// withDetectType добавляет или убирает тип детекции, сохраняя порядок.
+//
+// Порядок важен: он же порядок в интерфейсе, и перестановка строк на
+// каждое сохранение выглядела бы как случайная правка настроек.
+func withDetectType(types []string, want string, on bool) []string {
+	out := make([]string, 0, len(types)+1)
+	found := false
+	for _, t := range types {
+		if t == want {
+			found = true
+			if on {
+				out = append(out, t)
+			}
+			continue
+		}
+		out = append(out, t)
+	}
+	if on && !found {
+		out = append(out, want)
+	}
+	return out
 }
 
 // validateDetectionSettings проверяет корректность настроек детекции.
@@ -220,6 +263,13 @@ func validateDetectionSettings(req *domain.UpdateDetectionSettingsRequest) error
 	}
 	if req.PlateMinConfidence != nil && (*req.PlateMinConfidence < 0 || *req.PlateMinConfidence > 1) {
 		return errStr("plate_min_confidence must be between 0 and 1")
+	}
+	if req.PlateSource != nil {
+		switch *req.PlateSource {
+		case "off", "server", "camera", "both":
+		default:
+			return errStr("plate_source must be one of: off, server, camera, both")
+		}
 	}
 
 	// --- Фильтры точности ---

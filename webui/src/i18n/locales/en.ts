@@ -1432,6 +1432,21 @@ export default {
     crossingsCount: 'Crossings in {{hours}} h: forward — {{forward}}, backward — {{backward}}',
     removeLine: 'Remove the line',
 
+    plateSourceTitle: 'Who reads the plate',
+    plateSourceHint:
+      'OpenIPC cameras on the Ultimate firmware read plates on their own NPU, leaving the server GPU free. On other cameras our server does the reading.',
+    plateSource_off: 'No reading',
+    plateSource_off_hint: 'No plate events are created; plates in the frame are ignored.',
+    plateSource_server: 'Our server',
+    plateSource_server_hint:
+      'OCR on the server GPU. Works with any camera but occupies the GPU.',
+    plateSource_camera: 'Camera',
+    plateSource_camera_hint:
+      'Read by the camera NPU (Ultimate firmware). The event arrives with its frame; the server only records it.',
+    plateSource_both: 'Camera and server',
+    plateSource_both_hint:
+      'Both at once, to compare quality on real plates. Produces two events per plate.',
+
     plateTitle: 'Licence plate recognition',
     plateHintEmpty:
       'No zone set — the search covers the whole frame. Two clicks on the frame set a rectangle.',

@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/nvr/backend/internal/domain"
+	"github.com/rs/zerolog/log"
 	"golang.org/x/net/websocket"
 )
 
@@ -50,6 +54,11 @@ func (s *openIPCSource) Run(ctx context.Context, emit func(Event) error) error {
 	}
 	defer ws.Close()
 
+	// Номера забираем отдельным опросом /api/v1/plates, а не из этого
+	// потока: камера публикует по WebSocket только движение и объекты.
+	// Если прошивка номеров не умеет, поллер тихо завершится.
+	go s.pollPlates(ctx, emit)
+
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -74,11 +83,237 @@ func (s *openIPCSource) Run(ctx context.Context, emit func(Event) error) error {
 			continue
 		}
 		for _, ev := range events {
+			// Номер приходит текстом, без картинки. Снимаем кадр сами:
+			// без него событие в журнале выглядит как «неизвестно что
+			// прочитало номер». Ошибка снимка не должна терять событие —
+			// текст номера ценнее картинки.
+			if ev.ObjectClass == "plate" && ev.SnapshotJPEG == "" {
+				if jpeg, err := s.snapshot(ctx); err != nil {
+					log.Debug().Err(err).Str("camera", s.cam.Name).
+						Msg("камерные события: не удалось снять кадр события номера")
+				} else {
+					ev.SnapshotJPEG = base64.StdEncoding.EncodeToString(jpeg)
+				}
+			}
 			if err := emit(ev); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+// Ошибка «камера не умеет читать номера»: поллер в этом случае просто
+// останавливается, а не повторяет запрос каждые три секунды.
+var errNoLPR = fmt.Errorf("камера не отдаёт чтения номеров")
+
+// platesResponse — ответ /api/v1/plates прошивки OpenIPC.
+//
+// Формат взят из её же веб-клиента: списком последних чтений и номером
+// последнего (newest). Хвост списка — это история за сессию, поэтому
+// ориентируемся на seq: всё, что больше последнего виденного, — новое.
+type platesResponse struct {
+	Reads  []plateRead `json:"reads"`
+	Newest int         `json:"newest"`
+}
+
+type plateRead struct {
+	Seq         int     `json:"seq"`
+	Text        string  `json:"text"`
+	Conf        float64 `json:"conf"`
+	Vehicle     float64 `json:"vehicle"`
+	Unconfirmed bool    `json:"unconfirmed"`
+	AgreedReads []struct {
+		T    float64 `json:"t"`
+		Conf float64 `json:"conf"`
+	} `json:"agreedReads"`
+}
+
+// pollPlates забирает новые чтения номеров у камеры.
+//
+// Зачем опрос, если есть WebSocket: по /ws/analytics камера присылает
+// только движение и объекты, а готовые чтения лежат в её HTTP-интерфейсе.
+// Опрос раз в три секунды дешевле, чем держать ещё одно соединение, и не
+// зависит от того, что прошивка решит отправить в поток.
+func (s *openIPCSource) pollPlates(ctx context.Context, emit func(Event) error) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+
+	log.Debug().Str("camera", s.cam.Name).
+		Msg("камерные события: опрос номеров запущен")
+
+	lastSeq := -1
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		resp, err := s.fetchPlates(ctx)
+		if errors.Is(err, errNoLPR) {
+			log.Debug().Str("camera", s.cam.Name).
+				Msg("камерные события: чтение номеров камерой не поддерживается")
+			return
+		}
+		if err != nil {
+			continue
+		}
+
+		// Первый запрос задаёт точку отсчёта: всё, что камера прочитала до
+		// запуска сервера, уже история и в журнал не идёт.
+		if lastSeq < 0 {
+			lastSeq = resp.Newest
+			// Один раз на подключение: видно, что камера умеет читать
+			// номера, и не нужно включать отладку ради этого ответа.
+			log.Info().Str("camera", s.cam.Name).Int("newest", resp.Newest).
+				Msg("камерные события: камера отдаёт чтения номеров")
+			continue
+		}
+
+		events, newLast := newPlateEvents(resp, lastSeq)
+		for _, ev := range events {
+			if jpeg, err := s.snapshot(ctx); err != nil {
+				log.Debug().Err(err).Str("camera", s.cam.Name).
+					Msg("камерные события: не удалось снять кадр события номера")
+			} else {
+				ev.SnapshotJPEG = base64.StdEncoding.EncodeToString(jpeg)
+			}
+			if err := emit(ev); err != nil {
+				return
+			}
+		}
+		lastSeq = newLast
+	}
+}
+
+// newPlateEvents превращает новые чтения камеры в события.
+//
+// lastSeq — номер последнего уже обработанного чтения. Возвращаем и
+// новый lastSeq: камера нумерует чтения подряд, и по этой нумерации
+// проще отличить новое от истории, чем по времени (часы камеры и
+// сервера расходятся).
+//
+// Неподтверждённые чтения (unconfirmed) отбрасываем: камера ещё
+// согласовывает номер, и на одну машину иначе пришло бы несколько разных
+// вариантов. Пустой текст после приведения — тоже: такое чтение ничего
+// не сообщает.
+func newPlateEvents(resp *platesResponse, lastSeq int) ([]Event, int) {
+	var out []Event
+	newLast := lastSeq
+	for _, r := range resp.Reads {
+		// Счётчик двигаем даже по отброшенным чтениям: иначе пустое или
+		// неподтверждённое чтение держало бы lastSeq на месте, и следующее
+		// новое считалось бы новым повторно.
+		if r.Seq > newLast {
+			newLast = r.Seq
+		}
+		if r.Seq <= lastSeq || r.Unconfirmed {
+			continue
+		}
+		text := normalizePlateText(r.Text)
+		if text == "" {
+			continue
+		}
+
+		conf := r.Conf
+		if conf <= 0 {
+			conf = 0.8
+		}
+		if conf > 1 {
+			conf /= 100
+		}
+
+		at := time.Now()
+		if n := len(r.AgreedReads); n > 0 && r.AgreedReads[n-1].T > 0 {
+			at = time.Unix(int64(r.AgreedReads[n-1].T), 0)
+		}
+
+		out = append(out, Event{
+			Timestamp:   eventTime(at),
+			ObjectClass: "plate",
+			Confidence:  conf,
+			Metadata: map[string]any{
+				"analytics_src": "plate",
+				"native":        true,
+				"plate_text":    text,
+				"camera_read":   true,
+				"read_seq":      r.Seq,
+			},
+			RecognizePlate: &PlateProbe{Text: text, Confidence: conf},
+		})
+	}
+
+	if resp.Newest > newLast {
+		newLast = resp.Newest
+	}
+	return out, newLast
+}
+
+// fetchPlates читает последние распознанные номера у камеры.
+func (s *openIPCSource) fetchPlates(ctx context.Context) (*platesResponse, error) {
+	url := fmt.Sprintf("http://%s/api/v1/plates", net.JoinHostPort(s.cam.IP, fmt.Sprintf("%d", s.port)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if s.user != "" {
+		req.SetBasicAuth(s.user, s.pass)
+	}
+
+	client := &http.Client{Timeout: 6 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errNoLPR
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("камера вернула %d на запрос номеров", resp.StatusCode)
+	}
+
+	var out platesResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// snapshot снимает кадр с камеры для события.
+//
+// Используется тот же HTTP-интерфейс, что и для превью: /image.jpg отдаёт
+// текущий кадр основного потока. Ограничение по размеру — защита от
+// неожиданно огромного ответа: кадр 4K в JPEG весит около 400 КБ.
+func (s *openIPCSource) snapshot(ctx context.Context) ([]byte, error) {
+	url := fmt.Sprintf("http://%s/image.jpg", net.JoinHostPort(s.cam.IP, fmt.Sprintf("%d", s.port)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if s.user != "" {
+		req.SetBasicAuth(s.user, s.pass)
+	}
+
+	client := &http.Client{Timeout: 8 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("камера вернула %d на запрос кадра", resp.StatusCode)
+	}
+
+	const maxSnapshot = 8 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSnapshot))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("камера вернула пустой кадр")
+	}
+	return data, nil
 }
 
 // dial открывает WebSocket с Basic-авторизацией.
@@ -126,6 +361,13 @@ type openIPCAnalytics struct {
 	N      int         `json:"n"`
 	Total  int         `json:"total"`
 	R      [][]float64 `json:"r"`
+
+	// Поля ветки номеров (src=plate). Камера с прошивкой Ultimate читает
+	// номер на своём NPU и присылает уже готовый текст.
+	Text        string `json:"text"`
+	Read        int    `json:"read"`
+	Chars       []int  `json:"chars"`
+	Unconfirmed bool   `json:"unconfirmed"`
 }
 
 // parseOpenIPCAnalytics переводит сообщение камеры в события.
@@ -141,6 +383,10 @@ func parseOpenIPCAnalytics(raw string) ([]Event, error) {
 	}
 
 	src := strings.ToLower(strings.TrimSpace(msg.Src))
+	if strings.Contains(src, "plate") {
+		return parseOpenIPCPlate(msg)
+	}
+
 	meta := map[string]any{
 		"analytics_src": msg.Src,
 		"native":        true,
@@ -203,6 +449,89 @@ func parseOpenIPCAnalytics(raw string) ([]Event, error) {
 		}
 	}
 	return events, nil
+}
+
+// parseOpenIPCPlate переводит сообщение камеры о прочитанном номере.
+//
+// Камера присылает {"src":"plate","active":true,"text":"А123ВС77",
+// "read":17,"chars":[...],"r":[[x,y,w,h,cls,score]],"unconfirmed":false}.
+// Текст уже проверен её собственным согласованием (для этого в её
+// настройках есть confirmReads), поэтому серверу остаётся записать
+// событие — своего OCR здесь не нужно.
+//
+// unconfirmed=true означает предварительное чтение, которое камера ещё
+// не подтвердила. Такие события отбрасываем: иначе на одну машину
+// приходило бы несколько записей с разными вариантами номера.
+func parseOpenIPCPlate(msg openIPCAnalytics) ([]Event, error) {
+	if !msg.Active {
+		return nil, nil
+	}
+	text := normalizePlateText(msg.Text)
+	if text == "" || msg.Unconfirmed {
+		return nil, nil
+	}
+
+	meta := map[string]any{
+		"analytics_src": "plate",
+		"native":        true,
+		"plate_text":    text,
+		"camera_read":   true,
+	}
+	if msg.Read > 0 {
+		meta["read_seq"] = msg.Read
+	}
+	if len(msg.Chars) > 0 {
+		meta["plate_chars"] = len(msg.Chars)
+	}
+
+	conf := 0.8
+	var bbox map[string]float64
+	if len(msg.R) > 0 && len(msg.R[0]) >= 4 {
+		r := msg.R[0]
+		// Уверенность — последний элемент рамки: набор полей у прошивок
+		// отличается (шесть или семь), а счёт идёт всегда в конце.
+		if len(r) >= 6 && r[len(r)-1] > 0 {
+			conf = r[len(r)-1]
+			if conf > 1 {
+				conf /= 100
+			}
+		}
+		if msg.W > 0 && msg.H > 0 {
+			bbox = map[string]float64{
+				"x": r[0] / float64(msg.W),
+				"y": r[1] / float64(msg.H),
+				"w": r[2] / float64(msg.W),
+				"h": r[3] / float64(msg.H),
+			}
+		}
+	}
+
+	return []Event{{
+		Timestamp:   eventTime(time.Now()),
+		ObjectClass: "plate",
+		Confidence:  conf,
+		BBox:        bbox,
+		Metadata:    meta,
+		RecognizePlate: &PlateProbe{
+			Text:       text,
+			Confidence: conf,
+		},
+	}}, nil
+}
+
+// normalizePlateText приводит номер к виду, в котором его хранит журнал:
+// верхний регистр, без пробелов и дефисов. Камера может прислать
+// «А 123 ВС 77», и без приведения один и тот же номер искался бы двумя
+// способами.
+func normalizePlateText(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(strings.TrimSpace(raw)) {
+		switch {
+		case r >= 'А' && r <= 'Я', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // hasObjectClass сообщает, есть ли в сообщении распознанный класс.

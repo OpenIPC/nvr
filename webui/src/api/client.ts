@@ -3073,6 +3073,14 @@ export type DetectType = 'object' | 'line' | 'face' | 'plate'
 export type RecordMode = 'off' | 'always' | 'event'
 export type LineDirection = 'both' | 'forward' | 'backward'
 
+/**
+ * Источник чтения номеров.
+ *
+ * off — не читать; server — наш OCR на GPU; camera — NPU камеры;
+ * both — оба (сравнение качества).
+ */
+export type PlateSource = 'off' | 'server' | 'camera' | 'both'
+
 export interface DetectionSettings {
   camera_id: string
   enabled: boolean
@@ -3096,6 +3104,13 @@ export interface DetectionSettings {
   plate_max_length: number
   plate_pattern: string
   plate_min_confidence: number
+  /**
+   * Кто читает номер: сервер, камера или оба.
+   *
+   * Камеры OpenIPC с прошивкой Ultimate читают номера на своём NPU: там
+   * серверное чтение только дублирует работу, и его выключают.
+   */
+  plate_source: PlateSource
 
   // Фильтры точности: отсекают ложные срабатывания детектора.
   // min_object_area — минимальная площадь объекта в долях от площади кадра.
