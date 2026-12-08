@@ -249,6 +249,65 @@ Smart-события (линия, область) должны быть вклю
 веб-интерфейсе. До этого приходят только события движения — это не
 ошибка сервера.
 
+### Чтение номеров на камере (SSC338Q, сборка Ultimate)
+
+На SigmaStar SSC338Q (infinity6e) **Ultimate**-сборка OpenIPC несёт модели
+NPU для номеров: `lpr_spotter.img`, `lpr_stn.img`, `lpr_rec.img` и модель
+детекции `yolov8n.img` — всё в `/usr/share/majestic/npu/`. В `lite` их
+нет, поэтому «включить LPR» на такой камере означает именно смену сборки,
+а не настройку: менеджера пакетов (`opkg`) в OpenIPC нет.
+
+Проверено на живой камере (SSC338Q + IMX415, NOR 16 МБ):
+
+```bash
+# сборка и модели
+grep OPENIPC_VERSION /etc/os-release     # 2.6.12.07
+majestic --version                       # Ultimate SigmaStar (infinity6e)
+ls /usr/share/majestic/npu               # lpr_*.img, yolov8n.img
+
+# включение: сначала детекция машин, затем чтение номеров
+curl -u root:ПАРОЛЬ -X POST -H 'Content-Type: application/json' \
+  -d '{"objectDetect":{"enabled":true,"vehicles":true},"lpr":{"enabled":true,"fallback":true}}' \
+  http://КАМЕРА/api/v1/config
+
+# что прочитано и сколько не вышло
+curl -u root:ПАРОЛЬ http://КАМЕРА/api/v1/plates
+```
+
+Ответ `/api/v1/plates` содержит `reads` (номер, время, картинка кадра) и
+счётчики за час: `read`, `unconfirmed`, `blownOut` (пересвет), `tooSmall`,
+`noPlate`, `unreadable`. Это и есть ответ на вопрос «почему номер не
+читается» — по счётчикам видно, дело в размере, в засветке или в ракурсе.
+
+Поля `lpr` в конфиге: `enabled`, `fallback` (искать номер там, где
+движение без машины — для ворот, где видно только перед автомобиля),
+`minVehicleWidth` (мельче — не читать), `confirmReads` (сколько
+совпавших чтений считать достоверным), `debug` (хранить картинки
+последних 12 чтений).
+
+Логи при старте подтверждают загрузку моделей:
+
+```
+yolov8n.img loaded in 6410 ms, input 640x384, 8 classes
+lpr_spotter.img loaded in 183 ms
+lpr_rec.img loaded in 2829 ms
+Plate reading on, vehicles from 192 px wide, and motion with no vehicle
+```
+
+Поток при этом не страдает: 4K H.264 30 к/с продолжает отдаваться, NPU
+считает параллельно.
+
+**Цена перехода.** Образ ultimate для NOR 16 МБ — 15.38 МиБ при разделе
+`firmware` 15.69 МиБ: под настройки (overlay) остаётся ~320 КБ. Настроек
+хватает (у этой камеры overlay занимает 208 КБ), но запаса нет — держите
+в голове, если понадобится писать что-то ещё (например, `lpr.debug`
+складывает картинки). На NOR 32 МБ ограничения нет.
+
+Наш сервер пока распознаёт номера сам (`cct-xs-v2` через `ai-detector`),
+поэтому чтения камеры в журнал NVR не попадают: это следующий шаг
+интеграции — забирать `/api/v1/plates` и публиковать в
+`NATS cameras.<id>.plate`.
+
 ### Склейка и совместимость
 
 Камера присылает детекции несколько раз в секунду. Сервер склеивает
