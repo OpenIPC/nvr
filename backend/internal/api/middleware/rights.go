@@ -182,9 +182,19 @@ const (
 )
 
 // UserFromContext возвращает пользователя, загруженного проверкой прав.
+// UserFromContext достаёт пользователя, положенного RequirePermission.
 func UserFromContext(ctx context.Context) *domain.User {
 	user, _ := ctx.Value(userKey).(*domain.User)
 	return user
+}
+
+// ContextWithUser кладёт пользователя в контекст.
+//
+// Нужен там, где запрос строится в обход HTTP-цепочки: у MCP-инструментов
+// свой транспорт, и проверку прав делает сам инструмент, а в тестах
+// пользователь подставляется этим помощником.
+func ContextWithUser(ctx context.Context, user *domain.User) context.Context {
+	return context.WithValue(ctx, userKey, user)
 }
 
 // ClientFromContext возвращает клиента, из которого пришёл запрос.
@@ -272,12 +282,8 @@ func RequirePermission(users *service.UserService) func(http.Handler) http.Handl
 			// пользователей как работа человека.
 			users.TouchPresence(r.Context(), user.ID)
 
-			next.ServeHTTP(w, r.WithContext(
-				context.WithValue(
-					context.WithValue(r.Context(), userKey, user),
-					clientKey, client,
-				),
-			))
+			ctx := context.WithValue(r.Context(), clientKey, client)
+			next.ServeHTTP(w, r.WithContext(ContextWithUser(ctx, user)))
 		})
 	}
 }
