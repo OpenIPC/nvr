@@ -368,6 +368,63 @@ docker compose exec backend ssh ... root@IP "ls /etc/init.d/ | grep -i maj"
 
 ---
 
+## Камера не обновляется: «cannot turn into the split one»
+
+**Симптом:** `sysupgrade -r` (или кнопка обновления в веб-интерфейсе
+камеры) скачивает образ, распаковывает его и завершается без записи:
+
+```
+The bootloader passes the kernel a flash layout this upgrade cannot turn into
+the split one
+(mtdparts=NOR_FLASH:256k(boot),64k(env),2048k(kernel),${rootmtd}(rootfs),-(rootfs_data)).
+The new kernel would look for its root in the old place and not boot.
+Nothing was written. Aborting.
+```
+
+**Причина:** в U-Boot раздел `rootfs` задан переменной (`rootmtd=8192k`), то
+есть строка `bootargs` содержит `${rootmtd}`, а не число. Загрузчик такую
+переменную разворачивает сам (в `/proc/cmdline` видно уже подставленное
+`8192k(rootfs)`), а обновлятор читает `fw_printenv bootargs` — и не может
+проверить, что после смены схемы разметки (новые прошивки используют единый
+раздел `firmware`) ядро найдёт свой root. Он отказывается писать, чтобы не
+оставить камеру без загрузки. Сообщение «Nothing was written» означает, что
+флеш не тронут: камера работает как раньше.
+
+**Проверка:**
+
+```bash
+ssh root@КАМЕРА 'fw_printenv bootargs'
+# mtdparts=...2048k(kernel),${rootmtd}(rootfs),-(rootfs_data)   ← переменная
+ssh root@КАМЕРА 'cat /proc/cmdline'
+# mtdparts=...2048k(kernel),8192k(rootfs),-(rootfs_data)        ← уже значение
+```
+
+**Лечение:** заменить переменную на то же самое значение. Ничего, кроме
+записи в env, не меняется — U-Boot и раньше подставлял ровно это число:
+
+```bash
+ssh root@КАМЕРА "fw_setenv bootargs 'console=ttyS0,115200 panic=20 root=/dev/mtdblock3 init=/init mtdparts=NOR_FLASH:256k(boot),64k(env),2048k(kernel),8192k(rootfs),-(rootfs_data) LX_MEM=\${memlx} mma_heap=mma_heap_name0,miu=0,sz=\${memsz} cma=2M'"
+ssh root@КАМЕРА 'fw_printenv bootargs'
+```
+
+После этого обновление проходит штатно, и прошивка сама переводит разметку
+на `...-(firmware)`: ядро, rootfs и настройки живут внутри одного раздела
+(на NOR 16 МБ это 15.7 МБ вместо прежних 2 МБ + 8 МБ + 5.7 МБ). Настройки
+переносятся: IP, пароль и потоки остаются прежними, overlay монтируется
+заново внутри раздела.
+
+**Перед правкой** сохраните env, чтобы было к чему вернуться:
+
+```bash
+ssh root@КАМЕРА 'fw_printenv' > env_backup.txt
+```
+
+**Если обновление всё равно отказывается** — посмотрите `sysupgrade -h`:
+`--force_all` отключает проверки. Это последний аргумент, потому что вместе
+с проверками отключается и защита от неверной разметки.
+
+---
+
 ## Внешний RTSP-доступ не работает
 
 **Симптом:** внешняя система не подключается к потоку
