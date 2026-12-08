@@ -384,7 +384,7 @@ func (o *Options) facesList(ctx context.Context, _ *mcp.CallToolRequest, in face
 }
 
 type faceAppearancesIn struct {
-	Person string  `json:"person,omitempty" jsonschema:"имя человека из справо��ника лиц"`
+	Person string  `json:"person,omitempty" jsonschema:"имя человека из справочника лиц"`
 	FaceID string  `json:"face_id,omitempty" jsonschema:"id лица, если имя неизвестно"`
 	Days   int     `json:"days,omitempty" jsonschema:"за сколько дней искать, по умолчанию 30"`
 	Min    float64 `json:"min,omitempty" jsonschema:"минимальная похожесть 0..1, по умолчанию порог распознавания"`

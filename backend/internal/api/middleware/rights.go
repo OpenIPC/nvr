@@ -181,7 +181,6 @@ const (
 	clientKey
 )
 
-// UserFromContext возвращает пользователя, загруженного проверкой прав.
 // UserFromContext достаёт пользователя, положенного RequirePermission.
 func UserFromContext(ctx context.Context) *domain.User {
 	user, _ := ctx.Value(userKey).(*domain.User)
