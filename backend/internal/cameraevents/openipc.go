@@ -135,7 +135,11 @@ type plateRead struct {
 // Опрос раз в три секунды дешевле, чем держать ещё одно соединение, и не
 // зависит от того, что прошивка решит отправить в поток.
 func (s *openIPCSource) pollPlates(ctx context.Context, emit func(Event) error) {
-	ticker := time.NewTicker(3 * time.Second)
+	// Раз в две секунды: камера помнит только 32 последних чтения, и на
+	// оживлённой дороге трёхсекундный опрос мог бы их провернуть. Чаще
+	// незачем — after отдаёт только хвост, но каждый запрос всё равно
+	// будит HTTP-сервер камеры.
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
 	log.Debug().Str("camera", s.cam.Name).
@@ -149,7 +153,7 @@ func (s *openIPCSource) pollPlates(ctx context.Context, emit func(Event) error) 
 		case <-ticker.C:
 		}
 
-		resp, err := s.fetchPlates(ctx)
+		resp, err := s.fetchPlates(ctx, lastSeq)
 		if errors.Is(err, errNoLPR) {
 			log.Debug().Str("camera", s.cam.Name).
 				Msg("камерные события: чтение номеров камерой не поддерживается")
@@ -250,8 +254,19 @@ func newPlateEvents(resp *platesResponse, lastSeq int) ([]Event, int) {
 }
 
 // fetchPlates читает последние распознанные номера у камеры.
-func (s *openIPCSource) fetchPlates(ctx context.Context) (*platesResponse, error) {
-	url := fmt.Sprintf("http://%s/api/v1/plates", net.JoinHostPort(s.cam.IP, fmt.Sprintf("%d", s.port)))
+//
+// Параметр after — просьба к камере отдать только чтения новее указанного
+// номера: у неё в памяти всего 32 последних, и на оживлённой дороге список
+// успевает провернуться, если опрашивать редко. С after камера отвечает
+// коротким хвостом, и опрос можно делать чаще без лишнего трафика.
+func (s *openIPCSource) fetchPlates(ctx context.Context, after int) (*platesResponse, error) {
+	// after=0 — «отдай все последние»: так выглядит первый опрос, когда
+	// точка отсчёта ещё не известна.
+	if after < 0 {
+		after = 0
+	}
+	url := fmt.Sprintf("http://%s/api/v1/plates?after=%d",
+		net.JoinHostPort(s.cam.IP, fmt.Sprintf("%d", s.port)), after)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
