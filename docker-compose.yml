@@ -258,6 +258,20 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
       MINIO_BUCKET: "nvr-recordings"
       NATS_URL: "nats://localhost:4222"
+      # MQTT-шина для умного дома. Пустой адрес выключает её: установка
+      # без брокера работает как раньше. Учётные данные, если брокер их
+      # требует, задаются прямо в адресе (mqtt://user:pass@host:1883).
+      MQTT_URL: "${MQTT_URL:-}"
+      MQTT_TOPIC_PREFIX: "${MQTT_TOPIC_PREFIX:-nvr}"
+      MQTT_CLIENT_ID: "${MQTT_CLIENT_ID:-}"
+      MQTT_STATS_INTERVAL: "${MQTT_STATS_INTERVAL:-60}"
+      MQTT_AUDIO_OFF_DELAY: "${MQTT_AUDIO_OFF_DELAY:-30}"
+      MQTT_EVENT_TTL: "${MQTT_EVENT_TTL:-600}"
+      # Управляющие set-топики выключены по умолчанию: доступ к брокеру
+      # не должен сам по себе позволять отключить детекцию или запись.
+      MQTT_CONTROL_ENABLED: "${MQTT_CONTROL_ENABLED:-false}"
+      # События СКУД (имена, карты) — отдельное разрешение.
+      MQTT_ACCESS_ENABLED: "${MQTT_ACCESS_ENABLED:-false}"
       # Разбор запросов к архиву языковой моделью (профиль llm). Пустой
       # адрес — модель не настроена, запрос разбирает словарь, и поиск
       # работает как раньше. Адрес с /v1: обращение идёт по
