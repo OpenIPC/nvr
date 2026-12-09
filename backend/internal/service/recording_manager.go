@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/nvr/backend/internal/domain"
+	"github.com/nvr/backend/internal/live"
 )
 
 // SavedClip описывает сохранённый клип для записи в таблицу recordings.
@@ -71,11 +72,27 @@ type RecordingManager struct {
 	// успевать. Клип нужен через секунды после события, поэтому очередь
 	// здесь безвредна, а всплеск нагрузки — нет.
 	clipSem chan struct{}
+
+	// tracks — последние рамки детектора. Нужны, чтобы решить, остался ли
+	// объект-триггер в кадре: запись заканчивается по его уходу, а не
+	// только по таймеру постбуфера. Может быть nil — тогда работаем по
+	// времени, как раньше.
+	tracks *live.TrackStore
 }
 
 // OnSaved задаёт обработчик сохранённого клипа (запись в таблицу recordings).
 func (m *RecordingManager) OnSaved(fn func(clip SavedClip)) {
 	m.onSaved = fn
+}
+
+// WithTracks подключает хранилище последних рамок детектора.
+//
+// Без него запись по событию заканчивается по таймеру, и медленно
+// проезжающая машина остаётся за кадром обрезки: событие одно, а объект
+// в кадре ещё секунды.
+func (m *RecordingManager) WithTracks(store *live.TrackStore) *RecordingManager {
+	m.tracks = store
+	return m
 }
 
 // DetectionSettingsSource отдаёт настройки включённых камер.
@@ -158,9 +175,15 @@ func (m *RecordingManager) Sync(ctx context.Context) {
 	// (например, камеру выключили или удалили).
 	m.stopOrphans(ctx, wantWriting)
 
-	// Запускаем запись для новых камер
+	// Запускаем запись для новых камер.
+	//
+	// Режиму event сегменты нужны постоянно, а не с первого события: запись
+	// запускалась только в момент события, и пребуфер «до» ещё не был
+	// набран — клип пропускался с сообщением «запись идёт с …». Фоновая
+	// сегментная запись в буфер стоит недорого (ffmpeg копирует поток без
+	// перекодирования), а клип собирается всегда.
 	for _, cfg := range configs {
-		if cfg.RecordMode != "always" {
+		if cfg.RecordMode != "always" && cfg.RecordMode != "event" {
 			continue
 		}
 		key := cfg.CameraID.String()
@@ -182,8 +205,13 @@ func (m *RecordingManager) Sync(ctx context.Context) {
 			continue
 		}
 
-		if err := m.recorder.StartWriting(cfg.CameraID, url, "always"); err != nil {
-			log.Warn().Err(err).Str("camera_id", key[:8]).Msg("не удалось начать запись")
+		mode := "always"
+		if cfg.RecordMode == "event" {
+			mode = "event"
+		}
+		if err := m.recorder.StartWriting(cfg.CameraID, url, mode); err != nil {
+			log.Warn().Err(err).Str("camera_id", key[:8]).
+				Str("mode", mode).Msg("не удалось начать запись")
 			continue
 		}
 		m.mu.Lock()
@@ -402,16 +430,164 @@ func (m *RecordingManager) handleEvent(ctx context.Context, cameraID uuid.UUID,
 	saveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	go func() {
 		defer cancel()
+		// Сначала дожидаемся, пока объект-триггер уйдёт из кадра: иначе
+		// запись обрывается на середине проезда, и в клипе нет самого
+		// главного — как объект покидает сцену.
+		post := m.postUntilObjectLeaves(saveCtx, cameraID, eventTime, cfg.PostbufferSec, triggers)
 		// Ограничиваем одновременные сборки: перекодирование клипа дорогое,
 		// а очередь событий разберётся по мере освобождения мест.
+		// Семафор берём после ожидания: держать место в очереди всё время
+		// проезда машины значило бы блокировать клипы других камер.
 		m.clipSem <- struct{}{}
 		defer func() { <-m.clipSem }()
-		m.collectAndSave(saveCtx, cameraID, eventTime, cfg.PrebufferSec, cfg.PostbufferSec,
+		m.collectAndSave(saveCtx, cameraID, eventTime, cfg.PrebufferSec, post,
 			triggers)
 	}()
 }
 
-// collectAndSave собирает клип и сохраняет его в хранилище.
+// Пределы продления записи по присутствию объекта.
+const (
+	// Свежесть рамок: если детектор не присылал кадров дольше, считать,
+	// что «объект в кадре» нельзя: это остаток прошлого кадра.
+	trackFreshness = 3 * time.Second
+
+	// Шаг проверки. Секунда — компромисс между точностью момента выхода и
+	// числом обращений к памяти.
+	visibilityStep = time.Second
+
+	// Максимальная длительность клипа, сек. Буфер сегментов хранится 120
+	// секунд (RecorderService.RetainSec), поэтому клип длиннее просто не
+	// собрать: его начало уже удалено.
+	maxClipSec = 90
+)
+
+// postUntilObjectLeaves возвращает постбуфер с учётом присутствия объекта.
+//
+// Зачем не только время: событие создаётся в момент появления объекта,
+// а машина может ехать медленно. Постбуфер в 10 секунд обрывал запись,
+// когда машина была ещё в кадре.
+//
+// Работает по последним рамкам детектора: пока в кадре есть объект того
+// же класса, что вызвал событие, запись не заканчивается. Если рамок нет
+// (камера без детектора или поток треков не идёт), поведение прежнее —
+// ждём ровно постбуфер.
+func (m *RecordingManager) postUntilObjectLeaves(ctx context.Context, cameraID uuid.UUID,
+	eventTime time.Time, basePost int, triggers []domain.EventTrigger) int {
+
+	base := basePost
+	if base < 0 {
+		base = 0
+	}
+	if m.tracks == nil {
+		waitUntil(ctx, eventTime.Add(time.Duration(base)*time.Second))
+		return base
+	}
+
+	classes := triggerClasses(triggers)
+	deadline := eventTime.Add(time.Duration(base) * time.Second)
+	// Предел — самый длинный клип, который ещё можно склеить.
+	limit := eventTime.Add(maxClipSec * time.Second)
+
+	for {
+		now := time.Now()
+		if now.After(limit) {
+			break
+		}
+		if now.Before(deadline) {
+			waitUntil(ctx, earlier(deadline, now.Add(visibilityStep)))
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+
+		// Время постбуфера истекло — продлеваем, только если объект в кадре.
+		if !m.objectInFrame(cameraID, classes) {
+			break
+		}
+		deadline = now.Add(visibilityStep)
+	}
+
+	post := int(time.Since(eventTime).Seconds()) + 1
+	if post < base {
+		post = base
+	}
+	if eventTime.Add(time.Duration(post) * time.Second).After(limit) {
+		post = maxClipSec
+	}
+	if post > base {
+		// Пишем, чтобы при разборе «клип всё равно короткий» было видно:
+		// продление работало и упёрлось в предел буфера.
+		log.Info().Str("camera_id", cameraID.String()[:8]).
+			Int("base_sec", base).Int("post_sec", post).
+			Msg("запись по событию продлена: объект оставался в кадре")
+	}
+	return post
+}
+
+// objectInFrame проверяет, есть ли в последних рамках объект нужного класса.
+//
+// Пустой список классов означает «любой объект»: класс триггера не всегда
+// известен (например, событие пришло от самой камеры).
+func (m *RecordingManager) objectInFrame(cameraID uuid.UUID, classes map[string]bool) bool {
+	snapshot, ok := m.tracks.Get(cameraID.String())
+	if !ok {
+		return false
+	}
+	if time.Since(snapshot.Time) > trackFreshness {
+		return false
+	}
+	for _, box := range snapshot.Boxes {
+		if len(classes) == 0 || classes[strings.ToLower(box.Class)] {
+			return true
+		}
+	}
+	return false
+}
+
+// triggerClasses собирает классы объектов из триггеров события.
+//
+// Тип object хранит класс в Detail (car, person), номер и лицо — свои типы:
+// для них в кадре достаточно любого человека или машины соответственно.
+func triggerClasses(triggers []domain.EventTrigger) map[string]bool {
+	out := make(map[string]bool, len(triggers))
+	for _, t := range triggers {
+		switch t.Type {
+		case domain.TriggerObject:
+			if t.Detail != "" {
+				out[strings.ToLower(t.Detail)] = true
+			}
+		case domain.TriggerPlate:
+			out["car"] = true
+		case domain.TriggerFace:
+			out["person"] = true
+		}
+	}
+	return out
+}
+
+// waitUntil ждёт до указанного момента или до отмены контекста.
+func waitUntil(ctx context.Context, at time.Time) {
+	d := time.Until(at)
+	if d <= 0 {
+		return
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+// earlier возвращает более ранний момент из двух.
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
 // Выполняется в отдельной горутине: сборка занимает время ожидания постбуфера.
 func (m *RecordingManager) collectAndSave(ctx context.Context, cameraID uuid.UUID,
 	eventTime time.Time, pre, post int, triggers []domain.EventTrigger) {

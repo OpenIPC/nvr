@@ -27,6 +27,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -162,13 +163,27 @@ def grab_frame(url: str, width: int, timeout: float,
         # Принудительно TCP: при UDP потеря пакетов даёт артефакты кадра,
         # а при обрыве сети поток молча ждёт до общего таймаута subprocess.
         "-rtsp_flags", "prefer_tcp",
+        # Не буферизовать поток: нужен первый кадр как можно раньше.
+        # Снимок берётся в момент события, и каждая лишняя секунда сдвигает
+        # объект или убирает его из кадра.
+        #
+        # ВАЖНО: -probesize и -analyzeduration здесь не задавать. Проверено
+        # на живых камерах: с `-probesize 32768 -analyzeduration 0` ffmpeg
+        # не отдаёт ни одного кадра (0 байт) и снимок события теряется —
+        # остаётся только кадр детекции из субпотока.
+        "-fflags", "nobuffer",
+        "-flags", "low_delay",
         "-i", url,
         "-frames:v", "1",
     ]
     if filters:
         cmd += ["-vf", ",".join(filters)]
     cmd += [
-        "-q:v", "4",
+        # q:v 2 — максимальное качество JPEG (шкала 2..31, меньше — лучше).
+        # Было 4: снимок события выглядел мягким, хотя камера отдаёт
+        # детали. Размер кадра растёт, но снимки делаются только на
+        # события, а не на каждый кадр.
+        "-q:v", "2",
         "-f", "image2",
         "-vcodec", "mjpeg",
         "-an",
@@ -195,6 +210,52 @@ def grab_frame(url: str, width: int, timeout: float,
     if end < 0:
         return None
     return data[start:end + 2]
+
+
+# Адреса HTTP-снимка у разных прошивок. Порядок — по распространённости
+# в этом парке: OpenIPC (Majestic) отдаёт /image.jpg, дальше Dahua,
+# Hikvision и Vivotek.
+SNAPSHOT_PATHS = (
+    "/image.jpg",
+    "/cgi-bin/snapshot.cgi",
+    "/ISAPI/Streaming/channels/101/picture",
+    "/cgi-bin/viewer/video.jpg",
+)
+
+
+def http_snapshot(cam: dict, timeout: float = 3.0) -> bytes | None:
+    """Снимок одним HTTP-запросом к камере.
+
+    Зачем не RTSP. Замер 09.12.2026 на живых камерах: готовый JPEG камера
+    отдаёт за 0,1 с и в полном разрешении, а тот же кадр через RTSP
+    ждётся 8 с — go2rtc и ffmpeg ждут ключевой кадр, а GOP у камер
+    большой. Все снимки событий упирались в таймаут 6 с и подменялись
+    кадром детекции из субпотока.
+
+    Ошибка или не-JPEG ответ — это норма: у части прошивок такого
+    адреса нет, тогда остаются RTSP-пути.
+    """
+    ip = str(cam.get("ip") or "").strip()
+    if not ip:
+        return None
+    auth = base64.b64encode(
+        f'{cam.get("username", "")}:{cam.get("password", "")}'.encode()).decode()
+
+    for path in SNAPSHOT_PATHS:
+        try:
+            req = urllib.request.Request(
+                f"http://{ip}{path}",
+                headers={"Authorization": "Basic " + auth},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status != 200:
+                    continue
+                data = resp.read(8 << 20)
+        except Exception:
+            continue
+        if data[:2] == b"\xff\xd8":
+            return data
+    return None
 
 
 class FFmpegStream:
@@ -366,6 +427,10 @@ def load_cameras(db_url: str) -> list[dict]:
                        COALESCE(NULLIF(c.main_stream, ''), c.rtsp_url) AS main_stream,
                        COALESCE(c.settings->>'username', '') AS username,
                        COALESCE(c.settings->>'password', '') AS password,
+                       -- IP нужен для HTTP-снимка: камера отдаёт готовый
+                       -- JPEG одним запросом за десятые доли секунды,
+                       -- без ожидания ключевого кадра в RTSP.
+                       COALESCE(c.ip, '') AS ip,
                        -- Зона номеров нужна для быстрого потока кадров.
                        COALESCE(d.plate_zone, '[]'::jsonb) AS plate_zone,
                        COALESCE(d.plate_zone, '[]'::jsonb) <> '[]'::jsonb
@@ -390,9 +455,9 @@ def load_cameras(db_url: str) -> list[dict]:
             """)
             return [
                 {"id": r[0], "name": r[1], "stream": r[2], "main_stream": r[3],
-                 "username": r[4], "password": r[5], "plate_zone": r[6],
-                 "wants_plates": r[7], "wants_detection": r[8],
-                 "wants_tracking": r[9]}
+                 "username": r[4], "password": r[5], "ip": r[6],
+                 "plate_zone": r[7], "wants_plates": r[8],
+                 "wants_detection": r[9], "wants_tracking": r[10]}
                 for r in cur.fetchall()
             ]
 
@@ -533,24 +598,41 @@ class FramePublisher:
 
         # Основной поток: если его нет в базе, берём основной адрес камеры —
         # для событий лучше подойдёт любой поток, чем отсутствие снимка.
-        # Источник — внутренний поток go2rtc: он не занимает ещё одну
-        # сессию камеры, а лимит сессий у OpenIPC общий с записью и
-        # просмотром.
-        url = internal_stream_url(cam, sub=False)
-        if not url:
-            raw = cam.get("main_stream") or cam.get("stream")
-            if not raw:
-                await self._publish_snapshot(cam_id, req_id, None)
-                return
-            url = build_rtsp_url(raw, cam["username"], cam["password"])
+        #
+        # Порядок источников важен. Замер на живых камерах (09.12.2026):
+        # кадр через go2rtc приходит за 8,5 с — он отдаёт клиенту картинку
+        # только после ключевого кадра, — а напрямую с камеры за 1,4 с.
+        # Таймаут запроса 6 с, поэтому снимок через go2rtc успевал только
+        # изредка, а в остальных случаях детектор брал кадр субпотока
+        # (704 px). При этом лимит RTSP-сессий у камер общий, поэтому
+        # прямой адрес пробуем первым только на время снимка и сразу
+        # закрываем соединение; если не вышло — идём через go2rtc.
+        urls = []
+        direct = build_rtsp_url(cam.get("main_stream") or cam.get("stream"),
+                               cam["username"], cam["password"])
+        if direct:
+            urls.append(direct)
+        internal = internal_stream_url(cam, sub=False)
+        if internal and internal != direct:
+            urls.append(internal)
+        if not urls:
+            await self._publish_snapshot(cam_id, req_id, None)
+            return
         width = self.snapshot_width if self.snapshot_width else 0
 
         jpeg = None
         if self.snapshot_sem is not None:
             async with self.snapshot_sem:
-                jpeg = await asyncio.to_thread(
-                    grab_frame, url, width, self.snapshot_timeout
-                )
+                # Сначала HTTP: это десятые доли секунды и полное
+                # разрешение камеры, без ожидания ключевого кадра.
+                jpeg = await asyncio.to_thread(http_snapshot, cam)
+                if not jpeg:
+                    for url in urls:
+                        jpeg = await asyncio.to_thread(
+                            grab_frame, url, width, self.snapshot_timeout
+                        )
+                        if jpeg:
+                            break
         await self._publish_snapshot(cam_id, req_id, jpeg)
 
     async def _publish_snapshot(self, cam_id: str, req_id: str, jpeg: bytes | None):
@@ -897,7 +979,7 @@ async def main():
         # отдавать без уменьшения (4К на камерах, где основной поток 4К).
         # Три одновременных снимка — предел, при котором всплеск событий
         # не выбивает процессор: остальные запросы ждут в очереди.
-        snapshot_width=int(os.getenv("SNAPSHOT_WIDTH", "1920")),
+        snapshot_width=int(os.getenv("SNAPSHOT_WIDTH", "0")),
         snapshot_parallel=int(os.getenv("SNAPSHOT_PARALLEL", "3")),
         frame_parallel=int(os.getenv("FRAME_PARALLEL", "8")),
         snapshot_timeout=float(os.getenv("SNAPSHOT_TIMEOUT", "6")),

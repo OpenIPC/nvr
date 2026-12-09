@@ -292,7 +292,10 @@ func main() {
 
 	// Запись видео: ffmpeg пишет сегменты, менеджер собирает клипы по событиям.
 	recorderSvc := service.NewRecorderService(cfg.RecordBufferDir, storageSvc)
-	recordingMgr := service.NewRecordingManager(detectionSettingsRepo, recorderSvc, storageSvc, cameraSvc)
+	recordingMgr := service.NewRecordingManager(detectionSettingsRepo, recorderSvc, storageSvc, cameraSvc).
+		// Рамки детектора нужны записи по событию: клип заканчивается, когда
+		// объект-триггер уходит из кадра, а не только по таймеру.
+		WithTracks(trackStore)
 
 	// Уведомления о событиях (Telegram). Журнал отправок ведёт свой репозиторий:
 	// по нему видно, дошло ли сообщение, и по нему же отсекаются повторы.
