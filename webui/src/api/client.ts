@@ -2252,6 +2252,31 @@ export const audioAPI = {
     }),
 }
 
+/** Голос синтезатора речи. */
+export interface TTSVoice {
+  value: string
+  label: string
+  /** male | female — подсказка для выбора тона охранных фраз. */
+  gender: string
+}
+
+/**
+ * Озвучка: система произносит текст на динамике камеры.
+ *
+ * Отдельно от двусторонней связи: там говорит оператор в микрофон, здесь —
+ * синтезатор по тексту. Наличие динамика проверяется на сервере, поэтому
+ * ответ 501 означает «камера не умеет» (кнопку надо прятать), а 400 —
+ * ошибку в тексте или заполненную очередь.
+ */
+export const speakAPI = {
+  speak: (cameraId: string, text: string, voice?: string) =>
+    api.post<{ queued: boolean; seconds: number; pending: number }>(
+      `/cameras/${cameraId}/speak`,
+      { text, voice },
+    ),
+  voices: () => api.get<{ voices: TTSVoice[] }>('/tts/voices'),
+}
+
 export const ptzAPI = {
   status: (id: string) => api.get<PTZStatus>(`/cameras/${id}/ptz/status`),
   move: (id: string, pan: number, tilt: number, zoom = 0, durationMs = 500) =>
@@ -4192,6 +4217,13 @@ export interface WatchTask {
   person_names: string[]
   face_ids: string[]
   plate_patterns: { mode: string; value: string }[]
+  /**
+   * Фраза, которую камера произносит при срабатывании. Пусто — без озвучки.
+   * Подстановки: {camera}, {object}, {name}, {plate}, {time}.
+   */
+  speak_text: string
+  /** Голос синтезатора для этой задачи. Пусто — по умолчанию. */
+  speak_voice: string
   created_at: string
 }
 
@@ -4221,6 +4253,16 @@ export const watchAPI = {
    */
   setActive: (id: string, active: boolean) =>
     api.patch<WatchTask>(`/watch-tasks/${id}`, { active }),
+  /**
+   * Озвучка при срабатывании. Вынесена отдельно от setActive: фразу правят
+   * по нескольку раз, слушая вживую, и каждый раз пересылать всю задачу
+   * было бы лишним.
+   */
+  setSpeak: (id: string, speakText: string, speakVoice?: string) =>
+    api.patch<WatchTask>(`/watch-tasks/${id}`, {
+      speak_text: speakText,
+      ...(speakVoice !== undefined ? { speak_voice: speakVoice } : {}),
+    }),
   remove: (id: string) => api.delete(`/watch-tasks/${id}`),
   /** История срабатываний. before — время самой ранней показанной записи. */
   hits: (id: string, params?: { limit?: number; before?: string }) =>

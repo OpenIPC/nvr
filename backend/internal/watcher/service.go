@@ -60,6 +60,10 @@ type Service struct {
 	// работает в режиме только-сопоставления (например, в тестах).
 	deliverer Deliverer
 
+	// speaker озвучивает фразу на динамике камеры, если задача это просит.
+	// nil — озвучки нет, задачи без SpeakText работают как раньше.
+	speaker Speaker
+
 	// cooldowns — время последней доставки по ключу «задача|личность|камера».
 	cooldownsMu sync.Mutex
 	cooldowns   map[string]time.Time
@@ -83,6 +87,21 @@ func NewService(db *pgxpool.Pool) *Service {
 // WithDeliverer подключает доставку уведомлений.
 func (s *Service) WithDeliverer(d Deliverer) *Service {
 	s.deliverer = d
+	return s
+}
+
+// Speaker произносит фразу на динамике камеры.
+//
+// Функция, а не сервис: наблюдениям не нужно знать про синтез и
+// обратный канал, а в тестах достаточно записать вызов.
+type Speaker func(ctx context.Context, cameraID uuid.UUID, text, voice string)
+
+// WithSpeaker подключает озвучку фраз при срабатывании задачи.
+//
+// Без него поле SpeakText всё равно сохраняется: установка без динамиков
+// продолжает работать, а задача не обрастает ошибками.
+func (s *Service) WithSpeaker(fn Speaker) *Service {
+	s.speaker = fn
 	return s
 }
 
@@ -184,8 +203,9 @@ func (s *Service) Create(ctx context.Context, input Input, createdBy uuid.UUID) 
 			(title, source_text, created_by, channel, target,
 			 detection_kinds, object_classes, colors, camera_ids, match_types,
 			 person_names, face_ids, plate_patterns, semantic, query_text, min_score,
-			 send_snapshot, send_clip, cooldown_minutes, once, expires_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21)
+			 send_snapshot, send_clip, speak_text, speak_voice,
+			 cooldown_minutes, once, expires_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
 		RETURNING `+taskColumns,
 		titleFor(input), strings.TrimSpace(input.SourceText), nullableUUID(createdBy),
 		input.Channel, strings.TrimSpace(input.Target),
@@ -194,7 +214,9 @@ func (s *Service) Create(ctx context.Context, input Input, createdBy uuid.UUID) 
 		emptyIfNil(input.MatchTypes), emptyIfNil(input.PersonNames),
 		emptyIfNil(input.FaceIDs), patternsJSON,
 		semantic, strings.TrimSpace(input.QueryText), minScore,
-		sendSnapshot, sendClip, cooldown, once, input.ExpiresAt,
+		sendSnapshot, sendClip,
+		strings.TrimSpace(input.SpeakText), strings.TrimSpace(input.SpeakVoice),
+		cooldown, once, input.ExpiresAt,
 	)
 
 	item, err := scanTask(row)
@@ -210,6 +232,11 @@ type UpdateInput struct {
 	Title    *string `json:"title,omitempty"`
 	Active   *bool   `json:"active,omitempty"`
 	Cooldown *int    `json:"cooldown_minutes,omitempty"`
+	// SpeakText и SpeakVoice меняются отдельно от критериев: фразу
+	// охранного оповещения часто правят после первых срабатываний,
+	// когда слышно, как она звучит в живую.
+	SpeakText  *string `json:"speak_text,omitempty"`
+	SpeakVoice *string `json:"speak_voice,omitempty"`
 }
 
 // Update меняет заголовок, активность и задержку повторов.
@@ -218,16 +245,19 @@ type UpdateInput struct {
 // новая задача. Так человек, отменяя одну задачу, случайно не изменит
 // другую с тем же названием.
 func (s *Service) Update(ctx context.Context, id uuid.UUID, in UpdateInput) error {
-	if in.Title == nil && in.Active == nil && in.Cooldown == nil {
+	if in.Title == nil && in.Active == nil && in.Cooldown == nil &&
+		in.SpeakText == nil && in.SpeakVoice == nil {
 		return errors.New("нечего менять")
 	}
 	_, err := s.db.Exec(ctx, `
 		UPDATE watch_tasks SET
 			title = COALESCE($2, title),
 			active = COALESCE($3, active),
-			cooldown_minutes = COALESCE($4, cooldown_minutes)
+			cooldown_minutes = COALESCE($4, cooldown_minutes),
+			speak_text = COALESCE($5, speak_text),
+			speak_voice = COALESCE($6, speak_voice)
 		WHERE id = $1`,
-		id, in.Title, in.Active, in.Cooldown)
+		id, in.Title, in.Active, in.Cooldown, in.SpeakText, in.SpeakVoice)
 	if err == nil {
 		s.invalidate()
 	}
@@ -287,6 +317,14 @@ func (s *Service) Observe(ctx context.Context, f Features) {
 			// Доставка не должна задерживать обработку следующих событий:
 			// поход в Telegram занимает секунды, а события идут очередью.
 			go s.deliverer.DeliverWatch(context.Background(), hit)
+		}
+		// Озвучка идёт параллельно доставке: синтез занимает секунды, а
+		// фраза нужна там, где стоит человек, — то есть сразу. Кулдаун
+		// уже проверен, поэтому повторов не будет.
+		if s.speaker != nil && task.SpeakText != "" {
+			if text := speakTextFor(task.SpeakText, f); text != "" {
+				go s.speaker(context.Background(), f.CameraID, text, task.SpeakVoice)
+			}
 		}
 		s.markCooldown(key, now)
 		s.MarkTriggered(ctx, task.ID, task.Once)
@@ -490,9 +528,9 @@ func (s *Service) invalidate() {
 const taskColumns = `id, title, source_text, created_by, channel, target,
 	detection_kinds, object_classes, colors, camera_ids, match_types,
 	person_names, face_ids, plate_patterns, semantic, query_text, min_score,
-	send_snapshot, send_clip, cooldown_minutes, once, active, expires_at,
+        send_snapshot, send_clip, speak_text, speak_voice,
+        cooldown_minutes, once, active, expires_at,
 	triggered_count, last_triggered_at, created_at`
-
 const selectTasks = `SELECT ` + taskColumns + ` FROM watch_tasks`
 
 type rowScanner interface {
@@ -507,7 +545,8 @@ func scanTask(row rowScanner) (Task, error) {
 		&item.DetectionKinds, &item.ObjectClasses, &item.Colors, &item.CameraIDs,
 		&item.MatchTypes, &item.PersonNames, &item.FaceIDs, &patternsRaw,
 		&item.Semantic, &item.QueryText, &item.MinScore,
-		&item.SendSnapshot, &item.SendClip, &item.CooldownMinutes, &item.Once,
+		&item.SendSnapshot, &item.SendClip, &item.SpeakText, &item.SpeakVoice,
+		&item.CooldownMinutes, &item.Once,
 		&item.Active, &item.ExpiresAt, &item.TriggeredCount, &item.LastTriggeredAt, &item.CreatedAt,
 	)
 	if err != nil {
@@ -619,4 +658,49 @@ func nullableUUID(id uuid.UUID) any {
 		return nil
 	}
 	return id
+}
+
+// speakTextFor собирает фразу из шаблона и полей события.
+//
+// Подстановка своя, а не общая из пакета озвучки: наблюдения не должны
+// тянуть зависимость на сервис звука ради пяти строк замены.
+func speakTextFor(tpl string, f Features) string {
+	vars := map[string]string{
+		"{camera}": f.CameraName,
+		"{object}": objectWord(f.ObjectClass),
+		// Имя и номер — только когда они правда известны: фраза
+		// «внимание, прошёл неизвестный» на улице звучит странно.
+		"{name}":   f.MatchedName,
+		"{plate}":  f.PlateText,
+		"{detail}": f.TriggerDetail,
+		"{time}":   f.Time.Format("15:04"),
+	}
+	out := tpl
+	for k, v := range vars {
+		if v == "" {
+			continue
+		}
+		out = strings.ReplaceAll(out, k, v)
+	}
+	// Незаменённые подстановки убираем: «камера » с висящим словом
+	// человек на улице воспринимает как обрыв связи.
+	for k := range vars {
+		out = strings.ReplaceAll(out, k, "")
+	}
+	return strings.Join(strings.Fields(out), " ")
+}
+
+// objectWord переводит класс объекта в слово для речи.
+// «person» в озвучке звучит как код, а не как предупреждение.
+func objectWord(class string) string {
+	switch class {
+	case "person":
+		return "человек"
+	case "car", "vehicle", "truck", "bus":
+		return "автомобиль"
+	case "dog", "cat":
+		return "животное"
+	default:
+		return ""
+	}
 }

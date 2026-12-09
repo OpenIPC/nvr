@@ -971,6 +971,13 @@ export default {
     hitsFailed: '기록을 불러오지 못했습니다',
     hitsEmpty: '이 작업은 아직 발생하지 않았습니다.',
     hitsEmptyLegacy: '기록은 12월 8일부터 유지됩니다. 그 이전에 {{count}}번 발생했지만 저장되지 않았습니다.',
+    speak: '음성 방송',
+    speakHint:
+      '작업이 발생할 때 카메라가 스피커로 말할 문장입니다. 치환자: {camera}, {object}, {name}, {plate}, {time}. 비우면 방송하지 않습니다.',
+    speakPlaceholder: '예: 주의, {camera} 카메라, 구역을 벗어나 주십시오',
+    speakSave: '문장 저장',
+    speakSaved: '문장이 저장되었습니다',
+    speakClearHint: '필드를 비우고 저장하면 방송이 꺼집니다.',
     suppressed: '억제됨: {{count}}',
     more: '더 보기',
   },
@@ -2550,6 +2557,21 @@ export default {
     stop: '대화 끝내기',
     start: '대화 시작',
     talking: '말하십시오 — 소리가 카메라 스피커로 나갑니다. 보낸 조각: {{count}}',
+  },
+
+  speakPanel: {
+    title: '카메라 스피커로 방송',
+    placeholder: '카메라가 말할 문장',
+    say: '말하기',
+    voice: '목소리',
+    voiceDefault: '기본 목소리',
+    queued: '접수됨: 카메라가 약 {{seconds}}초 동안 말합니다',
+    noSpeaker: '이 카메라에는 스피커가 없거나 펌웨어가 역방향 오디오를 열지 않습니다',
+    quickPhrases: [
+      '이 구역은 경비 중입니다, 나가 주십시오',
+      '감시 구역입니다, 이탈해 주십시오',
+      '주의, 접근하지 마십시오',
+    ],
   },
 
   dashboardPage: {

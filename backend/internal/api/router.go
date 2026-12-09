@@ -124,6 +124,9 @@ type RouterConfig struct {
 	WatchSvc *watcher.Service
 	// AudioSvc обеспечивает звук с камер (транскодирование G.711 → AAC)
 	AudioSvc *service.AudioService
+	// SpeakSvc проговаривает фразы на динамике камеры: ручная озвучка
+	// из интерфейса и охраные сценарии. nil — кнопка не показывается.
+	SpeakSvc *service.SpeakService
 	// HealthSvc собирает показатели здоровья камер OpenIPC (Majestic)
 	HealthSvc *service.CameraHealthService
 	// SettingsSvc меняет настройки камеры через HTTP API вместо SSH
@@ -332,6 +335,8 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	savedH := handlers.NewSavedSearchHandler(cfg.SavedSearchSvc)
 	// Задачи наблюдения: адресные подписки на события, создаваемые словами.
 	watchH := handlers.NewWatchTaskHandler(cfg.WatchSvc)
+	// Озвучка фраз на динамике камеры: текст → речь → обратный канал.
+	speakH := handlers.NewSpeakHandler(cfg.SpeakSvc)
 
 	// Проверка доступа к объектам — одна на все обработчики, которые
 	// показывают камеру, её поток, её записи или контроллер СКУД.
@@ -953,6 +958,12 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/audio/events", audioH.ListEvents)
 			r.Get("/audio/classes", audioH.Classes)
 			r.Get("/audio/stats", audioH.Stats)
+
+			// Озвучка: система сама говорит в динамик камеры. Отдельно от
+			// двусторонней связи — здесь нет микрофона оператора, а есть
+			// текст, который произносит синтезатор.
+			r.Post("/cameras/{id}/speak", speakH.Speak)
+			r.Get("/tts/voices", speakH.Voices)
 
 			// События
 			r.Get("/events", eventH.List)

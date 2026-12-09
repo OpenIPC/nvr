@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BellRing, ChevronDown, ChevronUp, History, Loader2, Power, Trash2 } from 'lucide-react'
+import { BellRing, ChevronDown, ChevronUp, History, Loader2, Megaphone, Power, Trash2 } from 'lucide-react'
 import { watchAPI, type WatchHit, type WatchTask } from '../api/client'
 import { useToast } from '../context/ToastContext'
 
@@ -27,6 +27,11 @@ export default function WatchTasksPage() {
   const [hits, setHits] = useState<WatchHit[]>([])
   const [hitsLoading, setHitsLoading] = useState(false)
   const [hasMore, setHasMore] = useState(false)
+
+  // Озвучка задачи: какая задача редактируется и черновик фразы.
+  // Черновик отдельно от задачи, иначе каждый символ уходил бы на сервер.
+  const [speakId, setSpeakId] = useState<string | null>(null)
+  const [speakDraft, setSpeakDraft] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -121,6 +126,40 @@ export default function WatchTasksPage() {
     [busyId, error, openId, success, t],
   )
 
+  // Открывает редактор фразы для задачи: сразу подставляем сохранённый
+  // текст, чтобы правка была изменением, а не набором с нуля.
+  const openSpeak = useCallback((task: WatchTask) => {
+    if (speakId === task.id) {
+      setSpeakId(null)
+      return
+    }
+    setSpeakId(task.id)
+    setSpeakDraft(task.speak_text ?? '')
+  }, [speakId])
+
+  const saveSpeak = useCallback(
+    async (task: WatchTask) => {
+      setBusyId(task.id)
+      try {
+        // Голос не передаём: страница меняет только фразу, а выбранный
+        // ранее голос должен остаться как был.
+        await watchAPI.setSpeak(task.id, speakDraft.trim())
+        setTasks((prev) =>
+          prev.map((item) =>
+            item.id === task.id ? { ...item, speak_text: speakDraft.trim() } : item,
+          ),
+        )
+        success(t('watchTasksPage.speakSaved'))
+        setSpeakId(null)
+      } catch (e: any) {
+        error(e?.response?.data?.error || t('watchTasksPage.updateFailed'))
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [error, speakDraft, success, t],
+  )
+
   return (
     <div>
       <div className="page-header">
@@ -197,6 +236,16 @@ export default function WatchTasksPage() {
                     </button>
                     <button
                       className="btn btn-outline btn-sm"
+                      onClick={() => openSpeak(task)}
+                      // Подсвечиваем кнопку, когда фраза уже есть: иначе
+                      // непонятно, что задача будет говорить при срабатывании.
+                      style={task.speak_text ? { color: 'var(--success)' } : undefined}
+                    >
+                      <Megaphone size={14} />
+                      {t('watchTasksPage.speak')}
+                    </button>
+                    <button
+                      className="btn btn-outline btn-sm"
                       disabled={busy}
                       onClick={() => void toggleActive(task)}
                     >
@@ -214,6 +263,37 @@ export default function WatchTasksPage() {
                     </button>
                   </div>
                 </div>
+
+                {speakId === task.id && (
+                  <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                      {t('watchTasksPage.speakHint')}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <input
+                        className="input"
+                        value={speakDraft}
+                        onChange={(e) => setSpeakDraft(e.target.value)}
+                        maxLength={300}
+                        placeholder={t('watchTasksPage.speakPlaceholder')}
+                        style={{ flex: 1, minWidth: 260, fontSize: 13 }}
+                      />
+                      <button
+                        className="btn btn-primary btn-sm"
+                        disabled={busy}
+                        onClick={() => void saveSpeak(task)}
+                      >
+                        {busy ? <Loader2 size={14} className="spin" /> : null}
+                        {t('watchTasksPage.speakSave')}
+                      </button>
+                    </div>
+                    {task.speak_text && (
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 6 }}>
+                        {t('watchTasksPage.speakClearHint')}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {open && (
                   <div style={{ marginTop: 14, borderTop: '1px solid var(--border)', paddingTop: 12 }}>

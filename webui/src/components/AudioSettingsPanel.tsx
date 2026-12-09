@@ -4,6 +4,7 @@ import { audioAPI, type AudioSettings, type AudioStatus } from '../api/client'
 import { useToast } from '../context/ToastContext'
 import { usePermissions } from '../context/PermissionsContext'
 import TalkPanel from './TalkPanel'
+import SpeakPanel from './SpeakPanel'
 import { Volume2, VolumeX, Mic, MicOff, Loader2, Activity, Save } from 'lucide-react'
 
 interface Props {
@@ -319,12 +320,22 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
           talkWanted={talkWanted}
         />
       </div>
-      <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 10 }}>
-        {t('audioPanel.backchannelHint')}
-      </p>
-    </div>
-  )
-}
+	      <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 10 }}>
+	        {t('audioPanel.backchannelHint')}
+	      </p>
+
+	      {/* Озвучка системой: текст, который синтезатор произносит на динамике
+	          камеры. Отдельный блок ниже живой связи — это разные действия:
+	          здесь микрофон не нужен, а фразу можно подготовить заранее. */}
+	      <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+	        <h4 style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+	          {t('speakPanel.title')}
+	        </h4>
+	        <SpeakPanel cameraId={cameraId} backchannel={!!status?.backchannel} />
+	      </div>
+	    </div>
+	  )
+	}
 
 /** Строка «показатель — значение» в блоке состояния. */
 function StatusRow({ label, value }: { label: string; value: React.ReactNode }) {

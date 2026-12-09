@@ -87,6 +87,17 @@ type Task struct {
 
 	SendSnapshot bool `json:"send_snapshot"`
 	SendClip     bool `json:"send_clip"`
+
+	// SpeakText — фраза, которую камера произносит на динамике при
+	// срабатывании. Пусто — не озвучивать.
+	//
+	// Подстановки: {camera}, {object}, {name}, {plate}, {time}.
+	// Шаблон, а не готовый текст: одна задача может покрывать несколько
+	// камер, и фраза «внимание, камера Кухня» должна называть ту, что
+	// сработала, а не первую из списка.
+	SpeakText  string `json:"speak_text"`
+	SpeakVoice string `json:"speak_voice"`
+
 	// CooldownMinutes — сколько минут не повторять уведомление по той же
 	// личности на той же камере. 0 — без задержки.
 	CooldownMinutes int  `json:"cooldown_minutes"`
@@ -127,6 +138,11 @@ type Input struct {
 	Cooldown     *int       `json:"cooldown_minutes,omitempty"`
 	Once         *bool      `json:"once,omitempty"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+
+	// SpeakText и SpeakVoice — озвучка на динамике камеры при
+	// срабатывании (см. Task.SpeakText).
+	SpeakText  string `json:"speak_text"`
+	SpeakVoice string `json:"speak_voice"`
 }
 
 // Trigger — одно срабатывание события.

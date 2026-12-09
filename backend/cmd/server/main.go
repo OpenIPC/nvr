@@ -862,6 +862,26 @@ func main() {
 	// логика ответа у них общая.
 	var tgBot *telegrambot.Bot
 
+	// Синтез речи один на всё приложение: голосовые ответы бота, кнопка
+	// «проверить голосом» в настройках и озвучка фраз на динамиках камер.
+	// Один клиент NATS вместо отдельных на каждый случай — меньше
+	// соединений и одна точка отказа.
+	var ttsClient *natspkg.TTS
+	if cfg.NatsURL != "" {
+		c, ttsErr := natspkg.NewTTS(cfg.NatsURL)
+		if ttsErr != nil {
+			log.Warn().Err(ttsErr).Msg("синтез речи недоступен: нет связи с NATS")
+		} else {
+			defer c.Close()
+			ttsClient = c
+		}
+	}
+	if ttsClient != nil {
+		// Озвучка не зависит от Telegram: кнопка «проверить голосом»
+		// должна работать и на установке без бота.
+		tgSpeaker = ttsAdapter{client: ttsClient}
+	}
+
 	if cfg.TelegramBotEnabled {
 		// Модель может быть не настроена: тогда бот отвечает готовой
 		// сводкой. nil-интерфейс здесь означал бы «модели нет», и именно
@@ -882,15 +902,6 @@ func main() {
 			} else {
 				defer asrClient.Close()
 				transcriber = asrAdapter{client: asrClient}
-			}
-
-			ttsClient, ttsErr := natspkg.NewTTS(cfg.NatsURL)
-			if ttsErr != nil {
-				log.Warn().Err(ttsErr).
-					Msg("ответ голосом в Telegram недоступен: нет связи с NATS")
-			} else {
-				defer ttsClient.Close()
-				tgSpeaker = ttsAdapter{client: ttsClient}
 			}
 		}
 
@@ -930,6 +941,45 @@ func main() {
 			Bool("model", answerer != nil).
 			Msg("Telegram-бот: голосовое общение включено")
 	}
+
+	// Озвучка фраз на динамиках камер: текст → речь → обратный аудиоканал.
+	//
+	// Синтез может отсутствовать (нет NATS): сервис тогда создаётся, но
+	// на любой запрос отвечает «озвучка недоступна», а интерфейс по
+	// признаку Available() не показывает кнопку. Так установка без
+	// видеокарты продолжает работать без ложных обещаний.
+	var speakSynth service.SpeechSynthesizer
+	if ttsClient != nil {
+		speakSynth = ttsAdapter{client: ttsClient}
+	}
+	speakSvc := service.NewSpeakService(speakSynth, audioSvc).
+		// Адрес камеры нужен для обратного канала: звук идёт прямо в
+		// камеру по RTSP. Через go2rtc он не доходит — путь принимает
+		// публикацию, но сессию к камере не открывает.
+		WithCameraURL(func(cameraID uuid.UUID) string {
+			url, err := cameraSvc.DirectStreamURL(context.Background(), cameraID)
+			if err != nil {
+				return ""
+			}
+			return url
+		}).
+		// Наличие динамика проверяется по прямому адресу камеры: через
+		// go2rtc обратного канала не видно (см. audio_service.go).
+		WithSpeakerCheck(func(cameraID uuid.UUID) bool {
+			url, err := cameraSvc.DirectStreamURL(context.Background(), cameraID)
+			if err != nil || url == "" {
+				return false
+			}
+			return service.SupportsBackchannel(url)
+		})
+	// Сценарии охраны: задача наблюдения может попросить камеру сказать
+	// фразу в момент срабатывания — «уходите, территория под охраной».
+	watchSvc.WithSpeaker(func(ctx context.Context, cameraID uuid.UUID, text, voice string) {
+		if err := speakSvc.Enqueue(ctx, cameraID, text, voice, 15*time.Second); err != nil {
+			log.Warn().Err(err).Str("camera_id", cameraID.String()[:8]).
+				Msg("озвучка по сценарию не выполнена")
+		}
+	})
 
 	// Описания событий зрячей моделью. Очередь и фоновый обработчик живут
 	// в пакете caption: событие не должно ждать видеокарту, а при пике
@@ -1020,6 +1070,7 @@ func main() {
 		StorageSvc:       storageSvc,
 		RetentionSvc:     retentionSvc,
 		AudioSvc:         audioSvc,
+		SpeakSvc:         speakSvc,
 		HealthSvc:        healthSvc,
 		SettingsSvc:      settingsSvc,
 		PreviewSvc:       previewSvc,

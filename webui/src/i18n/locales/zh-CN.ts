@@ -955,6 +955,13 @@ export default {
     hitsFailed: '无法加载历史',
     hitsEmpty: '该任务尚未触发。',
     hitsEmptyLegacy: '日志从 12 月 8 日开始记录。此前该任务触发过 {{count}} 次，但未保存。',
+    speak: '语音播报',
+    speakHint:
+      '任务触发时摄像机通过扬声器播报的语句。可用占位符：{camera}、{object}、{name}、{plate}、{time}。留空则关闭播报。',
+    speakPlaceholder: '例如：请注意，{camera}，请离开该区域',
+    speakSave: '保存语句',
+    speakSaved: '语句已保存',
+    speakClearHint: '清空并保存即可关闭播报。',
     suppressed: '已抑制：{{count}}',
     more: '显示更多',
   },
@@ -2515,6 +2522,21 @@ export default {
     stop: '结束通话',
     start: '开始通话',
     talking: '请讲话——声音会送到摄像机扬声器。已发送段数：{{count}}',
+  },
+
+  speakPanel: {
+    title: '通过摄像机扬声器播报',
+    placeholder: '摄像机将要播报的语句',
+    say: '播报',
+    voice: '声音',
+    voiceDefault: '默认声音',
+    queued: '已接受：摄像机将播报约 {{seconds}} 秒',
+    noSpeaker: '该摄像机没有扬声器，或固件未开启反向音频通道',
+    quickPhrases: [
+      '此区域有警戒，请离开',
+      '您已进入监控区域，请离开',
+      '请注意，请勿靠近',
+    ],
   },
 
   dashboardPage: {

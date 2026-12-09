@@ -1084,6 +1084,13 @@ export default {
     hitsFailed: 'Could not load the history',
     hitsEmpty: 'This task has not triggered yet.',
     hitsEmptyLegacy: 'The log has been kept since 8 December. The task triggered {{count}} times before that, but those cases were not saved.',
+    speak: 'Announce',
+    speakHint:
+      'The phrase the camera speaks through its speaker when the task triggers. Placeholders: {camera}, {object}, {name}, {plate}, {time}. Leave empty to disable.',
+    speakPlaceholder: 'For example: Attention, camera {camera}, leave the area',
+    speakSave: 'Save phrase',
+    speakSaved: 'Phrase saved',
+    speakClearHint: 'Clear the field and save to turn the announcement off.',
     suppressed: 'suppressed: {{count}}',
     more: 'Show more',
   },
@@ -2753,6 +2760,21 @@ export default {
     stop: 'End the conversation',
     start: 'Start the conversation',
     talking: 'Speak — the sound goes to the camera speaker. Chunks sent: {{count}}',
+  },
+
+  speakPanel: {
+    title: 'Announce through the camera speaker',
+    placeholder: 'The phrase the camera will say',
+    say: 'Say it',
+    voice: 'Voice',
+    voiceDefault: 'Default voice',
+    queued: 'Accepted: the camera will speak for ~{{seconds}} s',
+    noSpeaker: 'This camera has no speaker, or the firmware does not open the backchannel',
+    quickPhrases: [
+      'This area is guarded, please leave',
+      'You are under surveillance, leave the area',
+      'Attention, do not approach',
+    ],
   },
 
   dashboardPage: {

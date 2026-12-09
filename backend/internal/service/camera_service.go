@@ -889,19 +889,6 @@ func EmbedCredentials(rtspURL, username, password string) string {
 	return rtspURL
 }
 
-// AddPublisherPath оставлен для совместимости с сервисом звука.
-//
-// В go2rtc отдельный путь-приёмник не нужен: публикация в неизвестный
-// поток отклоняется («Broken pipe» у ffmpeg), а звук перекодирует сам
-// go2rtc — источником потока с параметром #audio=aac (см. audio_service.go).
-// Метод ничего не делает и всегда успешен, чтобы вызывающий код не
-// обрабатывал отсутствие пути как сбой.
-func (s *CameraService) AddPublisherPath(pathName string) error {
-	log.Debug().Str("path", pathName).
-		Msg("go2rtc не требует пути-приёмника: звук перекодирует сам медиасервер")
-	return nil
-}
-
 // addStreamPath регистрирует поток в go2rtc.
 //
 // PUT /api/streams перезаписывает поток целиком: повторный запрос с другим
@@ -935,11 +922,66 @@ func (s *CameraService) addStreamPath(pathName, rtspSource string, backchannel b
 		rtspSource += "#transport=" + t
 	}
 
+	srcs := []string{rtspSource}
+	if backchannel {
+		srcs = append(srcs, rtspSource+"#backchannel=1")
+	}
+	s.putStreamPath(pathName, srcs...)
+}
+
+// AddPublisherPath готовит в go2rtc путь, в который публикуется звук для
+// динамика камеры.
+//
+// Зачем это нужно. go2rtc принимает публикацию (RTSP ANNOUNCE) только в
+// существующий путь, а звук уходит на камеру лишь тогда, когда у пути есть
+// источник с `#backchannel=1`. Раньше метод ничего не делал, и ffmpeg
+// получал отказ публикации: в журнале это «Broken pipe» и «Error muxing a
+// packet», а динамик молчал — со стороны выглядело как «камера не слышит».
+//
+// Имя пути несёт идентификатор камеры (`<id>_talk`), поэтому адрес берётся
+// здесь: сервис звука не знает про камеры и их учётные данные.
+func (s *CameraService) AddPublisherPath(pathName string) error {
+	const suffix = "_talk"
+	if !strings.HasSuffix(pathName, suffix) {
+		// Путь транскодирования звука (`<id>_audio`) создаёт сам go2rtc:
+		// ffmpeg запускается источником потока, публикации там нет.
+		log.Debug().Str("path", pathName).Msg("путь публикации не для динамика")
+		return nil
+	}
+
+	id, err := uuid.Parse(strings.TrimSuffix(pathName, suffix))
+	if err != nil {
+		log.Warn().Err(err).Str("path", pathName).Msg("путь динамика без идентификатора камеры")
+		return nil
+	}
+
+	src, err := s.DirectStreamURL(context.Background(), id)
+	if err != nil || src == "" {
+		// Не ошибка: камера могла быть удалена или ещё не настроена.
+		// Публикация тогда не пройдёт, и это будет видно в журнале звука.
+		log.Warn().Err(err).Str("path", pathName).Msg("нет адреса камеры для пути динамика")
+		return nil
+	}
+
+	// Только обратный канал: второй источник открыл бы ещё один поток
+	// с камеры, а нам нужен лишь путь отправки звука.
+	if t := s.srcTransport; t != "" && t != "tcp" {
+		src += "#transport=" + t
+	}
+	s.putStreamPath(pathName, src+"#backchannel=1")
+	return nil
+}
+
+// putStreamPath регистрирует путь go2rtc с указанными источниками.
+//
+// Параметры передаются в строке запроса, а не в теле: при передаче в теле
+// go2rtc отвечает «200 OK» и пустым объектом, а путь не создаётся — ошибка
+// выглядит как успех (проверено на живом сервере).
+func (s *CameraService) putStreamPath(pathName string, srcs ...string) {
 	q := url.Values{}
 	q.Set("name", pathName)
-	q.Set("src", rtspSource)
-	if backchannel {
-		q.Add("src", rtspSource+"#backchannel=1")
+	for _, src := range srcs {
+		q.Add("src", src)
 	}
 
 	req, err := http.NewRequest(http.MethodPut, s.mediaAPI+"/api/streams?"+q.Encode(), nil)
@@ -950,14 +992,15 @@ func (s *CameraService) addStreamPath(pathName, rtspSource string, backchannel b
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		log.Warn().Err(err).Str("path", pathName).Str("source", rtspSource).
+		log.Warn().Err(err).Str("path", pathName).Str("source", strings.Join(srcs, " | ")).
 			Msg("failed to register stream in go2rtc")
 		return
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		log.Info().Str("path", pathName).Str("source", rtspSource).Msg("go2rtc stream registered")
+		log.Info().Str("path", pathName).Str("source", strings.Join(srcs, " | ")).
+			Msg("go2rtc stream registered")
 		return
 	}
 
