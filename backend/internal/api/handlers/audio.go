@@ -23,6 +23,13 @@ type AudioHandler struct {
 	// cameraURL отдаёт RTSP-адрес камеры: по нему определяется аудиокодек.
 	// Задаётся функцией, чтобы не тянуть сюда сервис камер целиком.
 	cameraURL func(cameraID uuid.UUID) string
+	// backchannelURL отдаёт ПРЯМОЙ адрес камеры (без go2rtc).
+	//
+	// Обратный канал нельзя проверить через go2rtc: он объявляет в SDP
+	// только `a=recvonly`, даже когда сам принимает звук по источнику с
+	// `#backchannel=1`. Из-за этого камера с работающим динамиком
+	// (OpenIPC/Majestic, 192.168.1.121) считалась камерой без него.
+	backchannelURL func(cameraID uuid.UUID) string
 }
 
 func NewAudioHandler(repo *postgres.AudioRepo, audio *service.AudioService) *AudioHandler {
@@ -33,6 +40,29 @@ func NewAudioHandler(repo *postgres.AudioRepo, audio *service.AudioService) *Aud
 func (h *AudioHandler) WithCameraSource(fn func(cameraID uuid.UUID) string) *AudioHandler {
 	h.cameraURL = fn
 	return h
+}
+
+// WithBackchannelSource подключает источник прямых адресов для проверки
+// обратного аудиоканала.
+func (h *AudioHandler) WithBackchannelSource(fn func(cameraID uuid.UUID) string) *AudioHandler {
+	h.backchannelURL = fn
+	return h
+}
+
+// directURL возвращает прямой адрес камеры, а если его нет — общий адрес.
+//
+// Запасной вариант нужен, чтобы не отключить проверку целиком на установках,
+// где прямой адрес недоступен: тогда поведение остаётся прежним.
+func (h *AudioHandler) directURL(id uuid.UUID) string {
+	if h.backchannelURL != nil {
+		if u := h.backchannelURL(id); u != "" {
+			return u
+		}
+	}
+	if h.cameraURL != nil {
+		return h.cameraURL(id)
+	}
+	return ""
 }
 
 // GetSettings возвращает настройки звука камеры.
@@ -148,8 +178,8 @@ func (h *AudioHandler) Status(w http.ResponseWriter, r *http.Request) {
 		// канал — микрофона у них нет, а динамик есть. Прежняя проверка внутри
 		// `if st.Available` такие камеры пропускала, и кнопка двусторонней связи
 		// на них не появлялась.
-		if rtspURL != "" {
-			st.Backchannel = service.SupportsBackchannel(rtspURL)
+		if direct := h.directURL(id); direct != "" {
+			st.Backchannel = service.SupportsBackchannel(direct)
 		}
 	}
 	// Звук в HLS есть, когда дорожка существует и приведена к AAC.
@@ -180,11 +210,7 @@ func (h *AudioHandler) StartTalk(w http.ResponseWriter, r *http.Request) {
 	// Проверяем возможность обратного канала заранее: без него ffmpeg
 	// запустится, но камера не примет поток, и оператор будет говорить
 	// в пустоту, ничего не подозревая.
-	rtspURL := ""
-	if h.cameraURL != nil {
-		rtspURL = h.cameraURL(id)
-	}
-	if rtspURL != "" && !service.SupportsBackchannel(rtspURL) {
+	if direct := h.directURL(id); direct != "" && !service.SupportsBackchannel(direct) {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{
 			"error": "камера не поддерживает приём звука (нет обратного аудиоканала)",
 		})

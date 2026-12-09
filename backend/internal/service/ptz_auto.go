@@ -293,7 +293,14 @@ func (s *PTZAutoService) SetSettings(ctx context.Context, id uuid.UUID, in PTZAu
 	// Координаты дома снимаем только по явному запросу: камера смотрит
 	// туда, куда владелец её поставил, и это и есть дом. При обычном
 	// сохранении настроек оставляем прежние координаты.
-	if in.Enabled && !in.RememberHome {
+	//
+	// Исключение — «запомнить дом»: его владелец нажимает именно тогда,
+	// когда возврат может быть ещё выключен (сначала выставил вид, потом
+	// включит). Раньше условие требовало Enabled, и запись молча
+	// пропускалась: интерфейс показывал «сохранено», а дом оставался
+	// старым, и камера уезжала в прежнюю точку.
+	rememberHome := in.RememberHome
+	if !rememberHome {
 		if cam, camErr := s.cameras.repo.GetByID(ctx, id); camErr == nil {
 			prev := ptzAutoSettingsFromCamera(*cam)
 			in.HasHome = prev.HasHome
@@ -302,18 +309,29 @@ func (s *PTZAutoService) SetSettings(ctx context.Context, id uuid.UUID, in PTZAu
 			in.HomeZoom = prev.HomeZoom
 		}
 	}
-	if in.Enabled && (in.RememberHome || !in.HasHome) {
-		statusCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		status, stErr := s.cameras.PTZStatus(statusCtx, id)
+	if rememberHome || (in.Enabled && !in.HasHome) {
+		// PTZStableStatus, а не PTZStatus: камера может ещё ехать после
+		// команды поворота, и тогда в дом попадёт промежуточная точка.
+		statusCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		status, stErr := s.cameras.PTZStableStatus(statusCtx, id)
 		cancel()
-		if stErr != nil || status == nil || !status.Supports {
+		switch {
+		case stErr != nil || status == nil || !status.Supports:
+			if rememberHome {
+				// Молча «сохранить» неверную точку хуже, чем отказать:
+				// владелец уверен, что дом записан, а камера поедет не туда.
+				return nil, fmt.Errorf("не удалось прочитать положение камеры: %v", stErr)
+			}
 			log.Warn().Err(stErr).Str("camera_id", id.String()[:8]).
 				Msg("ptz auto: не удалось снять координаты дома, останется пресет")
-		} else {
+		default:
 			in.HasHome = true
 			in.HomePan = status.Pan
 			in.HomeTilt = status.Tilt
 			in.HomeZoom = status.Zoom
+			log.Info().Str("camera_id", id.String()[:8]).
+				Float64("pan", in.HomePan).Float64("tilt", in.HomeTilt).
+				Msg("ptz auto: домашнее положение записано")
 		}
 	}
 	in.RememberHome = false
@@ -325,7 +343,8 @@ func (s *PTZAutoService) SetSettings(ctx context.Context, id uuid.UUID, in PTZAu
 	// Новые настройки — новое состояние: если включили возврат, таймер
 	// начинается сейчас, а не с прошлого движения.
 	s.MarkActivity(id)
-	if !in.Enabled {
+	if !in.Enabled || rememberHome {
+		// Камера уже стоит в домашней точке — она только что её и задала.
 		s.MarkHome(id)
 	}
 	return &in, nil

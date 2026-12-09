@@ -341,6 +341,15 @@ func (h *PTZHandler) UpdateAutoSettings(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
+
+	// Запись домашнего положения — это настройка, а не работа: если сейчас
+	// включено слежение, оно ведёт камеру и в момент снятия координат
+	// объектив смотрит уже не туда, куда его поставил человек. В итоге в
+	// «дом» записывалась чужая точка (проверено: записалось pan=0 tilt=0).
+	if req.RememberHome && h.track != nil {
+		h.track.Pause(id, 2*time.Minute)
+	}
+
 	settings, err := h.auto.SetSettings(r.Context(), id, req)
 	if err != nil {
 		// Неверный пресет — ошибка ввода, а не сбой камеры: пульт должен

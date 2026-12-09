@@ -115,27 +115,16 @@ export default function PTZPanel({ cameraId }: Props) {
     }
   }
 
-  // Сохраняет текущее положение как новый домашний пресет и сразу
-  // включает возврат: именно этого ждут от кнопки «сделать домом».
+	  // Сохраняет текущее положение как домашнюю точку.
+  //
+  // Одна кнопка на всю задачу намеренно: раньше рядом была вторая
+  // («сделать домом» через пресет), и она включала авто-возврат и
+  // записывала токен пресета. На Vivotek пресет не обновляется (SetPreset
+  // отвечает «имя уже есть»), поэтому камера возвращалась в старый вид,
+  // хотя человек только что задал новый. Возврат включается галочкой
+  // отдельно — тогда видно, что именно включено.
   const saveAsHome = async () => {
-    setAutoBusy(true)
-    try {
-      const name = `Дом (${new Date().toLocaleTimeString()})`
-      const preset = await ptzAPI.setPreset(cameraId, name)
-      const base = autoState?.settings ?? { enabled: true, return_delay_sec: 15 }
-      await ptzAPI.setAuto(cameraId, {
-        ...base,
-        enabled: true,
-        home_preset: preset.data.token,
-      })
-      await loadPresets()
-      await loadAuto()
-      toast.success(t('ptzPanel.saveHomeDone'))
-    } catch (e: any) {
-      toast.error(e?.response?.data?.error || t('ptzPanel.autoFailed'))
-    } finally {
-      setAutoBusy(false)
-    }
+    await saveAuto({ remember_home: true })
   }
 
   const move = async (key: string, pan: number, tilt: number, zoom = 0) => {
@@ -367,14 +356,23 @@ export default function PTZPanel({ cameraId }: Props) {
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>            <button
               className="btn btn-outline btn-sm"
               style={{ padding: '3px 10px', fontSize: 11 }}
-              disabled={autoBusy || !autoState.settings.enabled}
-              onClick={() => void saveAuto({ remember_home: true })}
+              disabled={autoBusy}
+              onClick={() => void saveAsHome()}
+              title={t('ptzPanel.saveHomeHint')}
             >
+              {autoBusy ? <Loader2 size={12} className="spin" /> : null}
               {t('ptzPanel.autoRememberHome')}
             </button>
             {autoState.settings.has_home && (
               <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                 {t('ptzPanel.autoHomeSaved')}
+                {/* Координаты показываем явно: по ним видно, туда ли
+                    смотрела камера в момент записи. Без этого «дом
+                    запомнен» ничего не доказывает. */}
+                {typeof autoState.settings.home_pan === 'number' &&
+                  ` (pan ${autoState.settings.home_pan.toFixed(3)}, tilt ${(
+                    autoState.settings.home_tilt ?? 0
+                  ).toFixed(3)})`}
               </span>
             )}
           </div>
@@ -396,16 +394,6 @@ export default function PTZPanel({ cameraId }: Props) {
               {t('ptzPanel.autoDelayUnit')}
             </span>
           </div>
-
-          <button
-            className="btn btn-outline btn-sm"
-            onClick={() => void saveAsHome()}
-            disabled={autoBusy}
-            title={t('ptzPanel.saveHomeHint')}
-          >
-            {autoBusy ? <Loader2 size={12} className="spin" /> : null}
-            {t('ptzPanel.saveHome')}
-          </button>
         </div>
       )}
 

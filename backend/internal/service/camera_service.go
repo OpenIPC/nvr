@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -146,6 +147,46 @@ func (s *CameraService) PTZStatus(ctx context.Context, id uuid.UUID) (*PTZStatus
 		return &PTZStatus{Supports: false}, nil
 	}
 	return st, nil
+}
+
+// PTZStableStatus возвращает положение камеры после остановки.
+//
+// Зачем не просто GetStatus: команда поворота завершается не мгновенно, и
+// если снять положение сразу после неё, в «домашнюю точку» попадёт камера
+// на полпути. Владелец видел «дом записан», а камера возвращалась в совсем
+// другой вид. Опрашиваем, пока два замера подряд не совпадут.
+func (s *CameraService) PTZStableStatus(ctx context.Context, id uuid.UUID) (*PTZStatus, error) {
+	prev, err := s.PTZStatus(ctx, id)
+	if err != nil || prev == nil || !prev.Supports {
+		return prev, err
+	}
+
+	const (
+		attempts = 6
+		interval = 300 * time.Millisecond
+		// 0.002 в generic-пространстве — это доли градуса: меньше не
+		// различает и сама камера.
+		tolerance = 0.002
+	)
+	for i := 0; i < attempts; i++ {
+		select {
+		case <-ctx.Done():
+			return prev, ctx.Err()
+		case <-time.After(interval):
+		}
+
+		next, nextErr := s.PTZStatus(ctx, id)
+		if nextErr != nil || next == nil || !next.Supports {
+			return prev, nextErr
+		}
+		if math.Abs(next.Pan-prev.Pan) < tolerance && math.Abs(next.Tilt-prev.Tilt) < tolerance {
+			return next, nil
+		}
+		prev = next
+	}
+	// Камера всё ещё едет — отдаём последнее известное положение: лучше
+	// записать чуть смещённую точку, чем отказать в сохранении.
+	return prev, nil
 }
 
 // PTZMove запускает движение камеры на заданной скорости.

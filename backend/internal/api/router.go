@@ -467,6 +467,16 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		}
 		return url
 	})
+	// Обратный аудиоканал проверяется по прямому адресу камеры: через
+	// go2rtc в SDP видно только `a=recvonly`, и камера с работающим
+	// динамиком считалась бы камерой без него.
+	audioH.WithBackchannelSource(func(cameraID uuid.UUID) string {
+		url, err := cfg.CameraSvc.DirectStreamURL(context.Background(), cameraID)
+		if err != nil {
+			return ""
+		}
+		return url
+	})
 
 	// Health check.
 	//
