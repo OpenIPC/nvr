@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nvr/backend/internal/api"
 	"github.com/nvr/backend/internal/api/handlers"
@@ -28,6 +29,7 @@ import (
 	"github.com/nvr/backend/internal/live"
 	"github.com/nvr/backend/internal/llm"
 	"github.com/nvr/backend/internal/monitor"
+	"github.com/nvr/backend/internal/mqtt"
 	natspkg "github.com/nvr/backend/internal/nats"
 	"github.com/nvr/backend/internal/notify"
 	miniorepo "github.com/nvr/backend/internal/repository/minio"
@@ -318,6 +320,52 @@ func main() {
 	// и полезный груз — описание события, а не текст для человека.
 	webhookSvc := service.NewWebhookService(postgres.NewWebhookRepo(db))
 
+	// Звук нужен и MQTT-шине (состояния переключателей), поэтому репозиторий
+	// создаётся здесь, а не рядом с аудиосервисом ниже: порядок объявлений
+	// в main не должен влиять на доступность настройки.
+	audioRepo := postgres.NewAudioRepo(db)
+
+	// MQTT-шина для умного дома и внешних автоматизаций. Пустой адрес
+	// выключает её целиком: установка без брокера работает как раньше.
+	var (
+		mqttBridge *mqtt.Bridge
+		mqttCancel context.CancelFunc
+	)
+	if cfg.MQTTURL != "" {
+		mqttOpts := mqtt.Options{
+			URL:            cfg.MQTTURL,
+			TopicPrefix:    cfg.MQTTTopicPrefix,
+			ClientID:       cfg.MQTTClientID,
+			ControlEnabled: cfg.MQTTControlEnabled,
+			StatsInterval:  time.Duration(cfg.MQTTStatsInterval) * time.Second,
+			AudioOffDelay:  time.Duration(cfg.MQTTAudioOffDelay) * time.Second,
+			EventTTL:       time.Duration(cfg.MQTTEventTTL) * time.Second,
+		}
+		mqttClient := mqtt.NewClient(mqttOpts)
+		mqttBridge = mqtt.NewBridge(mqttClient, mqttOpts, mqtt.Deps{
+			Hub:     liveHub,
+			Tracks:  trackStore,
+			Cameras: mqttCameraSource{repo: cameraRepo},
+			Control: mqttControlSink{
+				det: detectionSettingsRepo, audio: audioRepo, cams: cameraRepo,
+				ptz: cameraSvc, track: ptzTrackSvc,
+			},
+			History: mqttEventHistory{db: db},
+			Stats:   mqttStatsSource{reader: sysinfo.NewReader(cfg.RecordBufferDir)},
+			Sub:     mqttClient,
+		})
+
+		var mqttCtx context.Context
+		mqttCtx, mqttCancel = context.WithCancel(context.Background())
+		go func() {
+			if err := mqttClient.Run(mqttCtx); err != nil {
+				log.Warn().Err(err).Msg("MQTT-шина недоступна")
+			}
+		}()
+		go mqttBridge.Run(mqttCtx)
+		log.Info().Str("prefix", cfg.MQTTTopicPrefix).Msg("MQTT-шина включена")
+	}
+
 	// Агент управления хостом: через него меняются часовой пояс и сеть.
 	// Сам бэкенд системных прав не имеет — изменения выполняет служба
 	// на хосте, а здесь только клиент к её сокету.
@@ -383,6 +431,12 @@ func main() {
 		if clip.TriggerType != domain.TriggerAlways {
 			notifier.AttachClip(clip.CameraID, clip.EventTime, clip.Path)
 		}
+		// Только клип, снятый по детекции: непрерывная запись и съёмка
+		// по СКУД не являются клипом события, и их end_time закрыл бы
+		// событие неверным временем.
+		if mqttBridge != nil && clip.TriggerType != domain.TriggerAlways && clip.TriggerType != domain.TriggerACS {
+			mqttBridge.OnClipSaved(clip.CameraID, clip.EventTime, clip.StartTime, clipEnd)
+		}
 	})
 	// Сохранённые поиски: «сообщи, если появится красная машина».
 	// Сервис держит список в кэше и перечитывает его раз в 15 секунд,
@@ -398,6 +452,9 @@ func main() {
 		detSubscriber.WithRecording(recordingMgr)
 		detSubscriber.WithNotifier(notifierAdapter{svc: notifier})
 		detSubscriber.WithWebhooks(webhookSvc)
+		if mqttBridge != nil {
+			detSubscriber.WithMQTT(mqttBridge)
+		}
 		// Тревога должна появиться на стене в момент события, а не при
 		// следующем обновлении страницы.
 		detSubscriber.WithLive(liveHub)
@@ -468,7 +525,6 @@ func main() {
 	// публикация обратно в медиасервер больше не нужны.
 	audioSvc := service.NewAudioService(cfg.Go2rtcAPI, cfg.Go2rtcRTSP, cfg.AudioClipDir).
 		WithPathRegistrar(cameraSvc.AddPublisherPath)
-	audioRepo := postgres.NewAudioRepo(db)
 	go func() {
 		// Первый проход с задержкой: потоки камер в go2rtc добавляются
 		// не мгновенно, до этого момента звуковой дорожки ещё нет.
@@ -1015,6 +1071,12 @@ func main() {
 	<-quit
 	log.Info().Msg("shutting down...")
 
+	// MQTT-шина останавливается до сервера: она успевает опубликовать
+	// stopped в available, и Home Assistant не ждёт Will-сообщения.
+	if mqttCancel != nil {
+		mqttCancel()
+	}
+
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutdownCancel()
 
@@ -1097,4 +1159,208 @@ func triggerTypeOrDefault(t domain.TriggerType) string {
 		return string(domain.TriggerObject)
 	}
 	return string(t)
+}
+// --- MQTT-шина: адаптеры к существующим сервисам ---
+//
+// Пакет mqtt не знает ни про базу, ни про ONVIF: он принимает интерфейсы,
+// а перевод к нашим сервисам живёт здесь, как у watchDeliverer и
+// notifierAdapter. Это держит шину проверяемой без живого NVR.
+
+// mqttCameraSource отдаёт камеры для тем и статусов.
+type mqttCameraSource struct{ repo *postgres.CameraRepo }
+
+func (a mqttCameraSource) Cameras(ctx context.Context) ([]mqtt.CameraInfo, error) {
+	cams, err := a.repo.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mqtt.CameraInfo, 0, len(cams))
+	for _, cam := range cams {
+		out = append(out, mqtt.CameraInfo{ID: cam.ID, Name: cam.Name, Status: cam.Status})
+	}
+	return out, nil
+}
+
+// mqttControlSink меняет настройки через те же сервисы, что и API:
+// переключатели MQTT не должны обходить проверки интерфейса.
+type mqttControlSink struct {
+	det   *postgres.DetectionSettingsRepo
+	audio *postgres.AudioRepo
+	cams  *postgres.CameraRepo
+	ptz   *service.CameraService
+	track *service.PTZTrackService
+}
+
+func (a mqttControlSink) CameraSettings(ctx context.Context, id uuid.UUID) (mqtt.CameraSettings, error) {
+	var out mqtt.CameraSettings
+	det, err := a.det.GetIfExists(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	if det != nil {
+		out.DetectionEnabled = det.Enabled
+		out.SaveSnapshots = det.SaveSnapshots
+		out.RecordMode = det.RecordMode
+	}
+	if audio, err := a.audio.GetSettingsIfExists(ctx, id); err == nil && audio != nil {
+		out.AudioDetect = audio.DetectAudio
+	}
+	if cam, err := a.cams.GetByID(ctx, id); err == nil && cam != nil {
+		ev := domain.CameraEventsFromSettings(cam.Settings)
+		out.MotionEvents = ev.Enabled && ev.Motion
+	}
+	return out, nil
+}
+
+func (a mqttControlSink) SetDetectionEnabled(ctx context.Context, id uuid.UUID, on bool) error {
+	_, err := a.det.Update(ctx, id, domain.UpdateDetectionSettingsRequest{Enabled: &on})
+	return err
+}
+
+func (a mqttControlSink) SetRecordMode(ctx context.Context, id uuid.UUID, mode string) error {
+	_, err := a.det.Update(ctx, id, domain.UpdateDetectionSettingsRequest{RecordMode: &mode})
+	return err
+}
+
+func (a mqttControlSink) SetSaveSnapshots(ctx context.Context, id uuid.UUID, on bool) error {
+	_, err := a.det.Update(ctx, id, domain.UpdateDetectionSettingsRequest{SaveSnapshots: &on})
+	return err
+}
+
+func (a mqttControlSink) SetAudioDetection(ctx context.Context, id uuid.UUID, on bool) error {
+	_, err := a.audio.UpdateSettings(ctx, id, domain.UpdateAudioSettingsRequest{DetectAudio: &on})
+	return err
+}
+
+func (a mqttControlSink) SetMotionEvents(ctx context.Context, id uuid.UUID, on bool) error {
+	cam, err := a.cams.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	ev := domain.CameraEventsFromSettings(cam.Settings)
+	ev.Motion = on
+	return a.cams.UpdateSettingsKey(ctx, id, domain.CameraEventsKey, ev)
+}
+
+func (a mqttControlSink) PTZMove(ctx context.Context, id uuid.UUID, pan, tilt, zoom float64, durationMs int) error {
+	return a.ptz.PTZMove(ctx, id, pan, tilt, zoom, durationMs)
+}
+
+func (a mqttControlSink) PTZStop(ctx context.Context, id uuid.UUID) error {
+	return a.ptz.PTZStop(ctx, id)
+}
+
+func (a mqttControlSink) PTZGotoPreset(ctx context.Context, id uuid.UUID, token string) error {
+	return a.ptz.PTZGotoPreset(ctx, id, token)
+}
+
+func (a mqttControlSink) PTZPresets(ctx context.Context, id uuid.UUID) ([]mqtt.PTZPreset, error) {
+	presets, err := a.ptz.PTZPresets(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mqtt.PTZPreset, 0, len(presets))
+	for _, p := range presets {
+		out = append(out, mqtt.PTZPreset{Token: p.Token, Name: p.Name})
+	}
+	return out, nil
+}
+
+func (a mqttControlSink) PTZTrackEnabled(ctx context.Context, id uuid.UUID) (bool, error) {
+	st, err := a.track.State(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return st.Settings.Enabled, nil
+}
+
+func (a mqttControlSink) PTZTrackActive(ctx context.Context, id uuid.UUID) (bool, error) {
+	st, err := a.track.State(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return st.Mode == "tracking", nil
+}
+
+func (a mqttControlSink) SetPTZTrackEnabled(ctx context.Context, id uuid.UUID, on bool) error {
+	st, err := a.track.State(ctx, id)
+	if err != nil {
+		return err
+	}
+	settings := st.Settings
+	settings.Enabled = on
+	_, err = a.track.SetSettings(ctx, id, settings)
+	return err
+}
+
+// mqttEventHistory читает недавние события и клипы для восстановления
+// состояния после перезапуска.
+type mqttEventHistory struct{ db *pgxpool.Pool }
+
+func (a mqttEventHistory) RecentEvents(ctx context.Context, since time.Time) ([]mqtt.PastEvent, error) {
+	// Клип ищется одним соединением на событие, а не отдельным запросом
+	// из Go: после 10 минут активной детекции событий сотни, и N+1
+	// запросов заметно тормозили бы старт.
+	//
+	// event_triggered обязателен: непрерывная запись покрывает событие
+	// по времени, но клипом события не является.
+	rows, err := a.db.Query(ctx,
+		`SELECT e.id, e.camera_id, e.timestamp, r.end_time
+		 FROM detection_events e
+		 LEFT JOIN LATERAL (
+		     SELECT end_time FROM recordings r
+		     WHERE r.camera_id = e.camera_id
+		       AND r.start_time <= e.timestamp AND r.end_time >= e.timestamp
+		       AND r.event_triggered
+		     ORDER BY r.end_time DESC LIMIT 1
+		 ) r ON true
+		 WHERE e.timestamp >= $1 ORDER BY e.timestamp`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []mqtt.PastEvent
+	for rows.Next() {
+		var pe mqtt.PastEvent
+		var clipEnd *time.Time
+		if err := rows.Scan(&pe.ID, &pe.CameraID, &pe.Time, &clipEnd); err != nil {
+			return nil, err
+		}
+		if clipEnd != nil {
+			pe.HasClip = true
+			pe.ClipEnd = *clipEnd
+		}
+		out = append(out, pe)
+	}
+	return out, rows.Err()
+}
+
+// mqttStatsSource собирает Frigate-совместимое подмножество статистики
+// из того же читателя, что показывает страница состояния.
+type mqttStatsSource struct{ reader *sysinfo.Reader }
+
+func (a mqttStatsSource) Stats(context.Context) map[string]any {
+	s := a.reader.Snapshot()
+	return map[string]any{
+		"cpu_usages": map[string]any{
+			"cpu": s.CPU.Usage, "cores": s.CPU.Cores,
+			"load1": s.CPU.Load1, "load5": s.CPU.Load5, "load15": s.CPU.Load15,
+		},
+		"service": map[string]any{
+			"uptime": s.UptimeSec,
+			"memory": map[string]any{
+				"total_mb": s.Memory.TotalMB, "available_mb": s.Memory.AvailableMB,
+				"used_percent": s.Memory.UsedPercent,
+			},
+			"storage": map[string]any{
+				"path": s.Disk.Path, "total_gb": s.Disk.TotalGB,
+				"free_gb": s.Disk.FreeGB, "used_percent": s.Disk.UsedPercent,
+			},
+			"network": map[string]any{
+				"interface": s.Network.Interface,
+				"rx_mbps":   s.Network.RxMbps, "tx_mbps": s.Network.TxMbps,
+			},
+		},
+		"cameras": map[string]any{},
+	}
 }

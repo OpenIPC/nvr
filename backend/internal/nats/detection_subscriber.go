@@ -71,7 +71,10 @@ type DetectionSubscriber struct {
 	recorder  EventRecorder
 	recognize RecognitionMatcher
 	notifier  Notifier
-	webhooks  WebhookDispatcher
+	// webhooks рассылает события внешним подписчикам (умный дом).
+	webhooks WebhookDispatcher
+	// mqtt публикует события в MQTT-шину в формате Frigate.
+	mqtt MQTTDispatcher
 	// live — поток событий для клиентов (тревоги на стене, всплывающие
 	// карточки). Отдельно от webhooks: там получатель — чужая программа,
 	// здесь — рабочие места операторов.
@@ -329,6 +332,12 @@ func (s *DetectionSubscriber) WithWebhooks(d WebhookDispatcher) *DetectionSubscr
 	return s
 }
 
+// WithMQTT подключает публикацию событий в MQTT-шину (формат Frigate).
+func (s *DetectionSubscriber) WithMQTT(d MQTTDispatcher) *DetectionSubscriber {
+	s.mqtt = d
+	return s
+}
+
 // LiveBroadcaster — шина событий для клиентов реального времени
 // (настольный клиент, веб-интерфейс, мобильное приложение).
 //
@@ -578,6 +587,17 @@ func (s *DetectionSubscriber) saveAudioEvent(ctx context.Context, ev *AudioEvent
 			Time:       eventTime,
 		})
 	}
+	if s.mqtt != nil {
+		s.mqtt.PublishAudio(MQTTAudioEvent{
+			CameraID:    cameraID,
+			CameraName:  s.cameraName(ctx, cameraID),
+			Time:        eventTime,
+			Class:       ev.EventClass,
+			Confidence:  float64(ev.Confidence),
+			LoudnessDB:  float64(ev.LoudnessDB),
+			DurationSec: float64(ev.DurationSec),
+		})
+	}
 	return nil
 }
 
@@ -621,23 +641,26 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 	snapshotPath := ""
 	// Кадр для подписи: тот же JPEG, что уходит в хранилище. Держим его
 	// отдельно, потому что хранилище может быть недоступно, а описать
-	// кадр всё равно полезно.
+	// кадр всё равно полезно. Он же нужен MQTT-шине: снимок события
+	// публикуется в топик объекта.
 	var captionJPEG []byte
-	if ev.SnapshotJPEG != "" && s.storage != nil {
+	if ev.SnapshotJPEG != "" {
 		data, decErr := base64.StdEncoding.DecodeString(ev.SnapshotJPEG)
 		if decErr != nil {
 			log.Warn().Err(decErr).Str("camera_id", ev.CameraID[:8]).
 				Msg("не удалось декодировать снимок события")
 		} else {
 			captionJPEG = data
-			path, saveErr := s.storage.SaveSnapshot(ctx, cameraID, eventTime, ev.ObjectClass, data)
-			if saveErr != nil {
-				// Ошибка хранилища не должна терять само событие —
-				// сохраняем детекцию без картинки.
-				log.Error().Err(saveErr).Str("camera_id", ev.CameraID[:8]).
-					Msg("не удалось сохранить снимок события")
-			} else {
-				snapshotPath = path
+			if s.storage != nil {
+				path, saveErr := s.storage.SaveSnapshot(ctx, cameraID, eventTime, ev.ObjectClass, data)
+				if saveErr != nil {
+					// Ошибка хранилища не должна терять само событие —
+					// сохраняем детекцию без картинки.
+					log.Error().Err(saveErr).Str("camera_id", ev.CameraID[:8]).
+						Msg("не удалось сохранить снимок события")
+				} else {
+					snapshotPath = path
+				}
 			}
 		}
 	}
@@ -849,6 +872,14 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 			MatchedName:   match.Name,
 			SnapshotURL:   snapshotURL,
 		})
+	}
+
+	// MQTT-шина: то же событие в формате Frigate. Отдельно от вебхуков:
+	// у вебхука адресный получатель и фильтры подписки, у MQTT — общая
+	// шина для умного дома. Публикация неблокирующая.
+	if s.mqtt != nil {
+		s.mqtt.PublishDetection(detectionMQTTEvent(ev, eventID, cameraID, cameraName,
+			eventTime, match, trigger, detail, captionJPEG))
 	}
 
 	return nil

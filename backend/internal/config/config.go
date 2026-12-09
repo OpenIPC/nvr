@@ -17,6 +17,26 @@ type Config struct {
 	LogFormat   string
 	WGInterface string
 	NatsURL     string
+	// MQTTURL — адрес внешнего MQTT-брокера (умный дом, автоматизации).
+	//
+	// Пусто означает, что шина выключена: установка без брокера работает
+	// как раньше. Это штатное состояние, а не забытая настройка.
+	MQTTURL string
+	// MQTTTopicPrefix — корень тем, по умолчанию nvr. Свой префикс, а не
+	// frigate: на одном брокере может жить и настоящий Frigate, и
+	// перезапись его retained-сообщений сломала бы обе системы.
+	MQTTTopicPrefix string
+	// MQTTClientID пуст — имя соберётся из имени хоста.
+	MQTTClientID string
+	// MQTTControlEnabled разрешает управляющие set-топики. По умолчанию
+	// выключено: доступ к брокеру не должен сам по себе позволять
+	// отключить детекцию или запись.
+	MQTTControlEnabled bool
+	// MQTTStatsInterval, MQTTAudioOffDelay и MQTTEventTTL — периоды
+	// статистики, удержания звукового ON и закрытия события без клипа.
+	MQTTStatsInterval int
+	MQTTAudioOffDelay int
+	MQTTEventTTL      int
 	// LLMBaseURL — адрес OpenAI-совместимого сервера (Ollama, llama.cpp,
 	// vLLM) для разбора запросов к архиву. Пусто — модель не настроена,
 	// запрос разбирает словарь, и поиск работает без неё.
@@ -184,6 +204,16 @@ func Load() (*Config, error) {
 		LogFormat:   envStr("LOG_FORMAT", "console"),
 		WGInterface: envStr("WG_INTERFACE", ""),
 		NatsURL:     envStr("NATS_URL", "nats://localhost:4222"),
+		// MQTT: пустой адрес выключает шину целиком. Остальные значения
+		// имеют смысл только вместе с адресом и повторяют умолчания
+		// пакета mqtt.
+		MQTTURL:            envStr("MQTT_URL", ""),
+		MQTTTopicPrefix:    envStr("MQTT_TOPIC_PREFIX", "nvr"),
+		MQTTClientID:       envStr("MQTT_CLIENT_ID", ""),
+		MQTTControlEnabled: envBool("MQTT_CONTROL_ENABLED", false),
+		MQTTStatsInterval:  envInt("MQTT_STATS_INTERVAL", 60),
+		MQTTAudioOffDelay:  envInt("MQTT_AUDIO_OFF_DELAY", 30),
+		MQTTEventTTL:       envInt("MQTT_EVENT_TTL", 600),
 		// Разбор запросов к архиву языковой моделью. По умолчанию выключен:
 		// сервер без видеокарты обходится словарём и не тратит процессор
 		// на модель, которая нужна только поиску.
