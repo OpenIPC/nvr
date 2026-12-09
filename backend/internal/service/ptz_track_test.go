@@ -2,6 +2,9 @@ package service
 
 import (
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/live"
@@ -111,5 +114,76 @@ func TestPickNearestTrack(t *testing.T) {
 	// Человек ушёл: ближайшая рамка далеко от прошлой точки — не берём.
 	if _, ok := pickNearestTrack(snapshot, settings, 0.95, 0.95); ok {
 		t.Fatal("далёкую рамку нельзя считать той же целью")
+	}
+}
+
+// TestPTZStepDeltasTiltSign проверяет, что знак наклона переводится в
+// команду правильно. У части камер (Vivotek) ось наклона обратная: при
+// sign=+1 камера уезжала вверх от человека, который стоит ниже центра
+// кадра, и теряла его.
+func TestPTZStepDeltasTiltSign(t *testing.T) {
+	settings := defaultPTZTrackSettings()
+	settings.Deadband = 0.08
+	settings.VFOVDeg = 34
+	settings.MaxStepDeg = 10
+
+	// Цель ниже центра кадра: камера должна наклоняться вниз, то есть
+	// команда при обратной оси (sign=-1) положительная.
+	_, down := ptzStepDeltas(0, 0.2, 0.3, settings, 1, -1)
+	if down <= 0 {
+		t.Fatalf("при tilt_sign=-1 и цели ниже центра ожидался наклон вниз, получено %v", down)
+	}
+	// При прямой оси знак команды противоположный.
+	_, up := ptzStepDeltas(0, 0.2, 0.3, settings, 1, 1)
+	if up >= 0 {
+		t.Fatalf("при tilt_sign=1 ожидался наклон вверх, получено %v", up)
+	}
+}
+
+// TestPTZStepDeltasCloseUp проверяет, что по цели вплотную не наклоняемся:
+// её рамка обрезана краем кадра, центр уехал вверх, и наклон уводит камеру
+// от человека.
+func TestPTZStepDeltasCloseUp(t *testing.T) {
+	settings := defaultPTZTrackSettings()
+	pan, tilt := ptzStepDeltas(-0.2, 0.3, 0.75, settings, 1, 1)
+	if tilt != 0 {
+		t.Fatalf("по цели вплотную наклон запрещён, получено %v", tilt)
+	}
+	if pan >= 0 {
+		t.Fatalf("горизонталь должна вестись как обычно, получено %v", pan)
+	}
+}
+
+// TestPTZStepDeltasDeadband — мелкое смещение по вертикали не двигает камеру.
+func TestPTZStepDeltasDeadband(t *testing.T) {
+	settings := defaultPTZTrackSettings()
+	settings.Deadband = 0.1
+	if _, tilt := ptzStepDeltas(0, 0.05, 0.3, settings, 1, 1); tilt != 0 {
+		t.Fatalf("внутри мёртвой зоны наклон не нужен, получено %v", tilt)
+	}
+}
+
+// TestBusyOnlyWhileTracking проверяет, что авто-возврат не трогает камеру,
+// которая ведёт цель, но не ждёт её вечно: если кадры перестали приходить,
+// камера считается свободной.
+func TestBusyOnlyWhileTracking(t *testing.T) {
+	s := NewPTZTrackService(nil, nil)
+	id := uuid.New()
+	if s.Busy(id) {
+		t.Fatal("камера без состояния не может быть занята")
+	}
+	st := s.cameraState(id)
+	s.mu.Lock()
+	st.mode = "tracking"
+	st.lastSeen = time.Now()
+	s.mu.Unlock()
+	if !s.Busy(id) {
+		t.Fatal("ведение цели должно считаться занятостью")
+	}
+	s.mu.Lock()
+	st.lastSeen = time.Now().Add(-time.Minute)
+	s.mu.Unlock()
+	if s.Busy(id) {
+		t.Fatal("зависшее ведение не должно блокировать авто-возврат")
 	}
 }

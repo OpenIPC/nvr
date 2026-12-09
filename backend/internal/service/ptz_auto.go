@@ -75,12 +75,21 @@ type ptzAutoCameraState struct {
 // PTZAutoService возвращает камеру в домашний пресет после простоя.
 type PTZAutoService struct {
 	cameras *CameraService
+	// track — слежение за человеком. Занятую камеру авто-возврат не
+	// трогает: иначе она уедет домой прямо посреди ведения цели.
+	track *PTZTrackService
 
 	mu    sync.Mutex
 	state map[uuid.UUID]*ptzAutoCameraState
 	// tickEvery — период проверки. Пять секунд достаточно: возврат не
 	// обязан быть мгновенным, а частые команды дёргали бы механику.
 	tickEvery time.Duration
+}
+
+// SetTrack связывает авто-возврат с трекером. Вызывается один раз при
+// сборке сервисов, до запуска циклов.
+func (s *PTZAutoService) SetTrack(track *PTZTrackService) {
+	s.track = track
 }
 
 // NewPTZAutoService создаёт сервис.
@@ -167,6 +176,11 @@ func (s *PTZAutoService) tick(ctx context.Context) {
 			continue
 		}
 		if now.Before(retryAfter) {
+			continue
+		}
+		// Камера ведёт цель: авто-возврат молчит. Таймер простоя в этот
+		// момент не имеет смысла — камера работает не сама по себе.
+		if s.track != nil && s.track.Busy(cam.ID) {
 			continue
 		}
 		delay := time.Duration(settings.ReturnDelaySec) * time.Second

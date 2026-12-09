@@ -79,6 +79,23 @@ type PTZTrackState struct {
 	LastSeen        *time.Time `json:"last_seen,omitempty"`
 }
 
+const (
+	// signMistakeStep и signMistakeZone — порог подозрения на неверный
+	// знак оси. Порог намеренно грубый: человек, который идёт сам, тоже
+	// уходит от центра кадра, и по одному кадру нельзя отличить его
+	// движение от ошибки направления. Меняем ось только когда цель почти
+	// вышла из кадра.
+	signMistakeStep = 0.12
+	signMistakeZone = 0.22
+	// closeUpShare — доля кадра по высоте, после которой цель считается
+	// вплотную. У такой цели центр рамки гуляет вместе с тем, где
+	// детектор обрезал фигуру: наклон по нему уводит камеру вверх, и
+	// человек пропадает из кадра.
+	closeUpShare = 0.6
+	// busyStaleAfter — сколько без новых кадров ведение считается живым.
+	busyStaleAfter = 5 * time.Second
+)
+
 type ptzTrackCameraState struct {
 	mode            string // idle | candidate | tracking | paused
 	candidateID     int
@@ -91,11 +108,15 @@ type ptzTrackCameraState struct {
 	// Для самопроверки знака оси: если после шага цель стала дальше от
 	// центра, значит направление выбрано неверно — меняем один раз.
 	prevAbsErr  float64
+	prevAbsErrY float64
 	lastMoveDir float64
 	signChecked bool
-	// panSign — выученный за сессию знак оси. Хранится отдельно от
-	// настроек: автоподбор не должен переписывать базу на каждом шаге.
-	panSign float64
+	// tiltChecked — то же для вертикали: у части камер ось наклона
+	// направлена в обратную сторону, и камера уводит цель вверх.
+	tiltChecked bool
+	// panSign/tiltSign — выученные за сессию знаки осей.
+	panSign  float64
+	tiltSign float64
 	// Последний шаг и последняя точка цели — для доигрывания.
 	lastPanDeg   float64
 	lastTiltDeg  float64
@@ -133,6 +154,28 @@ type PTZTrackService struct {
 // сборке сервисов, до запуска цикла.
 func (s *PTZTrackService) SetAuto(auto *PTZAutoService) {
 	s.auto = auto
+}
+
+// Busy сообщает, что камера занята ведением: цель подтверждена, идёт
+// доигрывание или обзорный поиск. Авто-возврат в это время камеру не
+// трогает — иначе она уедет на домашний пресет прямо посреди слежения.
+//
+// Если ведение «зависло» без новых кадров (детектор отвалился), камера
+// считается свободной: иначе она так и стояла бы с задранным объективом.
+func (s *PTZTrackService) Busy(id uuid.UUID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.state[id]
+	if !ok {
+		return false
+	}
+	switch st.mode {
+	case "candidate", "tracking":
+		return time.Since(st.lastSeen) < busyStaleAfter
+	case "coasting", "searching":
+		return time.Since(st.lastActionAt) < busyStaleAfter
+	}
+	return false
 }
 
 // NewPTZTrackService создаёт трекер.
@@ -229,7 +272,9 @@ func (s *PTZTrackService) SetSettings(ctx context.Context, id uuid.UUID, in PTZT
 	st.candidateFrames = 0
 	st.lost = 0
 	st.signChecked = false
+	st.tiltChecked = false
 	st.panSign = 0
+	st.tiltSign = 0
 	st.coastLeft = 0
 	st.searchIndex = 0
 	s.mu.Unlock()
@@ -349,6 +394,8 @@ func (s *PTZTrackService) onTarget(ctx context.Context, cam domain.Camera, snaps
 		st.searchIndex = 0
 		st.lastMoveDir = 0
 		st.signChecked = false
+		st.tiltChecked = false
+		st.lastTiltDeg = 0
 		log.Info().Str("camera", cam.Name).Int("track", target.TrackID).
 			Msg("ptz track: цель снова в кадре")
 	case st.trackingID == 0:
@@ -368,7 +415,9 @@ func (s *PTZTrackService) onTarget(ctx context.Context, cam domain.Camera, snaps
 		st.mode = "tracking"
 		st.lost = 0
 		st.signChecked = false
+		st.tiltChecked = false
 		st.lastMoveDir = 0
+		st.lastTiltDeg = 0
 		log.Info().Str("camera", cam.Name).Int("track", target.TrackID).
 			Msg("ptz track: цель подтверждена, начинаю ведение")
 	}
@@ -376,13 +425,29 @@ func (s *PTZTrackService) onTarget(ctx context.Context, cam domain.Camera, snaps
 	if st.panSign == 0 {
 		st.panSign = settings.PanSign
 	}
+	if st.tiltSign == 0 {
+		st.tiltSign = settings.TiltSign
+	}
 	st.lastSeen = now
 	st.lastActionAt = now
 	prevAbsErr := st.prevAbsErr
+	prevAbsErrY := st.prevAbsErrY
 	lastMoveDir := st.lastMoveDir
+	lastTiltDeg := st.lastTiltDeg
 	checked := st.signChecked
+	tiltChecked := st.tiltChecked
 	panSign := st.panSign
+	tiltSign := st.tiltSign
 	s.mu.Unlock()
+
+	// Пока цель в кадре, камера занята: сообщаем авто-возврату, что
+	// простой не начался. Без этого таймер простоя отсчитывал восемь
+	// секунд от последнего шага и уводил камеру к домашнему пресету,
+	// стоило человеку встать в центре кадра — а домашняя точка выше,
+	// поэтому человек пропадал из кадра снизу.
+	if s.auto != nil {
+		s.auto.MarkActivity(cam.ID)
+	}
 
 	// Точку старта запоминаем до первого шага: именно в неё вернёмся,
 	// когда цель уйдёт. После первого движения она потеряна.
@@ -402,18 +467,22 @@ func (s *PTZTrackService) onTarget(ctx context.Context, cam domain.Camera, snaps
 	ex := cx - 0.5
 	ey := cy - 0.5
 	absErr := math.Abs(ex)
+	absErrY := math.Abs(ey)
 
-	// Самопроверка направления: после шага цель оказалась дальше от
-	// центра — значит знак оси выбран неверно. Меняем один раз.
+	// Самопроверка направления по горизонтали: после шага цель оказалась
+	// заметно дальше от центра — значит знак оси выбран неверно. Меняем
+	// один раз за сессию и запоминаем в настройках камеры.
 	if lastMoveDir != 0 && !checked {
-		if absErr > prevAbsErr+0.04 && absErr > settings.Deadband {
+		if absErr > prevAbsErr+signMistakeStep && absErr > signMistakeZone {
 			s.mu.Lock()
 			st.panSign *= -1
 			st.signChecked = true
 			st.lastMoveDir = 0
+			newSign := st.panSign
 			s.mu.Unlock()
-			log.Warn().Str("camera", cam.Name).
+			log.Warn().Str("camera", cam.Name).Float64("sign", newSign).
 				Msg("ptz track: направление поворота было противоположным, меняю знак")
+			s.saveSign(ctx, cam, "pan", newSign)
 			return
 		}
 		s.mu.Lock()
@@ -422,14 +491,37 @@ func (s *PTZTrackService) onTarget(ctx context.Context, cam domain.Camera, snaps
 		s.mu.Unlock()
 	}
 
-	if math.Abs(ex) <= settings.Deadband && math.Abs(ey) <= settings.Deadband {
+	// То же для вертикали. Раньше этой проверки не было вовсе, и на
+	// камерах с обратной осью наклона ведение уводило человека вверх,
+	// пока он не пропадал из кадра.
+	if lastTiltDeg != 0 && !tiltChecked {
+		if absErrY > prevAbsErrY+signMistakeStep && absErrY > signMistakeZone {
+			s.mu.Lock()
+			st.tiltSign *= -1
+			st.tiltChecked = true
+			st.lastTiltDeg = 0
+			newSign := st.tiltSign
+			s.mu.Unlock()
+			log.Warn().Str("camera", cam.Name).Float64("sign", newSign).
+				Msg("ptz track: наклон был в обратную сторону, меняю знак оси")
+			s.saveSign(ctx, cam, "tilt", newSign)
+			return
+		}
+		s.mu.Lock()
+		st.tiltChecked = true
+		st.lastTiltDeg = 0
+		s.mu.Unlock()
+	}
+
+	if absErr <= settings.Deadband && absErrY <= settings.Deadband {
 		return
 	}
 
-	panDeg := ex * settings.HFOVDeg * panSign
-	tiltDeg := -ey * settings.VFOVDeg * settings.TiltSign
-	panDeg = clampPTZ(panDeg, -settings.MaxStepDeg, settings.MaxStepDeg)
-	tiltDeg = clampPTZ(tiltDeg, -settings.MaxStepDeg/2, settings.MaxStepDeg/2)
+	heightShare := 0.0
+	if snapshot.FrameH > 0 {
+		heightShare = target.H / float64(snapshot.FrameH)
+	}
+	panDeg, tiltDeg := ptzStepDeltas(ex, ey, heightShare, settings, panSign, tiltSign)
 	// Совсем мелкие поправки не шлём: механика не любит дрожания.
 	if math.Abs(panDeg) < 0.3 && math.Abs(tiltDeg) < 0.3 {
 		return
@@ -447,6 +539,7 @@ func (s *PTZTrackService) onTarget(ctx context.Context, cam domain.Camera, snaps
 
 	s.mu.Lock()
 	st.prevAbsErr = absErr
+	st.prevAbsErrY = absErrY
 	st.lastPanDeg = panDeg
 	st.lastTiltDeg = tiltDeg
 	if math.Abs(panDeg) > 0.5 {
@@ -455,6 +548,41 @@ func (s *PTZTrackService) onTarget(ctx context.Context, cam domain.Camera, snaps
 		st.lastMoveDir = 0
 	}
 	s.mu.Unlock()
+}
+
+// ptzStepDeltas переводит положение цели в кадре в смещение камеры.
+//
+// ex, ey — смещение центра рамки от центра кадра в долях размера кадра,
+// heightShare — какую часть кадра цель занимает по высоте.
+func ptzStepDeltas(ex, ey, heightShare float64, settings PTZTrackSettings, panSign, tiltSign float64) (panDeg, tiltDeg float64) {
+	panDeg = clampPTZ(ex*settings.HFOVDeg*panSign, -settings.MaxStepDeg, settings.MaxStepDeg)
+	if heightShare > closeUpShare {
+		// Человек вплотную: рамка обрезана краем кадра, её центр уехал
+		// вверх, и наклон по нему уводит камеру от человека. Ведём
+		// только по горизонтали — по вертикали он и так в кадре.
+		return panDeg, 0
+	}
+	if math.Abs(ey) > settings.Deadband {
+		tiltDeg = -ey * settings.VFOVDeg * tiltSign
+		tiltDeg = clampPTZ(tiltDeg, -settings.MaxStepDeg/2, settings.MaxStepDeg/2)
+	}
+	return panDeg, tiltDeg
+}
+
+// saveSign запоминает выученный знак оси в настройках камеры. Без этого
+// после перезапуска сервера камера снова поедет в неверную сторону и
+// потеряет цель на первых шагах.
+func (s *PTZTrackService) saveSign(ctx context.Context, cam domain.Camera, axis string, sign float64) {
+	settings := ptzTrackSettingsFromCamera(cam)
+	if axis == "pan" {
+		settings.PanSign = sign
+	} else {
+		settings.TiltSign = sign
+	}
+	if err := s.cameras.repo.UpdateSettingsKey(ctx, cam.ID, "ptz_track", settings); err != nil {
+		log.Warn().Err(err).Str("camera", cam.Name).
+			Msg("ptz track: не удалось сохранить знак оси в настройках камеры")
+	}
 }
 
 // onNoTarget доигрывает движение и запускает обзорный поиск.
