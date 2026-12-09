@@ -548,6 +548,16 @@ export interface PTZTrackSettings {
   search_steps: number
   search_step_deg: number
   search_speed: number
+  /** Подтягивать картинку, если цель занимает мало места в кадре. */
+  auto_zoom: boolean
+  /** Какую долю высоты кадра должна занимать цель. */
+  zoom_target_share: number
+  /** Границы зума в generic-пространстве ONVIF (0..1). */
+  zoom_min: number
+  zoom_max: number
+  zoom_step: number
+  zoom_interval_sec: number
+  zoom_speed: number
 }
 
 export interface PTZTrackState {

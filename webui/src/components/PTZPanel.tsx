@@ -516,6 +516,46 @@ export default function PTZPanel({ cameraId }: Props) {
               style={{ width: 60, fontSize: 12, padding: '4px 6px' }}
             />
           </div>
+
+          {/* Авто-зум: вдали человека не разобрать на общем плане. */}
+          <div style={{ marginTop: 10, borderTop: '1px dashed var(--border)', paddingTop: 10 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, marginBottom: 6 }}>
+              <input
+                type="checkbox"
+                checked={trackState.settings.auto_zoom}
+                disabled={trackBusy}
+                onChange={e => void saveTrack({ auto_zoom: e.target.checked })}
+              />
+              {t('ptzPanel.autoZoom')}
+            </label>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 6 }}>
+              {t('ptzPanel.autoZoomHint')}
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('ptzPanel.zoomTarget')}</span>
+              <input
+                key={'zoomtarget-' + trackState.settings.zoom_target_share}
+                type="number"
+                min={10}
+                max={90}
+                defaultValue={Math.round(trackState.settings.zoom_target_share * 100)}
+                disabled={trackBusy || !trackState.settings.auto_zoom}
+                onBlur={e => void saveTrack({ zoom_target_share: Number(e.target.value) / 100 })}
+                style={{ width: 60, fontSize: 12, padding: '4px 6px' }}
+              />
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('ptzPanel.zoomMax')}</span>
+              <input
+                key={'zoommax-' + trackState.settings.zoom_max}
+                type="number"
+                min={5}
+                max={100}
+                defaultValue={Math.round(trackState.settings.zoom_max * 100)}
+                disabled={trackBusy || !trackState.settings.auto_zoom}
+                onBlur={e => void saveTrack({ zoom_max: Number(e.target.value) / 100 })}
+                style={{ width: 60, fontSize: 12, padding: '4px 6px' }}
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

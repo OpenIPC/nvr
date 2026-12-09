@@ -256,6 +256,26 @@ func (s *CameraService) PTZRelativeMove(ctx context.Context, id uuid.UUID, panDe
 	return s.ptz.RelativeMove(ctx, cam.IP, username, password, panDeg, tiltDeg, speed)
 }
 
+// PTZRelativeZoom смещает зум на долю generic-пространства (0..1).
+//
+// Нужен слежению: человек далеко — подтягиваем картинку, вплотную —
+// отъезжаем. Отдельный вызов, потому что мотор зума и поворот на части
+// камер живут раздельно, и смешивать их в одной команде рискованно.
+func (s *CameraService) PTZRelativeZoom(ctx context.Context, id uuid.UUID, delta, speed float64) error {
+	cam, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	username, password := credentialsFromSettings(cam.Settings)
+
+	delta = clampFloat(delta, -1, 1)
+	if speed <= 0 {
+		speed = 0.4
+	}
+	speed = clampFloat(speed, 0.05, 1)
+	return s.ptz.RelativeZoom(ctx, cam.IP, username, password, delta, speed)
+}
+
 // PTZAbsoluteMove наводит камеру в точку generic-пространства ONVIF
 // (по осям -1..1), zoom < 0 означает «зум не менять».
 //
@@ -580,6 +600,30 @@ func (s *CameraService) StreamURLForRecord(ctx context.Context, cameraID uuid.UU
 	// Имя потока — идентификатор камеры (см. RegisterStreams).
 	if s.go2rtcRTSP != "" {
 		return fmt.Sprintf("rtsp://%s/%s", s.go2rtcRTSP, cam.ID), nil
+	}
+	source := cam.MainStream
+	if source == "" {
+		source = cam.RTSPUrl
+	}
+	if source == "" {
+		return "", fmt.Errorf("у камеры не задан основной поток")
+	}
+	username, password := credentialsFromSettings(cam.Settings)
+	return EmbedCredentials(source, username, password), nil
+}
+
+// DirectStreamURL отдаёт прямой адрес потока камеры с учётными данными.
+//
+// Нужен там, где проверять надо саму камеру, а не go2rtc: обратный
+// аудиоканал go2rtc в SDP не объявляет — он отдаёт только `a=recvonly`,
+// даже когда принимает звук по источнику с `#backchannel=1`. Проверка через
+// него всегда давала «камера не поддерживает звук» на исправных камерах
+// (проверено на OpenIPC/Majestic 192.168.1.121, у которой в SDP есть
+// `a=sendonly` и `a=control:audio-backchannel`).
+func (s *CameraService) DirectStreamURL(ctx context.Context, cameraID uuid.UUID) (string, error) {
+	cam, err := s.repo.GetByID(ctx, cameraID)
+	if err != nil {
+		return "", err
 	}
 	source := cam.MainStream
 	if source == "" {

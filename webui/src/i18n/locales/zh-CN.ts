@@ -2494,6 +2494,10 @@ export default {
     trackCoast: '滑行步数',
     trackSearchSteps: '搜索步数',
     trackSearchStep: '搜索步长，°',
+    autoZoom: '人离得远时自动拉近',
+    autoZoomHint: '摄像头自动变焦让人物更清晰，人走近时再拉远。',
+    zoomTarget: '目标，占画面高度 %',
+    zoomMax: '变焦上限，%',
     trackFailed: '无法保存跟踪设置',
   },
 

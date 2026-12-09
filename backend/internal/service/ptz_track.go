@@ -55,6 +55,24 @@ type PTZTrackSettings struct {
 	// TeleportZones — места, где цель может уйти штатно (дверь, калитка).
 	// Полигон задаётся в долях кадра и привязывается к пресету.
 	TeleportZones []PTZTeleportZone `json:"teleport_zones"`
+
+	// AutoZoom — подтягивать картинку, когда цель занимает мало места в
+	// кадре, и отъезжать, когда она вплотную. Номер машины и лицо
+	// разбираются на приближении, а не на общем плане.
+	AutoZoom bool `json:"auto_zoom"`
+	// ZoomTargetShare — какую долю высоты кадра должна занимать цель.
+	// Меньше — приближаем, заметно больше — отъезжаем.
+	ZoomTargetShare float64 `json:"zoom_target_share"`
+	// ZoomMin/ZoomMax — границы зума в generic-пространстве ONVIF (0..1).
+	// Верхняя нужна, потому что на пределе оптики картинка мылится и
+	// детектор перестаёт ловить человека.
+	ZoomMin  float64 `json:"zoom_min"`
+	ZoomMax  float64 `json:"zoom_max"`
+	ZoomStep float64 `json:"zoom_step"`
+	// ZoomIntervalSec — как часто поправлять зум. Мотор зума медленнее
+	// поворота, и дёргать его на каждом кадре бессмысленно.
+	ZoomIntervalSec int     `json:"zoom_interval_sec"`
+	ZoomSpeed       float64 `json:"zoom_speed"`
 }
 
 // PTZTeleportZone — разрешённая зона исчезновения цели.
@@ -132,6 +150,11 @@ type ptzTrackCameraState struct {
 	baseTilt float64
 	baseZoom float64
 	hasBase  bool
+	// zoomNow — текущее положение мотора зума. Держим оценку сами, чтобы
+	// не спрашивать камеру перед каждой поправкой: GetStatus на медленной
+	// камере занимает секунды.
+	zoomNow    float64
+	lastZoomAt time.Time
 }
 
 // PTZTrackService ведёт человека, используя последние рамки детектора.
@@ -277,6 +300,8 @@ func (s *PTZTrackService) SetSettings(ctx context.Context, id uuid.UUID, in PTZT
 	st.tiltSign = 0
 	st.coastLeft = 0
 	st.searchIndex = 0
+	st.zoomNow = 0
+	st.lastZoomAt = time.Time{}
 	s.mu.Unlock()
 
 	if !in.Enabled {
@@ -513,15 +538,31 @@ func (s *PTZTrackService) onTarget(ctx context.Context, cam domain.Camera, snaps
 		s.mu.Unlock()
 	}
 
-	if absErr <= settings.Deadband && absErrY <= settings.Deadband {
-		return
-	}
-
 	heightShare := 0.0
 	if snapshot.FrameH > 0 {
 		heightShare = target.H / float64(snapshot.FrameH)
 	}
+
+	// Зум подстраиваем под размер цели: вдали человек — мелкая фигура, и
+	// разобрать его можно только на приближении.
+	s.maybeZoom(ctx, cam, settings, st, heightShare, now)
+
+	if absErr <= settings.Deadband && absErrY <= settings.Deadband {
+		return
+	}
+
+	s.mu.Lock()
+	zoomNow := st.zoomNow
+	s.mu.Unlock()
 	panDeg, tiltDeg := ptzStepDeltas(ex, ey, heightShare, settings, panSign, tiltSign)
+	// Угол обзора сужается вместе с зумом: без поправки шаг в градусах на
+	// приближении перелетал бы цель, и она терялась бы, как раньше.
+	// hfov_deg/vfov_deg в настройках заданы для широкого угла (зум 0),
+	// поэтому делим на кратность, а не на приращение.
+	if k := zoomMagnification(zoomNow); k > 1.05 {
+		panDeg /= k
+		tiltDeg /= k
+	}
 	// Совсем мелкие поправки не шлём: механика не любит дрожания.
 	if math.Abs(panDeg) < 0.3 && math.Abs(tiltDeg) < 0.3 {
 		return
@@ -567,6 +608,95 @@ func ptzStepDeltas(ex, ey, heightShare float64, settings PTZTrackSettings, panSi
 		tiltDeg = clampPTZ(tiltDeg, -settings.MaxStepDeg/2, settings.MaxStepDeg/2)
 	}
 	return panDeg, tiltDeg
+}
+
+// zoomMagnification оценивает кратность оптики по generic-позиции зума.
+//
+// Таблица снята с Vivotek SD9364 (20x): 0 → 1.0x, 0.1 → 1.4x, 0.2 → 1.8x,
+// 0.3 → 2.3x, 0.4 → 2.9x, 0.5 → 3.7x, 0.6 → 4.9x, 0.7 → 6.8x. До 0.7 это
+// почти экспонента e^(2.7·zoom), по ней и считаем; выше начинается предел
+// оптики, а поправка шага там всё равно держится мёртвой зоной.
+func zoomMagnification(zoom float64) float64 {
+	if zoom <= 0 {
+		return 1
+	}
+	if zoom > 1 {
+		zoom = 1
+	}
+	return math.Exp(2.7 * zoom)
+}
+
+// zoomDeltaFor подбирает поправку зума под размер цели в кадре.
+//
+// Возвращает 0, если двигать нечего: цель уже нужного размера или мотор
+// упёрся в границу. Гистерезис нужен, чтобы зум не гулял туда-сюда на
+// каждом кадре.
+func zoomDeltaFor(heightShare, zoomNow float64, settings PTZTrackSettings) float64 {
+	if !settings.AutoZoom || heightShare <= 0 {
+		return 0
+	}
+	switch {
+	case heightShare < settings.ZoomTargetShare*0.85:
+		// Цель мелкая — приближаем.
+		if zoomNow >= settings.ZoomMax-0.001 {
+			return 0
+		}
+		return math.Min(settings.ZoomStep, settings.ZoomMax-zoomNow)
+	case heightShare > settings.ZoomTargetShare*1.3:
+		// Цель крупная — отъезжаем, иначе её рамка обрезана краем кадра.
+		if zoomNow <= settings.ZoomMin+0.001 {
+			return 0
+		}
+		return -math.Min(settings.ZoomStep, zoomNow-settings.ZoomMin)
+	}
+	return 0
+}
+
+// maybeZoom двигает мотор зума, если цель сильно меньше или больше нужного.
+func (s *PTZTrackService) maybeZoom(ctx context.Context, cam domain.Camera, settings PTZTrackSettings,
+	st *ptzTrackCameraState, heightShare float64, now time.Time,
+) {
+	if !settings.AutoZoom {
+		return
+	}
+	s.mu.Lock()
+	if !st.lastZoomAt.IsZero() &&
+		now.Sub(st.lastZoomAt) < time.Duration(settings.ZoomIntervalSec)*time.Second {
+		s.mu.Unlock()
+		return
+	}
+	zoomNow := st.zoomNow
+	s.mu.Unlock()
+
+	delta := zoomDeltaFor(heightShare, zoomNow, settings)
+	if delta == 0 {
+		return
+	}
+
+	zoomCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	err := s.cameras.PTZRelativeZoom(zoomCtx, cam.ID, delta, settings.ZoomSpeed)
+	cancel()
+	if err != nil {
+		log.Warn().Err(err).Str("camera", cam.Name).
+			Msg("ptz track: зум не сработал")
+		// Не повторяем каждую секунду: мотору зума нужно время.
+		s.mu.Lock()
+		st.lastZoomAt = now
+		s.mu.Unlock()
+		return
+	}
+
+	s.mu.Lock()
+	st.lastZoomAt = now
+	st.zoomNow = clampPTZ(zoomNow+delta, settings.ZoomMin, settings.ZoomMax)
+	newZoom := st.zoomNow
+	s.mu.Unlock()
+	if s.auto != nil {
+		s.auto.MarkActivity(cam.ID)
+	}
+	log.Info().Str("camera", cam.Name).Float64("zoom", newZoom).
+		Float64("target_share", heightShare).
+		Msg("ptz track: подстраиваю зум под цель")
 }
 
 // saveSign запоминает выученный знак оси в настройках камеры. Без этого
@@ -762,6 +892,11 @@ func (s *PTZTrackService) stopAndReset(ctx context.Context, cam domain.Camera, s
 	st.lost = 0
 	st.lastMoveDir = 0
 	st.signChecked = false
+	st.tiltChecked = false
+	// Зум вернётся вместе с базовой позицией; оценку сбрасываем, чтобы
+	// следующее ведение начиналось с честного положения.
+	st.zoomNow = 0
+	st.lastZoomAt = time.Time{}
 	s.mu.Unlock()
 
 	s.returnToBase(ctx, cam.ID, st)
@@ -796,6 +931,7 @@ func (s *PTZTrackService) captureBase(ctx context.Context, id uuid.UUID, st *ptz
 		st.basePan = status.Pan
 		st.baseTilt = status.Tilt
 		st.baseZoom = status.Zoom
+		st.zoomNow = status.Zoom
 		st.hasBase = true
 	}
 	s.mu.Unlock()
@@ -1017,6 +1153,14 @@ func defaultPTZTrackSettings() PTZTrackSettings {
 		SearchSteps:   12,
 		SearchStepDeg: 15,
 		SearchSpeed:   0.3,
+
+		AutoZoom:        false,
+		ZoomTargetShare: 0.30,
+		ZoomMin:         0.05,
+		ZoomMax:         0.55,
+		ZoomStep:        0.08,
+		ZoomIntervalSec: 2,
+		ZoomSpeed:       0.4,
 	}
 }
 
@@ -1066,6 +1210,24 @@ func normalizePTZTrackSettings(in PTZTrackSettings) PTZTrackSettings {
 	}
 	if in.SearchSteps < 0 || in.SearchSteps > 40 {
 		in.SearchSteps = d.SearchSteps
+	}
+	if in.ZoomTargetShare < 0.1 || in.ZoomTargetShare > 0.9 {
+		in.ZoomTargetShare = d.ZoomTargetShare
+	}
+	if in.ZoomMin < 0 || in.ZoomMin > 0.9 {
+		in.ZoomMin = d.ZoomMin
+	}
+	if in.ZoomMax <= in.ZoomMin || in.ZoomMax > 1 {
+		in.ZoomMax = d.ZoomMax
+	}
+	if in.ZoomStep <= 0 || in.ZoomStep > 0.5 {
+		in.ZoomStep = d.ZoomStep
+	}
+	if in.ZoomIntervalSec < 1 || in.ZoomIntervalSec > 30 {
+		in.ZoomIntervalSec = d.ZoomIntervalSec
+	}
+	if in.ZoomSpeed < 0.05 || in.ZoomSpeed > 1 {
+		in.ZoomSpeed = d.ZoomSpeed
 	}
 	if in.SearchStepDeg <= 0 || in.SearchStepDeg > 90 {
 		in.SearchStepDeg = d.SearchStepDeg

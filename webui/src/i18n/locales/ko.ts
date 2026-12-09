@@ -2528,6 +2528,11 @@ export default {
     trackCoast: '관성 이동 단계',
     trackSearchSteps: '탐색 단계',
     trackSearchStep: '탐색 간격, °',
+    autoZoom: '사람이 멀리 있을 때 확대',
+    autoZoomHint:
+      '카메라가 화면에서 사람을 크게 보이도록 확대하고, 가까이 오면 다시 축소합니다.',
+    zoomTarget: '목표, 화면 높이 %',
+    zoomMax: '줌 한계, %',
     trackFailed: '추적 설정을 저장하지 못했습니다',
   },
 

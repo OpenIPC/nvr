@@ -361,6 +361,45 @@ func (p *PTZServiceClient) RelativeMove(ctx context.Context, ip, username, passw
 	return err
 }
 
+// RelativeZoom смещает зум на долю generic-пространства (0..1).
+//
+// Отдельный вызов, а не поле в RelativeMove: не все камеры принимают Zoom
+// в Translation вместе с PanTilt, а по одному зуму команда одинаково
+// понятна всем. Проверено на Vivotek SD9364: RelativeMove с
+// TranslationGenericSpace двигает мотор зума.
+func (p *PTZServiceClient) RelativeZoom(ctx context.Context, ip, username, password string,
+	delta, speed float64,
+) error {
+	dev, err := p.resolveTokens(ctx, ip, username, password)
+	if err != nil {
+		return err
+	}
+
+	delta = clampPTZ(delta, -1, 1)
+	speed = clampPTZ(speed, 0.05, 1)
+	if speed == 0 {
+		speed = 0.5
+	}
+
+	body := fmt.Sprintf(
+		`<RelativeMove xmlns="http://www.onvif.org/ver20/ptz/wsdl">
+                   <ProfileToken>%s</ProfileToken>
+                   <Translation>
+                     <PanTilt x="0" y="0" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/SphericalTranslationSpaceDegrees"/>
+                     <Zoom x="%.4f" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace"/>
+                   </Translation>
+                   <Speed>
+                     <PanTilt x="%.3f" y="%.3f" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/GenericSpeedSpace"/>
+                     <Zoom x="%.3f" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/ZoomGenericSpeedSpace"/>
+                   </Speed>
+                 </RelativeMove>`,
+		dev.MediaProfileToken, delta, speed, speed, speed)
+
+	_, err = p.call(ctx, ip, username, password, "ptz_service",
+		"http://www.onvif.org/ver20/ptz/wsdl/RelativeMove", body)
+	return err
+}
+
 // AbsoluteMove наводит камеру в точку в generic-пространстве (-1..1).
 //
 // Совпадает с координатами GetStatus, поэтому удобно для возврата в

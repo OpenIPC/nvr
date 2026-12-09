@@ -187,3 +187,51 @@ func TestBusyOnlyWhileTracking(t *testing.T) {
 		t.Fatal("зависшее ведение не должно блокировать авто-возврат")
 	}
 }
+
+// TestZoomDeltaFor — авто-зум приближает мелкую цель и отъезжает от
+// крупной, но не выходит за границы мотора.
+func TestZoomDeltaFor(t *testing.T) {
+	settings := defaultPTZTrackSettings()
+	settings.AutoZoom = true
+	settings.ZoomTargetShare = 0.30
+	settings.ZoomStep = 0.08
+	settings.ZoomMin = 0.05
+	settings.ZoomMax = 0.55
+
+	// Человек далеко: рамка занимает пятую часть нужного — приближаем.
+	if d := zoomDeltaFor(0.05, 0.2, settings); d <= 0 {
+		t.Fatalf("мелкую цель нужно приближать, получено %v", d)
+	}
+	// Цель уже нужного размера — мотор не трогаем.
+	if d := zoomDeltaFor(0.30, 0.2, settings); d != 0 {
+		t.Fatalf("цель нужного размера — зум не двигаем, получено %v", d)
+	}
+	// Цель вплотную — отъезжаем.
+	if d := zoomDeltaFor(0.85, 0.2, settings); d >= 0 {
+		t.Fatalf("крупную цель нужно отдалять, получено %v", d)
+	}
+	// Уперлись в верхнюю границу — поправки нет.
+	if d := zoomDeltaFor(0.05, 0.55, settings); d != 0 {
+		t.Fatalf("за пределом зума поправки быть не должно, получено %v", d)
+	}
+	// Авто-зум выключен — не двигаем вовсе.
+	settings.AutoZoom = false
+	if d := zoomDeltaFor(0.05, 0.2, settings); d != 0 {
+		t.Fatalf("при выключенном авто-зуме поправки нет, получено %v", d)
+	}
+}
+
+// TestZoomMagnification — кратность растёт с зумом, поэтому шаг поворота
+// на приближении нужно уменьшать.
+func TestZoomMagnification(t *testing.T) {
+	if m := zoomMagnification(0); m != 1 {
+		t.Fatalf("без зума кратность 1, получено %v", m)
+	}
+	m05 := zoomMagnification(0.5)
+	if m05 < 3.5 || m05 > 4.0 {
+		t.Fatalf("при зуме 0.5 ожидалось около 3.7x, получено %v", m05)
+	}
+	if zoomMagnification(0.7) <= m05 {
+		t.Fatal("кратность должна расти вместе с зумом")
+	}
+}

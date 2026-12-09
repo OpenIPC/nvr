@@ -2731,6 +2731,11 @@ export default {
     trackCoast: 'Coast, steps',
     trackSearchSteps: 'Search, steps',
     trackSearchStep: 'Search step, °',
+    autoZoom: 'Zoom in when the person is far away',
+    autoZoomHint:
+      'The camera zooms in so the person fills more of the frame, and zooms out when they come close.',
+    zoomTarget: 'Target, % of height',
+    zoomMax: 'Zoom limit, %',
     trackFailed: 'Could not save tracking settings',
   },
 
