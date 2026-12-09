@@ -11,7 +11,7 @@ import (
 
 // Subscriber принимает команды из MQTT. Реализуется Client.
 type Subscriber interface {
-	Subscribe(topic string, handler func(topic string, payload []byte))
+	Subscribe(topic string, handler func(Message))
 }
 
 // subscribeCommands подписывается на set-топики и команды PTZ.
@@ -25,7 +25,7 @@ func (b *Bridge) subscribeCommands() {
 	// onConnect — команда чтения, а не управления: она лишь просит
 	// опубликовать текущее состояние камер, и выключать её вместе
 	// с set-топиками незачем.
-	b.deps.Sub.Subscribe(b.topics.OnConnect(), func(string, []byte) {
+	b.deps.Sub.Subscribe(b.topics.OnConnect(), func(Message) {
 		b.publishCameraActivity(context.Background())
 	})
 
@@ -35,20 +35,28 @@ func (b *Bridge) subscribeCommands() {
 	features := []string{"detect", "recordings", "snapshots", "audio", "motion", "ptz_autotracker"}
 	for _, feature := range features {
 		feature := feature
-		b.deps.Sub.Subscribe(b.topics.Root()+"/+/"+feature+"/set", func(topic string, payload []byte) {
-			slug, ok := topicCamera(topic, b.topics.Root())
+		b.deps.Sub.Subscribe(b.topics.Root()+"/+/"+feature+"/set", func(m Message) {
+			// Retained-команда — это повтор старой: брокер отдаёт её
+			// каждому новому подписчику, и применять её снова нельзя.
+			if m.Retained {
+				return
+			}
+			slug, ok := topicCamera(m.Topic, b.topics.Root())
 			if !ok {
 				return
 			}
-			b.handleCommand(feature, slug, payload)
+			b.handleCommand(feature, slug, m.Payload)
 		})
 	}
-	b.deps.Sub.Subscribe(b.topics.Root()+"/+/ptz", func(topic string, payload []byte) {
-		slug, ok := topicCamera(topic, b.topics.Root())
+	b.deps.Sub.Subscribe(b.topics.Root()+"/+/ptz", func(m Message) {
+		if m.Retained {
+			return
+		}
+		slug, ok := topicCamera(m.Topic, b.topics.Root())
 		if !ok {
 			return
 		}
-		b.handlePTZ(slug, payload)
+		b.handlePTZ(slug, m.Payload)
 	})
 }
 
@@ -74,7 +82,7 @@ func (b *Bridge) publishCameraActivity(ctx context.Context) {
 			"detect": settings.DetectionEnabled,
 			"record": settings.RecordMode != "off",
 			"audio":  settings.AudioDetect,
-			"online": cam.Status == "online",
+			"online": cam.Status != "offline",
 		}
 	}
 	payload, err := json.Marshal(map[string]any{"cameras": out})
@@ -97,15 +105,21 @@ func topicCamera(topic, prefix string) (string, bool) {
 }
 
 // cameraBySlug ищет камеру по сегменту темы.
+//
+// Возвращает отказ при двух совпадениях: двусмысленный slug не должен
+// приводить к движению чужой камеры.
 func (b *Bridge) cameraBySlug(slug string) (uuid.UUID, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	var found uuid.UUID
+	count := 0
 	for id, s := range b.slugs {
 		if s == slug {
-			return id, true
+			found = id
+			count++
 		}
 	}
-	return uuid.Nil, false
+	return found, count == 1
 }
 
 // handleCommand применяет команду переключателя и публикует новое состояние.
@@ -145,8 +159,16 @@ func (b *Bridge) handleCommand(feature, slug string, payload []byte) {
 	case "motion":
 		err = b.deps.Control.SetMotionEvents(ctx, cameraID, on)
 	case "ptz_autotracker":
-		err = b.deps.Control.SetPTZTrackEnabled(ctx, cameraID, on)
-		b.publishRetained(b.topics.ToggleState(slug, feature), boolValue(on))
+		if err := b.deps.Control.SetPTZTrackEnabled(ctx, cameraID, on); err != nil {
+			log.Warn().Err(err).Str("camera", slug).Msg("mqtt: автотрекер не переключён")
+			return
+		}
+		// Публикуем фактическое состояние: если камера не поддержала
+		// настройку, в топике должно остаться прежнее значение, а не
+		// запрошенное.
+		if eff, effErr := b.deps.Control.PTZTrackEnabled(ctx, cameraID); effErr == nil {
+			b.publishRetained(b.topics.ToggleState(slug, feature), boolValue(eff))
+		}
 		return
 	default:
 		return

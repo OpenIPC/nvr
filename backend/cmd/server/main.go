@@ -330,6 +330,7 @@ func main() {
 	var (
 		mqttBridge *mqtt.Bridge
 		mqttCancel context.CancelFunc
+		mqttDone   chan struct{}
 	)
 	if cfg.MQTTURL != "" {
 		mqttOpts := mqtt.Options{
@@ -337,6 +338,7 @@ func main() {
 			TopicPrefix:    cfg.MQTTTopicPrefix,
 			ClientID:       cfg.MQTTClientID,
 			ControlEnabled: cfg.MQTTControlEnabled,
+			AccessEnabled:  cfg.MQTTAccessEnabled,
 			StatsInterval:  time.Duration(cfg.MQTTStatsInterval) * time.Second,
 			AudioOffDelay:  time.Duration(cfg.MQTTAudioOffDelay) * time.Second,
 			EventTTL:       time.Duration(cfg.MQTTEventTTL) * time.Second,
@@ -348,16 +350,24 @@ func main() {
 			Cameras: mqttCameraSource{repo: cameraRepo},
 			Control: mqttControlSink{
 				det: detectionSettingsRepo, audio: audioRepo, cams: cameraRepo,
-				ptz: cameraSvc, track: ptzTrackSvc,
+				ptz: cameraSvc, track: ptzTrackSvc, auto: ptzAutoSvc,
 			},
 			History: mqttEventHistory{db: db},
-			Stats:   mqttStatsSource{reader: sysinfo.NewReader(cfg.RecordBufferDir)},
-			Sub:     mqttClient,
+			Stats: mqttStatsSource{
+				reader:  sysinfo.NewReader(cfg.RecordBufferDir),
+				dropped: mqttClient.Dropped,
+			},
+			Sub: mqttClient,
 		})
+		// После переподключения брокер мог потерять retained-состояние:
+		// мост публикует статусы, счётчики и активные звуки заново.
+		mqttClient.OnConnect(func() { go mqttBridge.RepublishState() })
 
 		var mqttCtx context.Context
 		mqttCtx, mqttCancel = context.WithCancel(context.Background())
+		mqttDone = make(chan struct{})
 		go func() {
+			defer close(mqttDone)
 			if err := mqttClient.Run(mqttCtx); err != nil {
 				log.Warn().Err(err).Msg("MQTT-шина недоступна")
 			}
@@ -1071,10 +1081,15 @@ func main() {
 	<-quit
 	log.Info().Msg("shutting down...")
 
-	// MQTT-шина останавливается до сервера: она успевает опубликовать
-	// stopped в available, и Home Assistant не ждёт Will-сообщения.
 	if mqttCancel != nil {
 		mqttCancel()
+		// Ждём публикации stopped и штатного отключения: иначе процесс
+		// завершится раньше, и подписчик увидит offline из Will-сообщения
+		// вместо честного stopped.
+		select {
+		case <-mqttDone:
+		case <-time.After(2 * time.Second):
+		}
 	}
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1160,6 +1175,7 @@ func triggerTypeOrDefault(t domain.TriggerType) string {
 	}
 	return string(t)
 }
+
 // --- MQTT-шина: адаптеры к существующим сервисам ---
 //
 // Пакет mqtt не знает ни про базу, ни про ONVIF: он принимает интерфейсы,
@@ -1189,10 +1205,15 @@ type mqttControlSink struct {
 	cams  *postgres.CameraRepo
 	ptz   *service.CameraService
 	track *service.PTZTrackService
+	auto  *service.PTZAutoService
 }
 
 func (a mqttControlSink) CameraSettings(ctx context.Context, id uuid.UUID) (mqtt.CameraSettings, error) {
-	var out mqtt.CameraSettings
+	// Значения по умолчанию повторяют схему базы (004_detection_settings):
+	// без строки настроек камера работает с record_mode=off и
+	// save_snapshots=true, а не с нулями Go. Иначе MQTT показывал бы
+	// «запись включена» камере, которая ничего не пишет.
+	out := mqtt.CameraSettings{SaveSnapshots: true, RecordMode: "off"}
 	det, err := a.det.GetIfExists(ctx, id)
 	if err != nil {
 		return out, err
@@ -1201,6 +1222,7 @@ func (a mqttControlSink) CameraSettings(ctx context.Context, id uuid.UUID) (mqtt
 		out.DetectionEnabled = det.Enabled
 		out.SaveSnapshots = det.SaveSnapshots
 		out.RecordMode = det.RecordMode
+		out.ObjectClasses = det.ObjectClasses
 	}
 	if audio, err := a.audio.GetSettingsIfExists(ctx, id); err == nil && audio != nil {
 		out.AudioDetect = audio.DetectAudio
@@ -1239,11 +1261,34 @@ func (a mqttControlSink) SetMotionEvents(ctx context.Context, id uuid.UUID, on b
 	}
 	ev := domain.CameraEventsFromSettings(cam.Settings)
 	ev.Motion = on
+	if on {
+		// Иначе motion=true ни на что не влияет: приём событий камеры
+		// должен быть включён, и переключатель не должен врать про ON.
+		ev.Enabled = true
+	}
 	return a.cams.UpdateSettingsKey(ctx, id, domain.CameraEventsKey, ev)
 }
 
+// markManual повторяет поведение HTTP-пульта: ручное движение сбрасывает
+// таймер авто-возврата и временно ставит слежение на паузу.
+//
+// Без этого MQTT-команда поворота тут же отменялась бы автотрекером или
+// возвратом домой, и камера «не слушалась».
+func (a mqttControlSink) markManual(id uuid.UUID) {
+	if a.auto != nil {
+		a.auto.MarkActivity(id)
+	}
+	if a.track != nil {
+		a.track.Pause(id, 2*time.Minute)
+	}
+}
+
 func (a mqttControlSink) PTZMove(ctx context.Context, id uuid.UUID, pan, tilt, zoom float64, durationMs int) error {
-	return a.ptz.PTZMove(ctx, id, pan, tilt, zoom, durationMs)
+	if err := a.ptz.PTZMove(ctx, id, pan, tilt, zoom, durationMs); err != nil {
+		return err
+	}
+	a.markManual(id)
+	return nil
 }
 
 func (a mqttControlSink) PTZStop(ctx context.Context, id uuid.UUID) error {
@@ -1251,7 +1296,11 @@ func (a mqttControlSink) PTZStop(ctx context.Context, id uuid.UUID) error {
 }
 
 func (a mqttControlSink) PTZGotoPreset(ctx context.Context, id uuid.UUID, token string) error {
-	return a.ptz.PTZGotoPreset(ctx, id, token)
+	if err := a.ptz.PTZGotoPreset(ctx, id, token); err != nil {
+		return err
+	}
+	a.markManual(id)
+	return nil
 }
 
 func (a mqttControlSink) PTZPresets(ctx context.Context, id uuid.UUID) ([]mqtt.PTZPreset, error) {
@@ -1312,9 +1361,11 @@ func (a mqttEventHistory) RecentEvents(ctx context.Context, since time.Time) ([]
 		     WHERE r.camera_id = e.camera_id
 		       AND r.start_time <= e.timestamp AND r.end_time >= e.timestamp
 		       AND r.event_triggered
+		       AND (r.trigger_type IS NULL OR r.trigger_type <> 'acs')
 		     ORDER BY r.end_time DESC LIMIT 1
 		 ) r ON true
-		 WHERE e.timestamp >= $1 ORDER BY e.timestamp`, since)
+		 WHERE e.timestamp >= $1 AND e.object_class <> 'motion'
+		 ORDER BY e.timestamp`, since)
 	if err != nil {
 		return nil, err
 	}
@@ -1337,17 +1388,25 @@ func (a mqttEventHistory) RecentEvents(ctx context.Context, since time.Time) ([]
 
 // mqttStatsSource собирает Frigate-совместимое подмножество статистики
 // из того же читателя, что показывает страница состояния.
-type mqttStatsSource struct{ reader *sysinfo.Reader }
+type mqttStatsSource struct {
+	reader  *sysinfo.Reader
+	dropped func() uint64
+}
 
 func (a mqttStatsSource) Stats(context.Context) map[string]any {
 	s := a.reader.Snapshot()
+	dropped := uint64(0)
+	if a.dropped != nil {
+		dropped = a.dropped()
+	}
 	return map[string]any{
 		"cpu_usages": map[string]any{
 			"cpu": s.CPU.Usage, "cores": s.CPU.Cores,
 			"load1": s.CPU.Load1, "load5": s.CPU.Load5, "load15": s.CPU.Load15,
 		},
 		"service": map[string]any{
-			"uptime": s.UptimeSec,
+			"uptime":           s.UptimeSec,
+			"dropped_messages": dropped,
 			"memory": map[string]any{
 				"total_mb": s.Memory.TotalMB, "available_mb": s.Memory.AvailableMB,
 				"used_percent": s.Memory.UsedPercent,

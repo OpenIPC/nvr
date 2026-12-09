@@ -142,12 +142,12 @@ type fakeStats struct{ data map[string]any }
 func (f *fakeStats) Stats(context.Context) map[string]any { return f.data }
 
 type fakeSub struct {
-	topics map[string]func(topic string, payload []byte)
+	topics map[string]func(Message)
 }
 
-func (f *fakeSub) Subscribe(topic string, handler func(topic string, payload []byte)) {
+func (f *fakeSub) Subscribe(topic string, handler func(Message)) {
 	if f.topics == nil {
-		f.topics = map[string]func(topic string, payload []byte){}
+		f.topics = map[string]func(Message){}
 	}
 	f.topics[topic] = handler
 }

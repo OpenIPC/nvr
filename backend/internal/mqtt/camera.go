@@ -18,8 +18,11 @@ import (
 const trackStaleAfter = 10 * time.Second
 
 // cameraCounters — опубликованные значения счётчиков одной камеры.
+// total хранится отдельно от classes: «all» не класс объекта, и попытка
+// хранить его вместе с классами гасила бы итог при каждой смене набора.
 type cameraCounters struct {
 	classes map[string]int
+	total   int
 }
 
 // updateCounts пересчитывает объекты по камерам и публикует изменения.
@@ -74,10 +77,17 @@ func (b *Bridge) updateCounts(now time.Time) {
 				changed[class] = n
 			}
 		}
-		if cc.classes["all"] != total {
+		if cc.total != total {
 			changed["all"] = total
+			cc.total = total
 		}
 		for class, n := range changed {
+			// «all» в карту классов не кладём: иначе проход по
+			// исчезнувшим классам на следующем тике примет его за класс
+			// и погасит итог нулём.
+			if class == "all" {
+				continue
+			}
 			cc.classes[class] = n
 		}
 		b.mu.Unlock()
@@ -87,6 +97,32 @@ func (b *Bridge) updateCounts(now time.Time) {
 			b.publishRetained(b.topics.Object(slug, class), payload)
 			b.publishRetained(b.topics.ObjectActive(slug, class), payload)
 		}
+	}
+}
+
+// resetCounts один раз после старта сбрасывает retained-счётчики камеры,
+// оставшиеся от прошлого процесса: брокер хранит их сам по себе, и HA
+// показывал бы объект, которого уже нет.
+func (b *Bridge) resetCounts(slug string, classes []string) {
+	b.mu.Lock()
+	if b.counts[slug] != nil {
+		b.mu.Unlock()
+		return
+	}
+	cc := &cameraCounters{classes: make(map[string]int, len(classes))}
+	for _, class := range classes {
+		if class != "" {
+			cc.classes[class] = 0
+		}
+	}
+	b.counts[slug] = cc
+	b.mu.Unlock()
+
+	b.publishRetained(b.topics.Object(slug, "all"), []byte("0"))
+	b.publishRetained(b.topics.ObjectActive(slug, "all"), []byte("0"))
+	for class := range cc.classes {
+		b.publishRetained(b.topics.Object(slug, class), []byte("0"))
+		b.publishRetained(b.topics.ObjectActive(slug, class), []byte("0"))
 	}
 }
 

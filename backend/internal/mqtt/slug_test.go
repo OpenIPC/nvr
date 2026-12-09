@@ -43,3 +43,25 @@ func TestCameraSlugsDeduplicates(t *testing.T) {
 		t.Fatalf("первый по UUID должен получить чистый slug, got %q", got[id1])
 	}
 }
+
+// Имя камеры может совпасть с чужим суффиксом; распределитель обязан
+// перебрать варианты, а не выдать две одинаковые темы.
+func TestCameraSlugsSuffixCollision(t *testing.T) {
+	id1 := uuid.MustParse("12345678-1111-1111-1111-111111111111")
+	id2 := uuid.MustParse("12345678-2222-2222-2222-222222222222")
+	id3 := uuid.MustParse("99999999-0000-0000-0000-000000000000")
+
+	got := CameraSlugs([]CameraInfo{
+		{ID: id1, Name: "cam"},
+		{ID: id2, Name: "cam"},
+		{ID: id3, Name: "cam 12345678"},
+	})
+	seen := map[string]bool{}
+	for id, slug := range got {
+		if seen[slug] {
+			t.Fatalf("slug %q выдан двум камерам (%v)", slug, got)
+		}
+		seen[slug] = true
+		_ = id
+	}
+}

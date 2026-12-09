@@ -35,7 +35,11 @@ func (b *Bridge) handleLive(ev live.Event) {
 	case "caption":
 		b.applyCaption(ev)
 	case "access":
-		b.publishAccess(ev)
+		// СКУД содержит имена людей и номера карт: это отдельное решение
+		// владельца, а не побочный эффект включения камерной шины.
+		if b.opts.AccessEnabled {
+			b.publishAccess(ev)
+		}
 	case "stream":
 		b.handleStream(ev)
 	}
@@ -47,21 +51,34 @@ func (b *Bridge) applyCaption(ev live.Event) {
 	if err != nil {
 		return
 	}
+
 	b.mu.Lock()
+	defer b.mu.Unlock()
+
 	rec := b.active[id]
 	if rec == nil || rec.ended {
-		b.mu.Unlock()
+		// tracked_object_update не требует активного события: подпись
+		// могла прийти после закрытия клипа или раньше регистрации.
+		// Терять её незачем, а переоткрывать событие нельзя.
+		b.publishTracked(map[string]any{
+			"type": "description", "id": ev.EventID, "description": ev.Caption,
+		})
 		return
 	}
+
 	prev := rec.state
 	next := prev
-	if next.Attributes == nil {
-		next.Attributes = make(map[string]any)
+	// Карта копируется, а не меняется на месте: prev уже мог быть отдан
+	// в JSON-кодировщик, и общая карта сделала бы before == after.
+	attrs := make(map[string]any, len(prev.Attributes)+1)
+	for k, v := range prev.Attributes {
+		attrs[k] = v
 	}
-	next.Attributes["description"] = ev.Caption
+	attrs["description"] = ev.Caption
+	next.Attributes = attrs
 	rec.state = next
-	b.mu.Unlock()
 
+	// Публикация под замком: иначе end из пути клипа мог обогнать update.
 	b.publishEvent("update", prev, next)
 	b.publishTracked(map[string]any{
 		"type": "description", "id": ev.EventID, "description": ev.Caption,

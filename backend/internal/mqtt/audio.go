@@ -10,13 +10,21 @@ import (
 )
 
 // slugFor возвращает сегмент темы камеры, запоминая его при первом обращении.
+//
+// Кэш-промах тоже проходит через общий распределитель: иначе событие от
+// только что добавленной камеры заняло бы чужой сегмент и перезаписало
+// счётчики соседней.
 func (b *Bridge) slugFor(cameraID uuid.UUID, name string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if slug, ok := b.slugs[cameraID]; ok {
 		return slug
 	}
-	slug := CameraSlug(name, cameraID)
+	used := make(map[string]bool, len(b.slugs))
+	for _, s := range b.slugs {
+		used[s] = true
+	}
+	slug := uniqueSlug(name, cameraID, used)
 	b.slugs[cameraID] = slug
 	return slug
 }

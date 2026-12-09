@@ -38,6 +38,19 @@ func (f *fakePublisher) lastPayload(topic string) []byte {
 	return out
 }
 
+// allValues возвращает все опубликованные значения темы по порядку.
+func (f *fakePublisher) allValues(topic string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, m := range f.msgs {
+		if m.topic == topic {
+			out = append(out, string(m.payload))
+		}
+	}
+	return out
+}
+
 // events разбирает все сообщения nvr/events.
 func (f *fakePublisher) events() []EventMessage {
 	f.mu.Lock()

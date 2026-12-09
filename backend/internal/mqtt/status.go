@@ -25,7 +25,11 @@ func (b *Bridge) publishStatuses(ctx context.Context) {
 				settings = s
 			}
 		}
-		online := cam.Status == "online"
+		// После перезапуска в брокере остались счётчики прошлого процесса.
+		// Сбрасываем их для этой камеры один раз: иначе HA показывал бы
+		// объект, которого уже нет.
+		b.resetCounts(slug, settings.ObjectClasses)
+		online := cam.Status != "offline"
 		b.publishRetained(b.topics.Status(slug, "detect"), roleState(online, settings.DetectionEnabled))
 		b.publishRetained(b.topics.Status(slug, "record"), roleState(online, settings.RecordMode != "off"))
 		b.publishRetained(b.topics.Status(slug, "audio"), roleState(online, settings.AudioDetect))

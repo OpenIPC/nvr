@@ -32,6 +32,9 @@ type Config struct {
 	// выключено: доступ к брокеру не должен сам по себе позволять
 	// отключить детекцию или запись.
 	MQTTControlEnabled bool
+	// MQTTAccessEnabled разрешает публикацию событий СКУД (имена людей,
+	// номера карт) в nvr/access. Отдельно от камерной шины.
+	MQTTAccessEnabled bool
 	// MQTTStatsInterval, MQTTAudioOffDelay и MQTTEventTTL — периоды
 	// статистики, удержания звукового ON и закрытия события без клипа.
 	MQTTStatsInterval int
@@ -211,6 +214,7 @@ func Load() (*Config, error) {
 		MQTTTopicPrefix:    envStr("MQTT_TOPIC_PREFIX", "nvr"),
 		MQTTClientID:       envStr("MQTT_CLIENT_ID", ""),
 		MQTTControlEnabled: envBool("MQTT_CONTROL_ENABLED", false),
+		MQTTAccessEnabled:  envBool("MQTT_ACCESS_ENABLED", false),
 		MQTTStatsInterval:  envInt("MQTT_STATS_INTERVAL", 60),
 		MQTTAudioOffDelay:  envInt("MQTT_AUDIO_OFF_DELAY", 30),
 		MQTTEventTTL:       envInt("MQTT_EVENT_TTL", 600),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,9 @@ type CameraSettings struct {
 	RecordMode       string
 	AudioDetect      bool
 	MotionEvents     bool
+	// ObjectClasses — классы, которые ищет детектор на камере. По ним
+	// после перезапуска сбрасываются retained-счётчики прошлого процесса.
+	ObjectClasses []string
 }
 
 // PTZPreset — пресет поворотной камеры.
@@ -157,6 +161,16 @@ func (b *Bridge) Run(ctx context.Context) {
 	b.refreshCameras(ctx)
 	b.reconcile(ctx, time.Now())
 	b.subscribeCommands()
+
+	// Второй проход после grace-периода: события, которые при старте были
+	// слишком свежими для закрытия, к этому моменту уже можно закрыть.
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-time.After(reconcileGrace):
+			b.reconcile(ctx, time.Now())
+		}
+	}()
 
 	if b.deps.Hub != nil {
 		sub := b.deps.Hub.Subscribe()
@@ -385,6 +399,70 @@ func (b *Bridge) reconcile(ctx context.Context, now time.Time) {
 			state.EndTime = &e
 		}
 		b.publishEvent("end", state, state)
+
+		// Review открывается вместе с событием, значит после перезапуска
+		// его тоже надо закрыть: id детерминированный, состояние не нужно.
+		reviewEnd := *state.EndTime
+		review := ReviewState{
+			ID: "review-" + pe.ID.String(), Camera: slug,
+			StartTime: end, EndTime: &reviewEnd,
+		}
+		b.publishReview("end", review, review)
+	}
+}
+
+// RepublishState заново публикует retained-состояние после подключения.
+//
+// Брокер мог перезапуститься и потерять retained-значения, а сообщения,
+// не доставленные во время обрыва, отбрасываются. Состояние камер,
+// счётчики, активные звуки и движение восстанавливаются из памяти моста;
+// события при этом остаются с доставкой «не более одного раза» — их
+// закрывает reconcile при следующем старте.
+func (b *Bridge) RepublishState() {
+	ctx := context.Background()
+	b.publishStatuses(ctx)
+
+	b.mu.Lock()
+	counts := make(map[string]map[string]int, len(b.counts))
+	for slug, cc := range b.counts {
+		cp := make(map[string]int, len(cc.classes)+1)
+		for class, n := range cc.classes {
+			cp[class] = n
+		}
+		cp["all"] = cc.total
+		counts[slug] = cp
+	}
+	b.mu.Unlock()
+	for slug, classes := range counts {
+		for class, n := range classes {
+			payload := []byte(strconv.Itoa(n))
+			b.publishRetained(b.topics.Object(slug, class), payload)
+			b.publishRetained(b.topics.ObjectActive(slug, class), payload)
+		}
+	}
+
+	b.audioMu.Lock()
+	type audioKey struct{ slug, class string }
+	var audioOn []audioKey
+	for slug, types := range b.audio {
+		for class := range types {
+			audioOn = append(audioOn, audioKey{slug, class})
+		}
+	}
+	b.audioMu.Unlock()
+	for _, k := range audioOn {
+		b.publishRetained(b.topics.AudioType(k.slug, k.class), []byte("ON"))
+		b.publishRetained(b.topics.AudioType(k.slug, "all"), []byte("ON"))
+	}
+
+	b.motionMu.Lock()
+	var motionOn []string
+	for slug := range b.motion {
+		motionOn = append(motionOn, slug)
+	}
+	b.motionMu.Unlock()
+	for _, slug := range motionOn {
+		b.publishRetained(b.topics.Motion(slug), []byte("ON"))
 	}
 }
 

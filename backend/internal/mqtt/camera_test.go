@@ -121,3 +121,20 @@ func TestDeletedCameraClearsRetainedTopics(t *testing.T) {
 		t.Fatalf("retained-тема удалённой камеры = %q, want empty", got)
 	}
 }
+
+// Итоговый счётчик не должен мигать нулём между тиками с неизменным total:
+// «all» не класс объекта, и проход «исчезнувших классов» не должен его гасить.
+func TestCountsAllStableAcrossTicks(t *testing.T) {
+	store := live.NewTrackStore()
+	fake := &fakePublisher{}
+	b := newTestBridge(fake, nil)
+	b.deps.Tracks = store
+
+	store.Put(live.TracksSnapshot{CameraID: camID.String(), Time: time.Now(),
+		Boxes: []live.TrackBox{{Class: "person", TrackID: 1}}})
+	b.updateCounts(time.Now())
+	b.updateCounts(time.Now())
+	if got := fake.value("nvr/cam/all"); got != "1" {
+		t.Fatalf("all = %q, want 1 (без мигания); values = %v", got, fake.allValues("nvr/cam/all"))
+	}
+}

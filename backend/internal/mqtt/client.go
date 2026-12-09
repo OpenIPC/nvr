@@ -13,6 +13,17 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// Message — входящее MQTT-сообщение.
+//
+// Retained важен: брокер повторяет retained-сообщение при каждой подписке, и
+// старая команда «включить запись» иначе применилась бы снова после
+// перезапуска NVR.
+type Message struct {
+	Topic    string
+	Payload  []byte
+	Retained bool
+}
+
 // rawClient — минимум, который нужен клиенту от библиотеки.
 //
 // Интерфейс, а не прямое использование paho: очередь и поведение при
@@ -21,7 +32,7 @@ type rawClient interface {
 	Connect() error
 	Disconnect()
 	Publish(topic string, payload []byte, retain bool) error
-	Subscribe(topic string, handler func(topic string, payload []byte)) error
+	Subscribe(topic string, handler func(Message)) error
 	// SetOnConnect вызывается при каждом успешном подключении, включая
 	// переподключение: после разрыва брокер мог перезапуститься и забыть
 	// retained-состояние, поэтому его надо опубликовать заново.
@@ -45,9 +56,11 @@ type Client struct {
 	// задержки, и счётчик виден в статистике.
 	dropped atomic.Uint64
 
-	mu       sync.Mutex
-	handlers map[string]func(topic string, payload []byte)
-	onConn   func()
+	mu          sync.Mutex
+	handlers    map[string]func(Message)
+	onConn      func()
+	isConnected bool
+	lastDropLog atomic.Int64
 }
 
 // NewClient создаёт клиент к брокеру из opts.
@@ -57,7 +70,7 @@ func NewClient(opts Options) *Client {
 		opts:     opts,
 		topics:   NewTopics(opts.TopicPrefix),
 		queue:    make(chan message, defaultQueueSize),
-		handlers: make(map[string]func(topic string, payload []byte)),
+		handlers: make(map[string]func(Message)),
 	}
 	c.raw = newPahoRaw(opts)
 	c.raw.SetOnConnect(c.connected)
@@ -73,7 +86,7 @@ func newClientWithRaw(opts Options, raw rawClient, queueSize int) *Client {
 		topics:   NewTopics(opts.TopicPrefix),
 		raw:      raw,
 		queue:    make(chan message, queueSize),
-		handlers: make(map[string]func(topic string, payload []byte)),
+		handlers: make(map[string]func(Message)),
 	}
 	raw.SetOnConnect(c.connected)
 	return c
@@ -104,17 +117,35 @@ func (c *Client) Publish(topic string, payload []byte, retain bool) {
 	case c.queue <- m:
 	default:
 		c.dropped.Add(1)
+		// Не чаще раза в 10 секунд: при лежащем брокере очередь
+		// переполняется каждый кадр, и журнал превратился бы в спам.
+		now := time.Now().Unix()
+		if last := c.lastDropLog.Load(); now-last >= 10 && c.lastDropLog.CompareAndSwap(last, now) {
+			log.Warn().Uint64("dropped", c.Dropped()).
+				Msg("mqtt: очередь переполнена, сообщения отбрасываются")
+		}
 	}
 }
 
-// Subscribe подписывается на тему. Обработчик получает и тему: по ней
-// разбираются команды вида <prefix>/<камера>/<функция>/set.
-// Подписки, сделанные до Run, применяются после подключения; после
-// переподключения их восстанавливает сессия брокера (clean session выключен).
-func (c *Client) Subscribe(topic string, handler func(topic string, payload []byte)) {
+// Subscribe подписывается на тему. Обработчик получает сообщение целиком:
+// по теме разбираются команды вида <prefix>/<камера>/<функция>/set, а
+// retained-флаг отсекает повтор старых команд.
+//
+// Если соединение уже установлено, подписка уходит брокеру сразу: Bridge
+// регистрирует обработчики позже первого подключения (он сначала читает
+// камеры и историю), и без этого set-топики не работали бы до реконнекта.
+func (c *Client) Subscribe(topic string, handler func(Message)) {
 	c.mu.Lock()
 	c.handlers[topic] = handler
+	connected := c.isConnected
 	c.mu.Unlock()
+	if connected {
+		go func() {
+			if err := c.raw.Subscribe(topic, handler); err != nil {
+				log.Warn().Err(err).Str("topic", topic).Msg("mqtt: подписка не удалась")
+			}
+		}()
+	}
 }
 
 // Run подключается и обслуживает очередь до отмены ctx.
@@ -135,6 +166,9 @@ func (c *Client) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			c.mu.Lock()
+			c.isConnected = false
+			c.mu.Unlock()
 			// Штатная остановка отличается от обрыва: подписчик должен
 			// увидеть stopped, а не offline из Will-сообщения.
 			c.publishNow(c.topics.Available(), []byte("stopped"), true)
@@ -150,6 +184,9 @@ func (c *Client) Run(ctx context.Context) error {
 
 // connected вызывается при каждом успешном подключении.
 func (c *Client) connected() {
+	c.mu.Lock()
+	c.isConnected = true
+	c.mu.Unlock()
 	c.publishNow(c.topics.Available(), []byte("online"), true)
 	// Подписки восстанавливаются здесь, а не только при первом запуске:
 	// после перезапуска брокера сессия может пропасть, и без повторной
@@ -168,7 +205,7 @@ func (c *Client) connected() {
 // resubscribe повторяет все зарегистрированные подписки.
 func (c *Client) resubscribe() {
 	c.mu.Lock()
-	handlers := make(map[string]func(topic string, payload []byte), len(c.handlers))
+	handlers := make(map[string]func(Message), len(c.handlers))
 	for topic, h := range c.handlers {
 		handlers[topic] = h
 	}
@@ -244,9 +281,9 @@ func (p *pahoRaw) Publish(topic string, payload []byte, retain bool) error {
 	return nil
 }
 
-func (p *pahoRaw) Subscribe(topic string, handler func(topic string, payload []byte)) error {
+func (p *pahoRaw) Subscribe(topic string, handler func(Message)) error {
 	token := p.client.Subscribe(topic, 0, func(_ paho.Client, msg paho.Message) {
-		handler(msg.Topic(), msg.Payload())
+		handler(Message{Topic: msg.Topic(), Payload: msg.Payload(), Retained: msg.Retained()})
 	})
 	if !token.WaitTimeout(5 * time.Second) {
 		return fmt.Errorf("mqtt: таймаут подписки")

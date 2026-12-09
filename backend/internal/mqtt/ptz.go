@@ -11,6 +11,14 @@ import (
 // максимальная скорость у части камер даёт рывок, а нужна управляемость.
 const ptzSpeed = 0.8
 
+// ptzMoveSafetyMs — предел непрерывного движения без STOP.
+//
+// Ноль сервис камер трактует как минимальный шаг в 100 мс и сам останавливает
+// камеру. Поэтому движению задаётся заведомо большое время: STOP обычно
+// приходит раньше, а страховка не даст камере крутиться вечно, если команду
+// остановки потеряли.
+const ptzMoveSafetyMs = 30000
+
 // handlePTZ выполняет команду поворотной камеры.
 //
 // Формат команд повторяет Frigate: preset_<имя>, MOVE_<направление>,
@@ -49,32 +57,45 @@ func (b *Bridge) handlePTZ(slug string, payload []byte) {
 			log.Warn().Err(err).Msg("mqtt: остановка PTZ не удалась")
 		}
 	case strings.HasPrefix(cmd, "MOVE_"):
-		pan, tilt := ptzDirection(cmd)
-		if err := b.deps.Control.PTZMove(ctx, cameraID, pan, tilt, 0, 0); err != nil {
+		pan, tilt, ok := ptzDirection(cmd)
+		if !ok {
+			log.Warn().Str("command", cmd).Msg("mqtt: неизвестная команда движения PTZ")
+			return
+		}
+		if err := b.deps.Control.PTZMove(ctx, cameraID, pan, tilt, 0, ptzMoveSafetyMs); err != nil {
 			log.Warn().Err(err).Msg("mqtt: движение PTZ не удалось")
 		}
 	case strings.HasPrefix(cmd, "ZOOM_"):
-		zoom := ptzSpeed
-		if cmd == "ZOOM_OUT" {
+		var zoom float64
+		switch cmd {
+		case "ZOOM_IN":
+			zoom = ptzSpeed
+		case "ZOOM_OUT":
 			zoom = -ptzSpeed
+		default:
+			log.Warn().Str("command", cmd).Msg("mqtt: неизвестная команда зума PTZ")
+			return
 		}
-		if err := b.deps.Control.PTZMove(ctx, cameraID, 0, 0, zoom, 0); err != nil {
+		if err := b.deps.Control.PTZMove(ctx, cameraID, 0, 0, zoom, ptzMoveSafetyMs); err != nil {
 			log.Warn().Err(err).Msg("mqtt: зум PTZ не удался")
 		}
 	}
 }
 
 // ptzDirection переводит MOVE_<dir> в скорости по осям.
-func ptzDirection(cmd string) (pan, tilt float64) {
+//
+// Только точные значения: незнакомая строка не должна превращаться
+// в движение нулевой скорости или зум наугад.
+func ptzDirection(cmd string) (pan, tilt float64, ok bool) {
 	switch cmd {
 	case "MOVE_LEFT":
-		pan = -ptzSpeed
+		return -ptzSpeed, 0, true
 	case "MOVE_RIGHT":
-		pan = ptzSpeed
+		return ptzSpeed, 0, true
 	case "MOVE_UP":
-		tilt = ptzSpeed
+		return 0, ptzSpeed, true
 	case "MOVE_DOWN":
-		tilt = -ptzSpeed
+		return 0, -ptzSpeed, true
 	}
-	return pan, tilt
+	return 0, 0, false
 }

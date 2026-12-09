@@ -35,6 +35,10 @@ type Options struct {
 	// доступ к брокеру не должен сам по себе давать право отключить
 	// детекцию или запись.
 	ControlEnabled bool
+	// AccessEnabled разрешает публикацию событий СКУД (имена людей,
+	// номера карт) в nvr/access. Отдельно от камерной шины: это данные
+	// другого уровня доступа.
+	AccessEnabled bool
 	// StatsInterval, AudioOffDelay и EventTTL — периоды публикации
 	// статистики, удержания звукового «ON» и закрытия события без клипа.
 	StatsInterval time.Duration

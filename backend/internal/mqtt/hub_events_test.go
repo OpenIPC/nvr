@@ -28,18 +28,25 @@ func TestCaptionUpdatesEvent(t *testing.T) {
 	}
 }
 
-func TestCaptionForUnknownEventIgnored(t *testing.T) {
+func TestCaptionForUnknownEventStillNotifiesTracked(t *testing.T) {
 	fake := &fakePublisher{}
 	b := newTestBridge(fake, nil)
 	b.handleLive(live.Event{Type: "caption", EventID: "00000000-0000-0000-0000-000000000000", Caption: "x"})
-	if len(fake.msgs) != 0 {
-		t.Fatalf("опубликовано для неизвестного события: %d", len(fake.msgs))
+
+	// Событие уже закрыто, но описание само по себе полезно: оно уходит
+	// в tracked_object_update, а lifecycle не переоткрывается.
+	if got := fake.events(); len(got) != 0 {
+		t.Fatalf("событие переоткрыто: %v", got)
+	}
+	if got := fake.lastTracked(); got["type"] != "description" {
+		t.Fatalf("tracked = %v", got)
 	}
 }
 
 func TestAccessEvent(t *testing.T) {
 	fake := &fakePublisher{}
 	b := newTestBridge(fake, nil)
+	b.opts.AccessEnabled = true
 	granted := true
 	b.handleLive(live.Event{
 		Type: "access", EventID: "access-1", DoorID: "door-1",
@@ -59,6 +66,16 @@ func TestAccessEvent(t *testing.T) {
 	}
 	if acc["timestamp"] != float64(100) {
 		t.Fatalf("timestamp = %v", acc["timestamp"])
+	}
+}
+
+func TestAccessEventRequiresOptIn(t *testing.T) {
+	fake := &fakePublisher{}
+	b := newTestBridge(fake, nil)
+	granted := true
+	b.handleLive(live.Event{Type: "access", DoorID: "door-1", AccessGranted: &granted})
+	if len(fake.msgs) != 0 {
+		t.Fatalf("СКУД опубликован без разрешения: %d", len(fake.msgs))
 	}
 }
 
@@ -87,5 +104,26 @@ func TestFaceAndPlateTrackedUpdates(t *testing.T) {
 	upd := fake.lastTracked()
 	if upd["type"] != "lpr" || upd["plate"] != "А123ВС77" {
 		t.Fatalf("tracked = %v", upd)
+	}
+}
+
+// before и after не должны делить одну карту атрибутов: иначе подпись
+// «переписывает» предыдущее состояние и в before уже нет старого.
+func TestCaptionKeepsPreviousAttributes(t *testing.T) {
+	fake := &fakePublisher{}
+	b := newTestBridge(fake, nil)
+	b.PublishDetection(detection(time.Unix(100, 0)))
+	id := fake.last().After.ID
+
+	b.handleLive(live.Event{Type: "caption", EventID: id, Caption: "первая"})
+	b.handleLive(live.Event{Type: "caption", EventID: id, Caption: "вторая"})
+
+	evs := fake.events()
+	lastUpdate := evs[len(evs)-1]
+	if lastUpdate.Before.Attributes["description"] != "первая" {
+		t.Fatalf("before = %v, want первую подпись", lastUpdate.Before.Attributes)
+	}
+	if lastUpdate.After.Attributes["description"] != "вторая" {
+		t.Fatalf("after = %v, want вторую подпись", lastUpdate.After.Attributes)
 	}
 }

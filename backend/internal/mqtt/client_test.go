@@ -15,7 +15,7 @@ type fakeRaw struct {
 	mu        sync.Mutex
 	published []message
 	onConnect func()
-	subs      map[string]func(topic string, payload []byte)
+	subs      map[string]func(Message)
 	fail      bool
 }
 
@@ -38,12 +38,22 @@ func (f *fakeRaw) Publish(topic string, payload []byte, retain bool) error {
 	return nil
 }
 
-func (f *fakeRaw) Subscribe(topic string, handler func(topic string, payload []byte)) error {
+func (f *fakeRaw) Subscribe(topic string, handler func(Message)) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.subs == nil {
-		f.subs = map[string]func(topic string, payload []byte){}
+		f.subs = map[string]func(Message){}
 	}
 	f.subs[topic] = handler
 	return nil
+}
+
+// hasSub читает карту подписок под тем же мьютексом, с которым её пишет
+// Subscribe: иначе тест ловит гонку данных.
+func (f *fakeRaw) hasSub(topic string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.subs[topic] != nil
 }
 
 func (f *fakeRaw) SetOnConnect(cb func()) { f.onConnect = cb }
@@ -110,18 +120,44 @@ func TestRunPublishesAvailabilityAndDrainsQueue(t *testing.T) {
 func TestRunSubscribesRegisteredHandlers(t *testing.T) {
 	raw := &fakeRaw{}
 	c := newClientWithRaw(Options{TopicPrefix: "nvr"}, raw, 1)
-	c.Subscribe("nvr/cmd", func(string, []byte) {})
+	c.Subscribe("nvr/cmd", func(Message) {})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- c.Run(ctx) }()
 
 	deadline := time.Now().Add(time.Second)
-	for raw.subs["nvr/cmd"] == nil && time.Now().Before(deadline) {
+	for !raw.hasSub("nvr/cmd") && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if raw.subs["nvr/cmd"] == nil {
+	if !raw.hasSub("nvr/cmd") {
 		t.Fatal("подписка не применена после подключения")
+	}
+	cancel()
+	<-done
+}
+
+// Подписка, зарегистрированная уже после подключения, должна уйти брокеру
+// без реконнекта: Bridge регистрирует обработчики позже первого connect.
+func TestSubscribeAfterConnectSendsToBroker(t *testing.T) {
+	raw := &fakeRaw{}
+	c := newClientWithRaw(Options{TopicPrefix: "nvr"}, raw, 1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	deadline := time.Now().Add(time.Second)
+	for len(raw.values("nvr/available")) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	c.Subscribe("nvr/late", func(Message) {})
+	deadline = time.Now().Add(time.Second)
+	for !raw.hasSub("nvr/late") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !raw.hasSub("nvr/late") {
+		t.Fatal("подписка после подключения не ушла брокеру")
 	}
 	cancel()
 	<-done

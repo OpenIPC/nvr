@@ -93,7 +93,7 @@ func TestOnConnectPublishesCameraActivity(t *testing.T) {
 	if handler == nil {
 		t.Fatal("нет подписки на nvr/onConnect")
 	}
-	handler("nvr/onConnect", nil)
+	handler(Message{Topic: "nvr/onConnect"})
 
 	var got struct {
 		Cameras map[string]map[string]any `json:"cameras"`
@@ -129,5 +129,30 @@ func TestTopicCamera(t *testing.T) {
 		if camera != c.camera || ok != c.ok {
 			t.Errorf("%q => %q,%v want %q,%v", c.topic, camera, ok, c.camera, c.ok)
 		}
+	}
+}
+
+// Retained-команда — повтор старой: брокер отдаёт её каждому подписчику,
+// и применять её снова нельзя.
+func TestRetainedCommandIgnored(t *testing.T) {
+	ctl := &fakeControl{settings: CameraSettings{DetectionEnabled: true}}
+	sub := &fakeSub{}
+	b := newTestBridge(&fakePublisher{}, nil)
+	b.deps.Control = ctl
+	b.deps.Sub = sub
+	b.opts.ControlEnabled = true
+
+	b.subscribeCommands()
+	handler := sub.topics["nvr/+/detect/set"]
+	if handler == nil {
+		t.Fatal("нет подписки на detect/set")
+	}
+	handler(Message{Topic: "nvr/cam/detect/set", Payload: []byte("OFF"), Retained: true})
+	if ctl.detectionCalled {
+		t.Fatal("retained-команда применена повторно")
+	}
+	handler(Message{Topic: "nvr/cam/detect/set", Payload: []byte("OFF")})
+	if !ctl.detectionCalled || ctl.detectionOn {
+		t.Fatal("свежая команда не применена")
 	}
 }

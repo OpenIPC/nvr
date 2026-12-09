@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -68,14 +69,29 @@ func CameraSlugs(cams []CameraInfo) map[uuid.UUID]string {
 	used := make(map[string]bool, len(sorted))
 	out := make(map[uuid.UUID]string, len(sorted))
 	for _, cam := range sorted {
-		slug := CameraSlug(cam.Name, cam.ID)
-		if used[slug] {
-			slug += "_" + shortID(cam.ID)
-		}
+		slug := uniqueSlug(cam.Name, cam.ID, used)
 		used[slug] = true
 		out[cam.ID] = slug
 	}
 	return out
+}
+
+// uniqueSlug подбирает свободный сегмент темы.
+//
+// Одного суффикса мало: имя камеры может само совпасть с чужим суффиксом
+// («cam 12345678» и вторая «cam» с UUID 12345678...). Поэтому перебор, а
+// не одна попытка.
+func uniqueSlug(name string, id uuid.UUID, used map[string]bool) string {
+	base := CameraSlug(name, id)
+	slug := base
+	for i := 1; used[slug]; i++ {
+		if i == 1 {
+			slug = base + "_" + shortID(id)
+		} else {
+			slug = fmt.Sprintf("%s_%d", base, i)
+		}
+	}
+	return slug
 }
 
 func collapseUnderscores(s string) string {
