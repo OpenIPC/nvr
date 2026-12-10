@@ -46,6 +46,17 @@ services:
       # Номер карты для языковых моделей (см. AI_GPU выше).
       NVIDIA_VISIBLE_DEVICES: "${LLM_GPU:-all}"
       NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
+      # Какую CUDA-библиотеку брать из образа.
+      #
+      # В образе ollama лежат две сборки: cuda_v12 и cuda_v13. Сборка v13
+      # собирается только под compute capability 7.5 и новее, поэтому
+      # старые карты (Tesla P100, cc 6.0) получают в журнале строку
+      # «skipping CUDA device — compute capability not in compiled
+      # architectures» и молча считают на процессоре: ответ 3B-модели
+      # занимает 15–30 секунд, и помощник упирается в таймаут.
+      # В cuda_v12 архитектура 6.0 есть. На новых картах значение можно
+      # переопределить через OLLAMA_LLM_LIBRARY=cuda_v13.
+      OLLAMA_LLM_LIBRARY: "${OLLAMA_LLM_LIBRARY:-cuda_v12}"
     deploy:
       resources:
         reservations:

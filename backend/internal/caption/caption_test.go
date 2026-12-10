@@ -1,7 +1,9 @@
 package caption
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nvr/backend/internal/live"
@@ -53,4 +55,22 @@ func TestNotifyWithoutPublisher(t *testing.T) {
 
 	var nilClient *Client
 	nilClient.notify(uuid.New(), "cam-1", "текст")
+}
+
+func TestBackfillGuard(t *testing.T) {
+	// Пустой клиент и нулевой лимит не должны ничего делать: дозаполнение
+	// вызывается фоновым циклом, и паника там осталась бы незамеченной
+	// до следующего прохода.
+	var nilClient *Client
+	if n, err := nilClient.Backfill(context.Background(), time.Hour, 5); n != 0 || err != nil {
+		t.Fatalf("nil-клиент: n=%d err=%v", n, err)
+	}
+
+	c := &Client{}
+	if n, err := c.Backfill(context.Background(), time.Hour, 0); n != 0 || err != nil {
+		t.Fatalf("нулевой лимит: n=%d err=%v", n, err)
+	}
+	if n, err := c.Backfill(context.Background(), time.Hour, 5); n != 0 || err != nil {
+		t.Fatalf("без загрузчика и базы: n=%d err=%v", n, err)
+	}
 }

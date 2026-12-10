@@ -990,6 +990,43 @@ func main() {
 		// Подпись приходит позже тревоги: клиенты узнают о ней отдельным
 		// событием потока и дописывают его в уже показанную карточку.
 		captionClient.WithPublisher(liveHub)
+		// Снимок для дозаполнения берём из хранилища: в памяти его уже нет,
+		// а пути в базе указывают и на локальный диск, и на S3.
+		if storageSvc != nil {
+			captionClient.WithSnapshotLoader(func(ctx context.Context, path string) ([]byte, error) {
+				data, _, err := storageSvc.ReadStoredFile(ctx, path)
+				return data, err
+			})
+			// Дозаполнение подписей: пока модель молчала (например, считала
+			// на процессоре и упиралась в таймаут), события остались без
+			// описаний. Задним числом их никто не пересчитывал, и в журнале
+			// висели кадры с пустой подписью.
+			//
+			// Первые проходы идут подряд: после простоя накапливаются часы
+			// истории, и ждать полчаса на каждую порцию незачем. Дальше —
+			// редкий добор, чтобы не занимать очередь живым событиям.
+			go func() {
+				time.Sleep(2 * time.Minute)
+				for i := 0; i < 3; i++ {
+					if n, err := captionClient.Backfill(context.Background(), 12*time.Hour, 12); err != nil {
+						log.Warn().Err(err).Msg("дозаполнение подписей не удалось")
+					} else if n > 0 {
+						log.Info().Int("queued", n).Msg("подписи событий: дозаполнение")
+					}
+					time.Sleep(time.Minute)
+				}
+				for {
+					n, err := captionClient.Backfill(context.Background(), 12*time.Hour, 8)
+					switch {
+					case err != nil:
+						log.Warn().Err(err).Msg("дозаполнение подписей не удалось")
+					case n > 0:
+						log.Info().Int("queued", n).Msg("подписи событий: дозаполнение")
+					}
+					time.Sleep(30 * time.Minute)
+				}
+			}()
+		}
 		if detSubscriber != nil {
 			detSubscriber.WithCaptioning(captionClient)
 		}

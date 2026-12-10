@@ -14,6 +14,7 @@ package caption
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,6 +69,9 @@ type Client struct {
 	db    *pgxpool.Pool
 	model string
 	queue chan job
+	// loader читает снимок события из хранилища — нужен для дозаполнения
+	// подписей у событий, оставшихся без описания.
+	loader func(ctx context.Context, path string) ([]byte, error)
 	// publisher — необязательная шина живых событий: без неё подпись
 	// попадёт только в архив, и клиенты увидят её при следующем запросе.
 	publisher Publisher
@@ -122,6 +126,93 @@ func New(llmClient *llm.Client, db *pgxpool.Pool, cfg Config) *Client {
 
 // Enabled сообщает, включены ли подписи.
 func (c *Client) Enabled() bool { return c != nil }
+
+// WithSnapshotLoader подключает чтение снимка по сохранённому пути.
+//
+// Нужно для дозаполнения: у старых событий картинки в памяти уже нет,
+// и взять её можно только из хранилища (локальный диск или S3).
+func (c *Client) WithSnapshotLoader(fn func(ctx context.Context, path string) ([]byte, error)) *Client {
+	if c == nil {
+		return nil
+	}
+	c.loader = fn
+	return c
+}
+
+// Backfill ставит на подпись события, оставшиеся без описания.
+//
+// Зачем. Подпись считается только для живого события, а модель может
+// молчать часами: у установки без видеокарты каждый ответ упирался в
+// таймаут, и события за это время остались без описаний. Задним числом
+// их никто не пересчитывал — в журнале появлялись кадры с пустой подписью,
+// и со стороны это выглядело как «подписи пропали».
+//
+// Ограничения намеренные: берём только недавние события (старое описание
+// оператору уже не нужно) и понемногу за проход, чтобы дозаполнение не
+// занимало очередь живых событий.
+func (c *Client) Backfill(ctx context.Context, since time.Duration, limit int) (int, error) {
+	if c == nil || c.db == nil || c.loader == nil || limit <= 0 {
+		return 0, nil
+	}
+	if c.cooling() {
+		return 0, nil
+	}
+
+	rows, err := c.db.Query(ctx, `
+		SELECT e.id, e.camera_id, e.snapshot_path
+		FROM detection_events e
+		LEFT JOIN event_captions cap ON cap.event_id = e.id
+		WHERE cap.event_id IS NULL
+		  AND e.snapshot_path <> ''
+		  AND e.timestamp > now() - $1::interval
+		ORDER BY e.timestamp DESC
+		LIMIT $2`,
+		fmt.Sprintf("%d seconds", int(since.Seconds())), limit)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	type pending struct {
+		id     uuid.UUID
+		camera uuid.UUID
+		path   string
+	}
+	var items []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.camera, &p.path); err != nil {
+			return 0, err
+		}
+		items = append(items, p)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	queued := 0
+	for _, p := range items {
+		if c.cooling() {
+			break
+		}
+		// Снимок читаем здесь, а не в воркере: у хранилища свой таймаут,
+		// и битый путь не должен останавливать очередь подписей.
+		readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		jpeg, err := c.loader(readCtx, p.path)
+		cancel()
+		if err != nil || len(jpeg) == 0 {
+			log.Debug().Err(err).Str("path", p.path).
+				Msg("дозаполнение подписей: снимок не прочитан")
+			continue
+		}
+		before := c.dropped.Load()
+		c.Submit(p.id, p.camera.String(), jpeg)
+		if c.dropped.Load() == before {
+			queued++
+		}
+	}
+	return queued, nil
+}
 
 // WithPublisher подключает шину живых событий: посчитанная подпись уходит
 // клиентам сразу, а не только в базу.
