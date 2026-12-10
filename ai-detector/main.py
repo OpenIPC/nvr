@@ -611,6 +611,15 @@ async def main():
     # морфологией, и это не должно задерживать приём кадров.
     if enable_plates:
         threading.Thread(target=ensure_plate_model, daemon=True).start()
+        # Файлы OCR3 качаем только при включённом движке: иначе 8 МБ
+        # качает каждый контейнер, которому движок не нужен.
+        if os.getenv("PLATE_OCR_ENGINE", "") == "ocr3":
+            # Закачка с повторами живёт в plate_ocr3, вместе с
+            # контрактом файлов движка; импорт не нужен установкам
+            # без движка.
+            from plate_ocr3 import ensure_ocr3_model
+            threading.Thread(target=ensure_ocr3_model,
+                             daemon=True).start()
     for holder in (face_holder, plate_holder, embedder_holder):
         if holder is not None:
             holder.start()
