@@ -127,6 +127,9 @@ type RouterConfig struct {
 	// SpeakSvc проговаривает фразы на динамике камеры: ручная озвучка
 	// из интерфейса и охраные сценарии. nil — кнопка не показывается.
 	SpeakSvc *service.SpeakService
+	// SecuritySvc — режимы охраны: зоны, переключение и журнал.
+	// nil допустим: раздел просто не работает, остальная система — работает.
+	SecuritySvc *service.SecurityService
 	// HealthSvc собирает показатели здоровья камер OpenIPC (Majestic)
 	HealthSvc *service.CameraHealthService
 	// SettingsSvc меняет настройки камеры через HTTP API вместо SSH
@@ -337,6 +340,8 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	watchH := handlers.NewWatchTaskHandler(cfg.WatchSvc)
 	// Озвучка фраз на динамике камеры: текст → речь → обратный канал.
 	speakH := handlers.NewSpeakHandler(cfg.SpeakSvc)
+	// Охрана: режимы, зоны и журнал переключений.
+	securityH := handlers.NewSecurityHandler(cfg.SecuritySvc)
 
 	// Проверка доступа к объектам — одна на все обработчики, которые
 	// показывают камеру, её поток, её записи или контроллер СКУД.
@@ -998,6 +1003,21 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/watch-tasks/{id}/hits", watchH.Hits)
 			r.Patch("/watch-tasks/{id}", watchH.Update)
 			r.Delete("/watch-tasks/{id}", watchH.Delete)
+
+			// Охрана: режимы, зоны и журнал переключений.
+			//
+			// Режим — состояние объекта, а не настройка камеры, поэтому
+			// отдельный раздел: переключать его может оператор на посту,
+			// а править зоны — только администратор (права в rights.go).
+			r.Get("/security/overview", securityH.Overview)
+			r.Post("/security/mode", securityH.SetMode)
+			r.Get("/security/modes", securityH.Modes)
+			r.Put("/security/modes/{code}", securityH.SaveMode)
+			r.Delete("/security/modes/{code}", securityH.DeleteMode)
+			r.Get("/security/zones", securityH.Zones)
+			r.Put("/security/zones/{id}", securityH.SaveZone)
+			r.Delete("/security/zones/{id}", securityH.DeleteZone)
+			r.Get("/security/log", securityH.Log)
 
 			// СКУД
 			r.Get("/acs/controllers", acsH.ListControllers)

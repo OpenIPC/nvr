@@ -4279,3 +4279,81 @@ export const watchAPI = {
   hits: (id: string, params?: { limit?: number; before?: string }) =>
     api.get<{ hits: WatchHit[] }>(`/watch-tasks/${id}/hits`, { params: params ?? {} }),
 }
+
+/** Зона охраны: набор камер и дверей СКУД. */
+export interface SecurityZone {
+  id: string
+  name: string
+  /** Периметр: в режиме «Периметр» охраняются только такие зоны. */
+  perimeter: boolean
+  description: string
+  camera_ids: string[]
+  controller_ids: string[]
+  active: boolean
+  created_at: string
+}
+
+/** Режим охраны: системный (disarmed/perimeter/full) или пресет. */
+export interface SecurityMode {
+  id: string
+  code: string
+  name: string
+  zone_ids: string[]
+  /** Источники событий: detection, acs, external. */
+  sources: string[]
+  /** Уровень реакции: silent | notify | alarm. */
+  level: string
+  system: boolean
+  created_at: string
+}
+
+export interface SecurityState {
+  mode_code: string
+  changed_at: string
+  /** user:<id>, schedule, mqtt, ha. */
+  changed_by: string
+  reason: string
+}
+
+export interface SecurityOverview {
+  state: SecurityState
+  modes: SecurityMode[]
+  zones: SecurityZone[]
+  /** Камеры, которые сейчас под охраной — уже посчитано сервером. */
+  armed_camera_ids: string[]
+}
+
+export interface SecurityLogItem {
+  id: number
+  mode_code: string
+  previous: string
+  changed_by: string
+  reason: string
+  changed_at: string
+}
+
+/**
+ * Охрана: режимы, зоны и журнал.
+ *
+ * Переключение режима (POST /security/mode) отделено от правки структуры:
+ * оператор на посту включает охрану, состав зон задаёт администратор.
+ */
+export const securityAPI = {
+  overview: () => api.get<SecurityOverview>('/security/overview'),
+  setMode: (mode: string, reason = '') =>
+    api.post<SecurityOverview>('/security/mode', { mode, reason }),
+  modes: () => api.get<{ modes: SecurityMode[] }>('/security/modes'),
+  saveMode: (code: string, data: {
+    name: string; zone_ids: string[]; sources: string[]; level: string
+  }) => api.put<SecurityMode>(`/security/modes/${code}`, data),
+  removeMode: (code: string) => api.delete(`/security/modes/${code}`),
+  zones: () => api.get<{ zones: SecurityZone[] }>('/security/zones'),
+  saveZone: (id: string, data: {
+    name: string; perimeter: boolean; description: string
+    camera_ids: string[]; controller_ids: string[]; active: boolean
+  }) => api.put<SecurityZone>(`/security/zones/${id}`, data),
+  removeZone: (id: string) => api.delete(`/security/zones/${id}`),
+  log: (limit = 100) => api.get<{ items: SecurityLogItem[] }>('/security/log', {
+    params: { limit },
+  }),
+}

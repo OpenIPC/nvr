@@ -981,6 +981,17 @@ func main() {
 		}
 	})
 
+	// Охрана: зоны, режимы и текущее состояние.
+	//
+	// Сервис держит состояние в памяти: вопрос «эта камера под охраной?»
+	// задаётся на каждое событие детекции, а режим меняется редко.
+	securitySvc := service.NewSecurityService(postgres.NewSecurityRepo(db))
+	if mqttBridge != nil {
+		// В Home Assistant режим уходит через MQTT: сервер только публикует
+		// состояние, а свет и сирену включают автоматизации HA.
+		securitySvc.WithPublisher(mqttBridge.PublishSecurityMode)
+	}
+
 	// Описания событий зрячей моделью. Очередь и фоновый обработчик живут
 	// в пакете caption: событие не должно ждать видеокарту, а при пике
 	// лишние подписи лучше потерять, чем задержать детекцию.
@@ -1108,6 +1119,7 @@ func main() {
 		RetentionSvc:     retentionSvc,
 		AudioSvc:         audioSvc,
 		SpeakSvc:         speakSvc,
+		SecuritySvc:      securitySvc,
 		HealthSvc:        healthSvc,
 		SettingsSvc:      settingsSvc,
 		PreviewSvc:       previewSvc,
