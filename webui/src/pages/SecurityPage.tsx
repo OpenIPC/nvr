@@ -4,9 +4,9 @@ import {
   ShieldCheck, ShieldOff, ShieldAlert, Plus, Trash2, Loader2, Save, Camera,
 } from 'lucide-react'
 import {
-  camerasAPI, securityAPI, triggersAPI,
-  type Camera as CameraInfo, type SecurityMode, type SecurityOverview, type SecurityZone,
-  type TriggerSource,
+  camerasAPI, securityAPI, securityRulesAPI, triggersAPI,
+  type Camera as CameraInfo, type SecurityMode, type SecurityOverview, type SecurityRule,
+  type SecurityZone, type TriggerSource,
 } from '../api/client'
 import { useToast } from '../context/ToastContext'
 import { usePermissions } from '../context/PermissionsContext'
@@ -384,6 +384,14 @@ export default function SecurityPage() {
         </div>
       )}
 
+      {/* Правила: условие события → действия */}
+      <RulesCard
+        modes={data?.modes ?? []}
+        zones={data?.zones ?? []}
+        cameras={cameras}
+        canManage={canManage}
+      />
+
       {/* Внешние сигналы (ворота, шлейф, Home Assistant) */}
       <TriggersCard cameras={cameras} canManage={canManage} />
 
@@ -679,6 +687,308 @@ function TriggersCard({ cameras, canManage }: { cameras: CameraInfo[]; canManage
               })}
             </div>
           </div>
+
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => void save()}>
+              {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
+              {t('securityPage.save')}
+            </button>
+            <button className="btn btn-outline btn-sm" onClick={() => setDraft(null)}>
+              {t('securityPage.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Правила охраны: условие события → действия.
+ *
+ * Форма намеренно простая: одна строка условия и набор галочек действий.
+ * Полноценный конструктор условий был бы неподъёмным для оператора, а
+ * типовые правила (ночью человек → запись и озвучка) настраиваются за минуту.
+ */
+function RulesCard({ modes, zones, cameras, canManage }: {
+  modes: SecurityMode[]
+  zones: SecurityZone[]
+  cameras: CameraInfo[]
+  canManage: boolean
+}) {
+  const { t } = useTranslation()
+  const { success, error } = useToast()
+  const [items, setItems] = useState<SecurityRule[]>([])
+  const [draft, setDraft] = useState<SecurityRule | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const res = await securityRulesAPI.list()
+      setItems(res.data.rules ?? [])
+    } catch {
+      // Раздел необязательный: без правил охрана работает как режим.
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  const save = async () => {
+    if (!draft) return
+    if (!draft.name.trim()) {
+      error(t('securityPage.ruleNameRequired'))
+      return
+    }
+    setBusy(true)
+    try {
+      await securityRulesAPI.save(draft.id || 'new', {
+        name: draft.name.trim(),
+        mode_codes: draft.mode_codes,
+        zone_ids: draft.zone_ids,
+        source: draft.source,
+        object_classes: draft.object_classes,
+        match_types: draft.match_types,
+        actions: draft.actions,
+        cooldown_sec: draft.cooldown_sec,
+        active: draft.active,
+      })
+      setDraft(null)
+      await load()
+      success(t('securityPage.ruleSaved'))
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('securityPage.ruleFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (rule: SecurityRule) => {
+    if (!window.confirm(t('securityPage.ruleDeleteConfirm', { name: rule.name }))) return
+    try {
+      await securityRulesAPI.remove(rule.id)
+      await load()
+      success(t('securityPage.ruleDeleted'))
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('securityPage.ruleFailed'))
+    }
+  }
+
+  const empty = (): SecurityRule => ({
+    id: '', name: '', mode_codes: [], zone_ids: [], source: 'detection',
+    object_classes: [], match_types: [],
+    actions: { record: { pre_sec: 10, post_sec: 30 } },
+    cooldown_sec: 60, active: true, created_at: '',
+  })
+
+  const toggle = (list: string[], v: string) =>
+    list.includes(v) ? list.filter((x) => x !== v) : [...list, v]
+
+  return (
+    <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+        <h4 style={{ fontSize: 14, fontWeight: 600 }}>{t('securityPage.rulesTitle')}</h4>
+        {canManage && (
+          <button className="btn btn-outline btn-sm" onClick={() => setDraft(empty())}>
+            <Plus size={14} />
+            {t('securityPage.ruleAdd')}
+          </button>
+        )}
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
+        {t('securityPage.rulesHint')}
+      </div>
+
+      {items.length === 0 ? (
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          {t('securityPage.rulesEmpty')}
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {items.map((rule) => (
+            <div key={rule.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 10, opacity: rule.active ? 1 : 0.55 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <div>
+                  <strong style={{ fontSize: 14 }}>{rule.name}</strong>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                    {t('securityPage.ruleMeta', {
+                      source: t(`securityPage.ruleSource_${rule.source}`),
+                      modes: rule.mode_codes.length
+                        ? rule.mode_codes.map((c) => modes.find((m) => m.code === c)?.name || c).join(', ')
+                        : t('securityPage.ruleAllModes'),
+                      classes: rule.object_classes.length
+                        ? rule.object_classes.join(', ')
+                        : t('securityPage.ruleAnyClass'),
+                      cooldown: rule.cooldown_sec,
+                    })}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6, fontSize: 11, color: 'var(--text-secondary)' }}>
+                    {rule.actions.record && <span>🎬 {t('securityPage.ruleActRecord')}</span>}
+                    {rule.actions.speak && <span>🔊 {rule.actions.speak.text}</span>}
+                    {rule.actions.notify && <span>🔔 {t('securityPage.ruleActNotify')}</span>}
+                    {rule.actions.ptz && <span>🎯 {rule.actions.ptz.preset}</span>}
+                  </div>
+                </div>
+                {canManage && (
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button className="btn btn-outline btn-sm" onClick={() => setDraft(rule)}>
+                      <Save size={13} />
+                      {t('securityPage.edit')}
+                    </button>
+                    <button className="btn btn-outline btn-sm" style={{ color: 'var(--danger)' }} onClick={() => void remove(rule)}>
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {draft && (
+        <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <input className="input" placeholder={t('securityPage.ruleName')} value={draft.name}
+            onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
+            <span style={{ color: 'var(--text-secondary)' }}>{t('securityPage.ruleSource')}</span>
+            <select className="input" style={{ maxWidth: 220 }} value={draft.source}
+              onChange={(e) => setDraft({ ...draft, source: e.target.value })}>
+              <option value="detection">{t('securityPage.ruleSource_detection')}</option>
+              <option value="acs">{t('securityPage.ruleSource_acs')}</option>
+              <option value="external">{t('securityPage.ruleSource_external')}</option>
+            </select>
+            <span style={{ color: 'var(--text-secondary)' }}>{t('securityPage.ruleCooldown')}</span>
+            <input className="input" type="number" min={0} max={3600} style={{ width: 90 }}
+              value={draft.cooldown_sec}
+              onChange={(e) => setDraft({ ...draft, cooldown_sec: Number(e.target.value) })} />
+          </div>
+
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('securityPage.ruleModes')}</div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {modes.filter((m) => m.code !== 'disarmed').map((m) => (
+              <button key={m.code} style={{ fontSize: 12 }}
+                className={`btn btn-sm ${draft.mode_codes.includes(m.code) ? 'btn-primary' : 'btn-outline'}`}
+                onClick={() => setDraft({ ...draft, mode_codes: toggle(draft.mode_codes, m.code) })}>
+                {m.name}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('securityPage.ruleZones')}</div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {zones.map((z) => (
+              <button key={z.id} style={{ fontSize: 12 }}
+                className={`btn btn-sm ${draft.zone_ids.includes(z.id) ? 'btn-primary' : 'btn-outline'}`}
+                onClick={() => setDraft({ ...draft, zone_ids: toggle(draft.zone_ids, z.id) })}>
+                {z.name}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('securityPage.ruleClasses')}</div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {['person', 'car', 'truck', 'dog', 'external'].map((c) => (
+              <button key={c} style={{ fontSize: 12 }}
+                className={`btn btn-sm ${draft.object_classes.includes(c) ? 'btn-primary' : 'btn-outline'}`}
+                onClick={() => setDraft({ ...draft, object_classes: toggle(draft.object_classes, c) })}>
+                {c === 'external' ? t('eventsPage.classExternal') : c}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('securityPage.ruleActions')}</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+              <input type="checkbox" checked={!!draft.actions.record}
+                onChange={(e) => setDraft({
+                  ...draft,
+                  actions: { ...draft.actions, record: e.target.checked ? { pre_sec: 10, post_sec: 30 } : undefined },
+                })} />
+              {t('securityPage.ruleActRecord')}
+            </label>
+            {draft.actions.record && (
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', paddingLeft: 24, fontSize: 12 }}>
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  {t('securityPage.triggerPre')}
+                  <input className="input" type="number" min={0} max={120} style={{ width: 80 }}
+                    value={draft.actions.record.pre_sec}
+                    onChange={(e) => setDraft({
+                      ...draft,
+                      actions: { ...draft.actions, record: { ...draft.actions.record!, pre_sec: Number(e.target.value) } },
+                    })} />
+                </label>
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  {t('securityPage.triggerPost')}
+                  <input className="input" type="number" min={1} max={300} style={{ width: 80 }}
+                    value={draft.actions.record.post_sec}
+                    onChange={(e) => setDraft({
+                      ...draft,
+                      actions: { ...draft.actions, record: { ...draft.actions.record!, post_sec: Number(e.target.value) } },
+                    })} />
+                </label>
+              </div>
+            )}
+
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+              <input type="checkbox" checked={!!draft.actions.speak}
+                onChange={(e) => setDraft({
+                  ...draft,
+                  actions: { ...draft.actions, speak: e.target.checked ? { text: '' } : undefined },
+                })} />
+              {t('securityPage.ruleActSpeak')}
+            </label>
+            {draft.actions.speak && (
+              <input className="input" style={{ marginLeft: 24, fontSize: 13 }}
+                placeholder="Территория под охраной, отойдите"
+                value={draft.actions.speak.text}
+                onChange={(e) => setDraft({
+                  ...draft,
+                  actions: { ...draft.actions, speak: { ...draft.actions.speak!, text: e.target.value } },
+                })} />
+            )}
+
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+              <input type="checkbox" checked={!!draft.actions.notify}
+                onChange={(e) => setDraft({
+                  ...draft,
+                  actions: { ...draft.actions, notify: e.target.checked ? {} : undefined },
+                })} />
+              {t('securityPage.ruleActNotify')}
+            </label>
+
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+              <input type="checkbox" checked={!!draft.actions.ptz}
+                onChange={(e) => setDraft({
+                  ...draft,
+                  actions: { ...draft.actions, ptz: e.target.checked ? { camera_id: cameras[0]?.id || '', preset: '' } : undefined },
+                })} />
+              {t('securityPage.ruleActPTZ')}
+            </label>
+            {draft.actions.ptz && (
+              <div style={{ display: 'flex', gap: 8, paddingLeft: 24, flexWrap: 'wrap' }}>
+                <select className="input" style={{ maxWidth: 220 }} value={draft.actions.ptz.camera_id}
+                  onChange={(e) => setDraft({
+                    ...draft,
+                    actions: { ...draft.actions, ptz: { ...draft.actions.ptz!, camera_id: e.target.value } },
+                  })}>
+                  {cameras.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <input className="input" style={{ maxWidth: 200 }} placeholder={t('securityPage.rulePTZPreset')}
+                  value={draft.actions.ptz.preset}
+                  onChange={(e) => setDraft({
+                    ...draft,
+                    actions: { ...draft.actions, ptz: { ...draft.actions.ptz!, preset: e.target.value } },
+                  })} />
+              </div>
+            )}
+          </div>
+
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+            <input type="checkbox" checked={draft.active}
+              onChange={(e) => setDraft({ ...draft, active: e.target.checked })} />
+            {t('securityPage.triggerActive')}
+          </label>
 
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => void save()}>

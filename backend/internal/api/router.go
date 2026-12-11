@@ -132,6 +132,8 @@ type RouterConfig struct {
 	SecuritySvc *service.SecurityService
 	// TriggerSvc принимает внешние сигналы: ворота, шлейф, Home Assistant.
 	TriggerSvc *service.TriggerService
+	// SecurityRules — правила охраны: условие → действия.
+	SecurityRules *service.SecurityRuleEngine
 	// HealthSvc собирает показатели здоровья камер OpenIPC (Majestic)
 	HealthSvc *service.CameraHealthService
 	// SettingsSvc меняет настройки камеры через HTTP API вместо SSH
@@ -346,6 +348,8 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	securityH := handlers.NewSecurityHandler(cfg.SecuritySvc)
 	// Внешние сигналы: приём по подписи и настройка источников.
 	triggerH := handlers.NewTriggerHandler(cfg.TriggerSvc)
+	// Правила охраны: что делать при событии в зоне.
+	securityRulesH := handlers.NewSecurityRulesHandler(cfg.SecurityRules)
 
 	// Проверка доступа к объектам — одна на все обработчики, которые
 	// показывают камеру, её поток, её записи или контроллер СКУД.
@@ -1033,6 +1037,12 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Put("/security/triggers/{code}", triggerH.SaveSource)
 			r.Delete("/security/triggers/{code}", triggerH.DeleteSource)
 			r.Get("/security/trigger-events", triggerH.Events)
+
+			// Правила охраны: условие события → действия (запись, озвучка,
+			// уведомление, пресет PTZ).
+			r.Get("/security/rules", securityRulesH.List)
+			r.Put("/security/rules/{id}", securityRulesH.Save)
+			r.Delete("/security/rules/{id}", securityRulesH.Delete)
 
 			// СКУД
 			r.Get("/acs/controllers", acsH.ListControllers)

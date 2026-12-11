@@ -258,6 +258,10 @@ func (s *SpeakService) Enqueue(ctx context.Context, cameraID uuid.UUID, text, vo
 	if launch {
 		go s.drain(cameraID, q)
 	}
+	// Журнал нужен сценариям: правило охраны не отвечает HTTP-запросу, и
+	// без этой строки в логе нельзя понять, дошла ли фраза до камеры.
+	log.Info().Str("camera_id", cameraID.String()[:8]).Str("text", text).
+		Msg("озвучка поставлена в очередь")
 
 	if wait <= 0 {
 		return nil

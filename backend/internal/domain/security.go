@@ -121,3 +121,78 @@ type SecuritySwitchRequest struct {
 	Mode   string `json:"mode"`
 	Reason string `json:"reason"`
 }
+
+// SecurityRule — правило: при событии в зоне и активном режиме выполнить
+// действия.
+//
+// Правило — пара «условие → действия». Их у зоны может быть несколько:
+// ночью нужен человек с озвучкой, днём — только запись, а открытие ворот
+// пишет другую камеру.
+type SecurityRule struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+	// ModeCodes — режимы, в которых правило работает. Пусто — все, кроме
+	// «снято с охраны»: снятая охрана означает «не реагировать».
+	ModeCodes []string `json:"mode_codes"`
+	// ZoneIDs — зоны правила. Пусто — любая.
+	ZoneIDs []uuid.UUID `json:"zone_ids"`
+	// Source — detection, acs или external.
+	Source string `json:"source"`
+	// ObjectClasses — классы объектов. Пусто — любые.
+	ObjectClasses []string `json:"object_classes"`
+	// MatchTypes — результат справочника: unknown, known, blocked.
+	MatchTypes []string        `json:"match_types"`
+	Actions    SecurityActions `json:"actions"`
+	// CooldownSec — пауза по правилу на камеру.
+	CooldownSec int       `json:"cooldown_sec"`
+	Active      bool      `json:"active"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// SecurityActions — что сделать при срабатывании.
+//
+// Указатели, а не значения: пустое действие должно отличаться от
+// «выполнить с нулевыми полями». Лишнее действие в правиле — это лишняя
+// озвучка ночью.
+type SecurityActions struct {
+	Record  *SecurityRecordAction  `json:"record,omitempty"`
+	Speak   *SecuritySpeakAction   `json:"speak,omitempty"`
+	Notify  *SecurityNotifyAction  `json:"notify,omitempty"`
+	PTZ     *SecurityPTZAction     `json:"ptz,omitempty"`
+	Webhook *SecurityWebhookAction `json:"webhook,omitempty"`
+}
+
+// SecurityRecordAction — запись клипа.
+type SecurityRecordAction struct {
+	// Mode: "cameras" — писать перечисленные камеры; "zone" — все камеры
+	// зоны, в которой случилось событие. Пусто — камера события.
+	Mode      string      `json:"mode,omitempty"`
+	CameraIDs []uuid.UUID `json:"camera_ids,omitempty"`
+	PreSec    int         `json:"pre_sec"`
+	PostSec   int         `json:"post_sec"`
+}
+
+// SecuritySpeakAction — фраза на динамике камеры.
+type SecuritySpeakAction struct {
+	// Text с подстановками {camera}, {object}, {time}.
+	Text  string `json:"text"`
+	Voice string `json:"voice,omitempty"`
+}
+
+// SecurityNotifyAction — уведомление (push, Telegram).
+type SecurityNotifyAction struct {
+	// Detail — текст события. Пусто — соберётся из события.
+	Detail string `json:"detail,omitempty"`
+}
+
+// SecurityPTZAction — поворот камеры в пресет.
+type SecurityPTZAction struct {
+	CameraID uuid.UUID `json:"camera_id"`
+	Preset   string    `json:"preset"`
+}
+
+// SecurityWebhookAction — исходящий вебхук подписчикам.
+type SecurityWebhookAction struct {
+	// Event — тип события для подписчиков, например security.alarm.
+	Event string `json:"event,omitempty"`
+}

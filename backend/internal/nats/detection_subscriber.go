@@ -85,6 +85,10 @@ type DetectionSubscriber struct {
 	// watch — задачи наблюдения: адресные подписки «сообщи мне, если...».
 	// nil допустим: задач может не быть вовсе.
 	watch WatchObserver
+	// security — правила охраны: запись, озвучка, уведомления, PTZ.
+	// Отдельно от watch: у задач наблюдения адресат-человек, у правил —
+	// системное действие. Оба получают один и тот же разбор события.
+	security WatchObserver
 	// captioner — описания событий зрячей моделью. nil допустим: подписи
 	// выключены, и событие сохраняется без описания.
 	captioner CaptionSink
@@ -240,6 +244,16 @@ func (s *DetectionSubscriber) WithSavedSearch(matcher SavedSearchMatcher) *Detec
 // WithWatch подключает задачи наблюдения.
 func (s *DetectionSubscriber) WithWatch(observer WatchObserver) *DetectionSubscriber {
 	s.watch = observer
+	return s
+}
+
+// WithSecurity подключает движок правил охраны.
+//
+// Вызывается на том же событии, что и задачи наблюдения: разбор события
+// (какой класс, что вызвало, кто попал в справочник) уже сделан, и второй
+// раз его повторять ради правил было бы лишней работой.
+func (s *DetectionSubscriber) WithSecurity(observer WatchObserver) *DetectionSubscriber {
+	s.security = observer
 	return s
 }
 
@@ -774,7 +788,7 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 	// Задачи наблюдения: «сообщи, если увидишь номер 132». Проверяем после
 	// сохранения и после сохранённых поисков: подписка ссылается на уже
 	// существующее событие, и доставка идёт конкретному человеку.
-	if s.watch != nil {
+	if s.watch != nil || s.security != nil {
 		watchTriggers := make([]WatchTrigger, 0, len(triggers))
 		for _, tr := range triggers {
 			watchTriggers = append(watchTriggers, WatchTrigger{
@@ -787,7 +801,7 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 		if ev.RecognizePlate != nil {
 			plateText = ev.RecognizePlate.Text
 		}
-		s.watch.Observe(context.Background(), WatchEvent{
+		watchEvent := WatchEvent{
 			EventID:        eventID,
 			CameraID:       cameraID,
 			CameraName:     cameraName,
@@ -805,7 +819,16 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 			EmbeddingModel: ev.EmbeddingModel,
 			Time:           eventTime,
 			Snapshot:       SnapshotFromBase64(ev.SnapshotJPEG),
-		})
+		}
+		if s.watch != nil {
+			s.watch.Observe(context.Background(), watchEvent)
+		}
+		// Правила охраны — после задач наблюдения: человек получает
+		// сообщение независимо от того, сработало ли правило, а действия
+		// правила (запись, озвучка) уже не влияют на доставку.
+		if s.security != nil {
+			s.security.Observe(context.Background(), watchEvent)
+		}
 	}
 
 	// Уведомление о событии. Снимок передаём уже декодированным: для

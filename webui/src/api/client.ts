@@ -4404,3 +4404,30 @@ export const triggersAPI = {
       params: { limit },
     }),
 }
+
+/** Правило охраны: условие события → действия. */
+export interface SecurityRule {
+  id: string
+  name: string
+  mode_codes: string[]
+  zone_ids: string[]
+  source: 'detection' | 'acs' | 'external' | string
+  object_classes: string[]
+  match_types: string[]
+  actions: {
+    record?: { mode?: string; camera_ids?: string[]; pre_sec: number; post_sec: number }
+    speak?: { text: string; voice?: string }
+    notify?: { detail?: string }
+    ptz?: { camera_id: string; preset: string }
+  }
+  cooldown_sec: number
+  active: boolean
+  created_at: string
+}
+
+export const securityRulesAPI = {
+  list: () => api.get<{ rules: SecurityRule[] }>('/security/rules'),
+  save: (id: string, rule: Omit<SecurityRule, 'id' | 'created_at'>) =>
+    api.put<SecurityRule>(`/security/rules/${id}`, rule),
+  remove: (id: string) => api.delete(`/security/rules/${id}`),
+}

@@ -394,6 +394,21 @@ func (m *RecordingManager) HandleEventPriority(ctx context.Context, cameraID uui
 func (m *RecordingManager) HandleExternal(ctx context.Context, cameraID uuid.UUID,
 	eventTime time.Time, preSec, postSec int, detail string) {
 
+	m.HandleRuleClip(ctx, cameraID, eventTime, preSec, postSec,
+		domain.TriggerExternal, detail)
+}
+
+// HandleRuleClip собирает клип по решению правила охраны.
+//
+// Триггер передаётся явно: правило может писать и по детекции (тогда в
+// архиве будет object/person), и по внешнему сигналу — сводить их к одному
+// типу значило бы соврать в журнале записей.
+func (m *RecordingManager) HandleRuleClip(ctx context.Context, cameraID uuid.UUID,
+	eventTime time.Time, preSec, postSec int, trigger domain.TriggerType, detail string) {
+
+	if trigger == "" {
+		trigger = domain.TriggerObject
+	}
 	if preSec <= 0 {
 		preSec = 5
 	}
@@ -418,7 +433,7 @@ func (m *RecordingManager) HandleExternal(ctx context.Context, cameraID uuid.UUI
 
 	// Свой контекст: сборка клипа продолжается после возврата обработчика.
 	saveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	triggers := singleTrigger(domain.TriggerExternal, detail)
+	triggers := singleTrigger(trigger, detail)
 	go func() {
 		defer cancel()
 		m.clipSem <- struct{}{}

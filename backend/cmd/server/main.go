@@ -992,8 +992,7 @@ func main() {
 		securitySvc.WithPublisher(mqttBridge.PublishSecurityMode)
 	}
 
-	// Внешние сигналы охраны: «открылись ворота», шлейф, событие из HA.
-	//
+	// Внешние сигналы охраны: «открылись ворота», шлейф, событие из HA.	//
 	// Сигнал идёт тем же путём, что и детекция: публикуем в
 	// cameras.<id>.detection с классом external — дальше его подхватят
 	// архив, лента, уведомления, вебхуки и задачи наблюдения. Отдельная
@@ -1015,6 +1014,23 @@ func main() {
 				}
 			})
 		}
+	}
+
+	// Правила охраны: при событии в зоне и активном режиме выполнить
+	// действия — запись, озвучка, уведомление, пресет PTZ.
+	//
+	// Движок висит на том же событии, что и задачи наблюдения: разбор
+	// события уже сделан, и второй раз его повторять ради правил незачем.
+	securityRules := service.NewSecurityRuleEngine(db, securitySvc).
+		WithActions(speakSvc, recordingMgr, func(ctx context.Context, cameraID uuid.UUID, preset string) error {
+			// Fallback, а не прямой GotoPreset: у части камер токен пресета
+			// в настройках не совпадает с тем, который камера принимает
+			// (см. camera_service.go), и правило должно всё равно сработать.
+			_, err := cameraSvc.PTZGotoPresetFallback(ctx, cameraID, preset)
+			return err
+		}, notifier)
+	if detSubscriber != nil {
+		detSubscriber.WithSecurity(securityRules)
 	}
 
 	// Описания событий зрячей моделью. Очередь и фоновый обработчик живут
@@ -1146,6 +1162,7 @@ func main() {
 		SpeakSvc:         speakSvc,
 		SecuritySvc:      securitySvc,
 		TriggerSvc:       triggerSvc,
+		SecurityRules:    securityRules,
 		HealthSvc:        healthSvc,
 		SettingsSvc:      settingsSvc,
 		PreviewSvc:       previewSvc,
