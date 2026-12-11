@@ -106,6 +106,7 @@ class OpenIpcNvrSecurityCard extends HTMLElement {
           ? [...data.forwarded.entities]
           : [];
         this._source = data.forwarded.source || "";
+        this._healSource(data.sources || []);
       }
       this._lastKey = null;
       this._apply();
@@ -195,6 +196,7 @@ class OpenIpcNvrSecurityCard extends HTMLElement {
         source: this._source,
       });
       this._dirty = false;
+      this._sourceHealed = false;
       this._pickOpen = false;
       await this._fetchSecurity();
     } catch (err) {
@@ -348,6 +350,30 @@ class OpenIpcNvrSecurityCard extends HTMLElement {
     this._bind();
   }
 
+  /**
+   * Приводит выбор источника в рабочее состояние.
+   *
+   * Сохранённый источник мог быть удалён на сервере или ограничен списком
+   * ключей — тогда сигналы датчиков отклоняются, а человек видит только
+   * тишину. Поэтому подставляем первый источник без ограничений и
+   * помечаем выбор несохранённым: останется нажать «Сохранить», и всё
+   * заработает. Молча сохранять не будем — это изменение настройки,
+   * а не косметика.
+   */
+  _healSource(sources) {
+    if (!sources.length) return;
+    const current = sources.find((s) => s.code === this._source);
+    const currentOk = current && !(current.keys || []).length;
+    if (currentOk) return;
+
+    const free = sources.find((s) => !(s.keys || []).length);
+    if (!free || free.code === this._source) return;
+
+    this._source = free.code;
+    this._dirty = true;
+    this._sourceHealed = true;
+  }
+
   _armedLabel() {
     const count = (this._security?.armed_camera_ids || []).length;
     if (!this._security?.state?.mode_code) return "";
@@ -432,6 +458,11 @@ class OpenIpcNvrSecurityCard extends HTMLElement {
         ${this._dirty ? `<button class="primary" data-act="save">Сохранить</button>` : ""}
       </div>
       ${picker}
+      ${this._sourceHealed && this._dirty
+        ? `<div class="warn">Источник подставлен автоматически: прежний удалён
+            или принимал только свои ключи. Нажмите «Сохранить», чтобы
+            передача датчиков заработала.</div>`
+        : ""}
       ${this._sourceWarning()}
       <div class="sub" style="margin-top:8px">
         Сигналы срабатывают как внешние события сервера: запись клипа и правила охраны.
