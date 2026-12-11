@@ -547,7 +547,14 @@ type DetectionSettings struct {
 	// камера отдаёт готовый текст, и серверу остаётся только записать
 	// событие. На остальных камерах читает наш OCR.
 	PlateSource string    `json:"plate_source"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	// DetectSource — из какого потока камеры брать кадры для детекции.
+	//
+	// auto — субпоток, а если он отваливается, основной (прежнее
+	// поведение); sub — только субпоток: дешевле по процессору и памяти;
+	// main — только основной: нужен, когда на субпотоке объекты мелкие и
+	// их не разобрать (дальний забор, номера машин).
+	DetectSource string    `json:"detect_source"`
+	UpdatedAt    time.Time `json:"updated_at"`
 
 	// Фильтры точности: отсекают ложные срабатывания детектора.
 	// MinObjectArea — минимальная площадь объекта в долях от площади кадра.
@@ -601,6 +608,8 @@ type UpdateDetectionSettingsRequest struct {
 	PlateMinConfidence *float64  `json:"plate_min_confidence,omitempty"`
 	// PlateSource — off, server, camera или both. nil = не менять.
 	PlateSource *string `json:"plate_source,omitempty"`
+	// DetectSource — auto, sub или main. nil = не менять.
+	DetectSource *string `json:"detect_source,omitempty"`
 
 	// Фильтры точности. Указатели: nil означает «не менять значение».
 	MinObjectArea      *float64 `json:"min_object_area,omitempty"`

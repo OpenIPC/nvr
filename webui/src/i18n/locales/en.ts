@@ -1442,6 +1442,18 @@ export default {
     crossingsCount: 'Crossings in {{hours}} h: forward — {{forward}}, backward — {{backward}}',
     removeLine: 'Remove the line',
 
+    detectSourceTitle: 'Which stream feeds detection',
+    detectSourceHint:
+      'Detection normally runs on the sub stream: it is much cheaper in CPU and memory. The main stream is for scenes where objects are small — a distant fence, licence plates.',
+    detectSource_auto: 'Automatic',
+    detectSource_auto_hint:
+      'Sub stream, falling back to the main stream if the sub stream stops delivering frames. Fits almost every camera.',
+    detectSource_sub: 'Sub stream only',
+    detectSource_sub_hint:
+      'Cheapest option. If the sub stream disappears, detection for this camera stops instead of switching to the heavy stream.',
+    detectSource_main: 'Main stream only',
+    detectSource_main_hint:
+      'Maximum detail: for scenes where objects are too small on the sub stream. Noticeably more CPU and memory.',
     plateSourceTitle: 'Who reads the plate',
     plateSourceHint:
       'OpenIPC cameras on the Ultimate firmware read plates on their own NPU, leaving the server GPU free. On other cameras our server does the reading.',

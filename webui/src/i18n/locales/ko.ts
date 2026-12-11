@@ -1293,6 +1293,18 @@ export default {
     detectFaceHint: '얼굴 인식 (모델 필요)',
     detectPlate: '번호판',
     detectPlateHint: '차량 번호판 인식 (모델 필요)',
+    detectSourceTitle: '감지에 사용할 스트림',
+    detectSourceHint:
+      '탐지는 보통 서브 스트림으로 동작합니다. CPU와 메모리 비용이 훨씬 적습니다. 객체가 작은 장면(먼 담장, 번호판)에는 메인 스트림이 필요합니다.',
+    detectSource_auto: '자동',
+    detectSource_auto_hint:
+      '서브 스트림을 쓰고, 프레임이 오지 않으면 메인 스트림으로 전환합니다. 대부분의 카메라에 적합합니다.',
+    detectSource_sub: '서브 스트림만',
+    detectSource_sub_hint:
+      '가장 경제적입니다. 서브 스트림이 끊기면 무거운 스트림으로 전환하지 않고 탐지를 멈춥니다.',
+    detectSource_main: '메인 스트림만',
+    detectSource_main_hint:
+      '최대한의 세부 정보. 서브 스트림에서 객체를 구분할 수 없을 때 사용합니다. CPU와 메모리 비용이 큽니다.',
 
     objectClasses: '객체 클래스',
     classPerson: '사람',

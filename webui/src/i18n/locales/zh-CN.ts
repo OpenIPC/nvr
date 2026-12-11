@@ -1275,6 +1275,16 @@ export default {
     detectPlate: '车牌',
     detectPlateHint: '车牌识别（需要模型）',
 
+    detectSourceTitle: '检测使用哪个码流',
+    detectSourceHint:
+      '检测通常使用子码流，对 CPU 和内存的消耗小得多。当画面中的目标较小（远处围栏、车牌）时需要主码流。',
+    detectSource_auto: '自动',
+    detectSource_auto_hint: '使用子码流，取不到画面时切换到主码流。适合几乎所有摄像头。',
+    detectSource_sub: '仅子码流',
+    detectSource_sub_hint: '最省资源。子码流中断时该摄像头的检测会停止，而不是切换到开销更大的主码流。',
+    detectSource_main: '仅主码流',
+    detectSource_main_hint: '细节最多，适用于子码流上看不清目标的场景。CPU 和内存开销明显更大。',
+
     objectClasses: '目标类别',
     classPerson: '人',
     classBicycle: '自行车',

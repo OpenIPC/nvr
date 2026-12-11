@@ -3124,6 +3124,9 @@ export type LineDirection = 'both' | 'forward' | 'backward'
  */
 export type PlateSource = 'off' | 'server' | 'camera' | 'both'
 
+/** Из какого потока камеры брать кадры для детекции. */
+export type DetectSource = 'auto' | 'sub' | 'main'
+
 export interface DetectionSettings {
   camera_id: string
   enabled: boolean
@@ -3154,6 +3157,14 @@ export interface DetectionSettings {
    * серверное чтение только дублирует работу, и его выключают.
    */
   plate_source: PlateSource
+  /**
+   * Из какого потока камеры брать кадры для детекции.
+   *
+   * auto — субпоток, а если он отваливается, основной; sub — только
+   * субпоток (дешевле всего); main — только основной (когда на субпотоке
+   * объекты мелкие и их не разобрать).
+   */
+  detect_source: DetectSource
 
   // Фильтры точности: отсекают ложные срабатывания детектора.
   // min_object_area — минимальная площадь объекта в долях от площади кадра.
