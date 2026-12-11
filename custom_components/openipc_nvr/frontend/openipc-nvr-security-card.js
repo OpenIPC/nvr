@@ -385,6 +385,26 @@ class OpenIpcNvrSecurityCard extends HTMLElement {
     </div>`;
   }
 
+  /**
+   * Предупреждение о том, что выбранный источник не примет ключи датчиков.
+   *
+   * У источника может быть заполнен список разрешённых ключей (у реле —
+   * один-два конкретных). Сигнал датчика приходит с ключом вида
+   * `binary_sensor.xxx=on`, и такой источник ответит отказом. Сервер
+   * пишет об этом в свой журнал, а человек видит только тишину — поэтому
+   * предупреждаем заранее, прямо в карточке.
+   */
+  _sourceWarning() {
+    const sources = this._security?.sources || [];
+    const src = sources.find((s) => s.code === this._source);
+    if (!src) return "";
+    const keys = Array.isArray(src.keys) ? src.keys : [];
+    if (!keys.length) return "";
+    return `<div class="warn">Источник «${this._esc(src.name || src.code)}»
+      принимает только ключи ${this._esc(keys.join(", "))} — сигналы датчиков
+      будут отклонены. Выберите источник без ограничений (пустой список ключей).</div>`;
+  }
+
   _renderSensors() {
     const sources = this._security?.sources || [];
     const selected = this._selected;
@@ -412,6 +432,7 @@ class OpenIpcNvrSecurityCard extends HTMLElement {
         ${this._dirty ? `<button class="primary" data-act="save">Сохранить</button>` : ""}
       </div>
       ${picker}
+      ${this._sourceWarning()}
       <div class="sub" style="margin-top:8px">
         Сигналы срабатывают как внешние события сервера: запись клипа и правила охраны.
         ${sources.length ? "" : "Источников сигналов на сервере нет — создайте их в разделе «Охрана»."}
@@ -422,12 +443,13 @@ class OpenIpcNvrSecurityCard extends HTMLElement {
   _renderPicker() {
     const sources = this._security?.sources || [];
     const options = sources
-      .map(
-        (s) =>
-          `<option value="${this._esc(s.code)}" ${
-            s.code === this._source ? "selected" : ""
-          }>${this._esc(s.name || s.code)}</option>`,
-      )
+      .map((s) => {
+        const keys = Array.isArray(s.keys) ? s.keys : [];
+        const mark = keys.length ? " — только свои ключи" : "";
+        return `<option value="${this._esc(s.code)}" ${
+          s.code === this._source ? "selected" : ""
+        }>${this._esc(s.name || s.code)}${mark}</option>`;
+      })
       .join("");
 
     const rows = this._entityList()

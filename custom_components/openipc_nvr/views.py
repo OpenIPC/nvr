@@ -180,6 +180,11 @@ class NvrSecurityView(HomeAssistantView):
                     {
                         "code": s.get("code"),
                         "name": s.get("name") or s.get("code"),
+                        # Список разрешённых ключей отдаём карточке: у
+                        # источника с заполненным списком сигнал датчика
+                        # будет отклонён, и без этой подсказки человек
+                        # узнает об этом только по тишине в уведомлениях.
+                        "keys": list(s.get("keys") or []),
                     }
                     for s in sources
                 ],

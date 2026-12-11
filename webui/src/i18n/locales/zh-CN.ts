@@ -1912,6 +1912,7 @@ export default {
       face: '人脸',
       line: '越线',
       acs: '门禁（ACS）',
+      external: '外部信号',
       audio: '声音',
     },
 

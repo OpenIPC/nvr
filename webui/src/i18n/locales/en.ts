@@ -2098,6 +2098,7 @@ export default {
       face: 'Faces',
       line: 'Line crossing',
       acs: 'Access (ACS)',
+      external: 'External signals',
       audio: 'Sounds',
     },
 

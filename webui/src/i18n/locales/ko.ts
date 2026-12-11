@@ -1944,6 +1944,7 @@ export default {
       face: '얼굴',
       line: '선 통과',
       acs: '출입(ACS)',
+      external: '외부 신호',
       audio: '소리',
     },
 

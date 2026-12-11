@@ -104,6 +104,12 @@ func (h *TriggerHandler) Signal(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.svc.Accept(r.Context(), source, in)
 	if err != nil {
+		// Отказ пишем в журнал сервера, а не только в ответ. Отправитель —
+		// чужая система, её журнал оператор не смотрит: без этой строки
+		// «сигнал не дошёл» выглядит как «сигнала не было», и причину
+		// (ключ не разрешён для источника) искать негде.
+		log.Warn().Err(err).Str("source", source).Str("key", in.Key).
+			Msg("сигнал с учётной записью отклонён")
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
