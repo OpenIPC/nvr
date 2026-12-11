@@ -4431,3 +4431,22 @@ export const securityRulesAPI = {
     api.put<SecurityRule>(`/security/rules/${id}`, rule),
   remove: (id: string) => api.delete(`/security/rules/${id}`),
 }
+
+export interface SecuritySchedule {
+  id: string
+  mode_code: string
+  weekdays: number[]
+  start_time: string
+  end_time: string
+  except_dates: string[]
+  priority: number
+  active: boolean
+  created_at: string
+}
+
+export const securitySchedulesAPI = {
+  list: () => api.get<{ schedules: SecuritySchedule[] }>('/security/schedules'),
+  save: (id: string, s: Omit<SecuritySchedule, 'id' | 'created_at'>) =>
+    api.put<SecuritySchedule>(`/security/schedules/${id || 'new'}`, s),
+  remove: (id: string) => api.delete(`/security/schedules/${id}`),
+}

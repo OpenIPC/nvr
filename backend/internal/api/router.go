@@ -134,6 +134,8 @@ type RouterConfig struct {
 	TriggerSvc *service.TriggerService
 	// SecurityRules — правила охраны: условие → действия.
 	SecurityRules *service.SecurityRuleEngine
+	// SecuritySchedules — расписание переключения режимов по времени.
+	SecuritySchedules *service.SecurityScheduler
 	// HealthSvc собирает показатели здоровья камер OpenIPC (Majestic)
 	HealthSvc *service.CameraHealthService
 	// SettingsSvc меняет настройки камеры через HTTP API вместо SSH
@@ -350,6 +352,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	triggerH := handlers.NewTriggerHandler(cfg.TriggerSvc)
 	// Правила охраны: что делать при событии в зоне.
 	securityRulesH := handlers.NewSecurityRulesHandler(cfg.SecurityRules)
+	securitySchedulesH := handlers.NewSecuritySchedulesHandler(cfg.SecuritySchedules)
 
 	// Проверка доступа к объектам — одна на все обработчики, которые
 	// показывают камеру, её поток, её записи или контроллер СКУД.
@@ -1043,6 +1046,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/security/rules", securityRulesH.List)
 			r.Put("/security/rules/{id}", securityRulesH.Save)
 			r.Delete("/security/rules/{id}", securityRulesH.Delete)
+
+			r.Get("/security/schedules", securitySchedulesH.List)
+			r.Put("/security/schedules/{id}", securitySchedulesH.Save)
+			r.Delete("/security/schedules/{id}", securitySchedulesH.Delete)
 
 			// СКУД
 			r.Get("/acs/controllers", acsH.ListControllers)

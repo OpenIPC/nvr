@@ -1028,6 +1028,25 @@ export default {
     ruleDeleted: '규칙이 삭제되었습니다',
     ruleDeleteConfirm: '«{{name}}» 규칙을 삭제할까요?',
     ruleNameRequired: '규칙 이름을 입력하세요',
+
+    schedulesTitle: '일정',
+    schedulesHint: '지정한 시간에 모드가 자동으로 전환됩니다. 자정을 넘는 구간(22:00–07:00)은 시작한 요일 기준입니다. 금요일 22:00은 토요일 07:00까지 포함합니다. 활성 구간이 없으면 모드는 그대로 두므로 수동 전환이 유지됩니다.',
+    schedulesEmpty: '일정이 없습니다. 모드는 수동으로만 전환됩니다.',
+    addSchedule: '구간 추가',
+    scheduleSaved: '구간이 저장되었습니다',
+    scheduleFailed: '구간을 저장하지 못했습니다',
+    scheduleDeleted: '구간이 삭제되었습니다',
+    scheduleDeleteConfirm: '{{time}} 구간을 삭제할까요?',
+    scheduleModeRequired: '모드를 선택하세요',
+    scheduleFrom: '부터',
+    scheduleTo: '까지',
+    schedulePriority: '우선순위',
+    scheduleExcept: '제외',
+    scheduleActive: '구간 사용',
+    everyDay: '매일',
+    weekday: {
+      mon: '월', tue: '화', wed: '수', thu: '목', fri: '금', sat: '토', sun: '일',
+    },
   },
 
   watchTasksPage: {

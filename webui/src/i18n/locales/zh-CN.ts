@@ -1012,6 +1012,25 @@ export default {
     ruleDeleted: '规则已删除',
     ruleDeleteConfirm: '删除规则“{{name}}”？',
     ruleNameRequired: '请输入规则名称',
+
+    schedulesTitle: '时间表',
+    schedulesHint: '模式会在指定时间自动切换。跨越午夜的时间段（22:00–07:00）按开始那天计算：周五 22:00 也包含周六到 07:00。若没有生效的时间段，模式保持不变，手动切换不会被覆盖。',
+    schedulesEmpty: '时间表为空：模式只能手动切换。',
+    addSchedule: '添加时间段',
+    scheduleSaved: '时间段已保存',
+    scheduleFailed: '无法保存时间段',
+    scheduleDeleted: '时间段已删除',
+    scheduleDeleteConfirm: '删除时间段 {{time}}？',
+    scheduleModeRequired: '请选择模式',
+    scheduleFrom: '从',
+    scheduleTo: '到',
+    schedulePriority: '优先级',
+    scheduleExcept: '除外',
+    scheduleActive: '时间段已启用',
+    everyDay: '每天',
+    weekday: {
+      mon: '周一', tue: '周二', wed: '周三', thu: '周四', fri: '周五', sat: '周六', sun: '周日',
+    },
   },
 
   watchTasksPage: {

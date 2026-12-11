@@ -1142,6 +1142,25 @@ export default {
     ruleDeleted: 'Rule deleted',
     ruleDeleteConfirm: 'Delete rule «{{name}}»?',
     ruleNameRequired: 'Enter a rule name',
+
+    schedulesTitle: 'Schedule',
+    schedulesHint: 'The mode switches by itself at the given time. An interval crossing midnight (22:00–07:00) is counted from its start day: Friday 22:00 also covers Saturday until 07:00. When no interval is active the mode is left alone, so a manual switch survives.',
+    schedulesEmpty: 'No schedule yet: the mode switches manually only.',
+    addSchedule: 'Add interval',
+    scheduleSaved: 'Interval saved',
+    scheduleFailed: 'Could not save the interval',
+    scheduleDeleted: 'Interval deleted',
+    scheduleDeleteConfirm: 'Delete the {{time}} interval?',
+    scheduleModeRequired: 'Select a mode',
+    scheduleFrom: 'from',
+    scheduleTo: 'to',
+    schedulePriority: 'Priority',
+    scheduleExcept: 'except',
+    scheduleActive: 'Interval enabled',
+    everyDay: 'every day',
+    weekday: {
+      mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun',
+    },
   },
 
   watchTasksPage: {

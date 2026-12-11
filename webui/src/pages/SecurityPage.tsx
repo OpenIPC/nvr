@@ -4,9 +4,9 @@ import {
   ShieldCheck, ShieldOff, ShieldAlert, Plus, Trash2, Loader2, Save, Camera,
 } from 'lucide-react'
 import {
-  camerasAPI, securityAPI, securityRulesAPI, triggersAPI,
+  camerasAPI, securityAPI, securityRulesAPI, securitySchedulesAPI, triggersAPI,
   type Camera as CameraInfo, type SecurityMode, type SecurityOverview, type SecurityRule,
-  type SecurityZone, type TriggerSource,
+  type SecuritySchedule, type SecurityZone, type TriggerSource,
 } from '../api/client'
 import { useToast } from '../context/ToastContext'
 import { usePermissions } from '../context/PermissionsContext'
@@ -383,6 +383,9 @@ export default function SecurityPage() {
           </div>
         </div>
       )}
+
+      {/* Расписание: автоматическое переключение режима по времени */}
+      <SchedulesCard modes={data?.modes ?? []} canManage={canManage} />
 
       {/* Правила: условие события → действия */}
       <RulesCard
@@ -988,6 +991,245 @@ function RulesCard({ modes, zones, cameras, canManage }: {
             <input type="checkbox" checked={draft.active}
               onChange={(e) => setDraft({ ...draft, active: e.target.checked })} />
             {t('securityPage.triggerActive')}
+          </label>
+
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => void save()}>
+              {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
+              {t('securityPage.save')}
+            </button>
+            <button className="btn btn-outline btn-sm" onClick={() => setDraft(null)}>
+              {t('securityPage.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Расписание: когда какой режим включается.
+ *
+ * Интервал через полночь (22:00 → 07:00) — штатный случай, а не ошибка:
+ * день недели считается по дню начала интервала. Поэтому в подсказке так
+ * и написано — иначе ночную охрану пытаются задать двумя строками.
+ */
+function SchedulesCard({ modes, canManage }: { modes: SecurityMode[]; canManage: boolean }) {
+  const { t } = useTranslation()
+  const { success, error } = useToast()
+  const [items, setItems] = useState<SecuritySchedule[]>([])
+  const [draft, setDraft] = useState<SecuritySchedule | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const res = await securitySchedulesAPI.list()
+      setItems(res.data.schedules ?? [])
+    } catch {
+      // Раздел необязательный: без расписания режим переключают руками.
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  // Дни недели в том же порядке, что и в Go: 0 = воскресенье.
+  const days = [
+    { n: 1, key: 'mon' }, { n: 2, key: 'tue' }, { n: 3, key: 'wed' },
+    { n: 4, key: 'thu' }, { n: 5, key: 'fri' }, { n: 6, key: 'sat' },
+    { n: 0, key: 'sun' },
+  ]
+
+  const empty = (): SecuritySchedule => ({
+    id: '', mode_code: modes.find((m) => m.code === 'perimeter')?.code
+      || modes[0]?.code || '',
+    weekdays: [1, 2, 3, 4, 5, 6, 0],
+    start_time: '22:00', end_time: '07:00',
+    except_dates: [], priority: 0, active: true, created_at: '',
+  })
+
+  const save = async () => {
+    if (!draft) return
+    if (!draft.mode_code) {
+      error(t('securityPage.scheduleModeRequired'))
+      return
+    }
+    setBusy(true)
+    try {
+      await securitySchedulesAPI.save(draft.id, {
+        mode_code: draft.mode_code,
+        weekdays: draft.weekdays,
+        start_time: draft.start_time,
+        end_time: draft.end_time,
+        except_dates: draft.except_dates,
+        priority: draft.priority,
+        active: draft.active,
+      })
+      setDraft(null)
+      await load()
+      success(t('securityPage.scheduleSaved'))
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('securityPage.scheduleFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (s: SecuritySchedule) => {
+    if (!window.confirm(t('securityPage.scheduleDeleteConfirm', {
+      time: `${s.start_time}–${s.end_time}`,
+    }))) return
+    try {
+      await securitySchedulesAPI.remove(s.id)
+      await load()
+      success(t('securityPage.scheduleDeleted'))
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('securityPage.scheduleFailed'))
+    }
+  }
+
+  const modeName = (code: string) => modes.find((m) => m.code === code)?.name || code
+  const dayLabel = (n: number) => t(`securityPage.weekday.${days.find((d) => d.n === n)?.key || 'mon'}`)
+
+  return (
+    <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+        <div>
+          <h4 style={{ fontSize: 14, fontWeight: 600 }}>{t('securityPage.schedulesTitle')}</h4>
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+            {t('securityPage.schedulesHint')}
+          </div>
+        </div>
+        {canManage && (
+          <button className="btn btn-outline btn-sm" onClick={() => setDraft(empty())}>
+            <Plus size={14} />
+            {t('securityPage.addSchedule')}
+          </button>
+        )}
+      </div>
+
+      {items.length === 0 ? (
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          {t('securityPage.schedulesEmpty')}
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {items.map((s) => (
+            <div
+              key={s.id}
+              style={{
+                display: 'flex', justifyContent: 'space-between', gap: 10,
+                alignItems: 'center', flexWrap: 'wrap',
+                border: '1px solid var(--border)', borderRadius: 8, padding: 10,
+                opacity: s.active ? 1 : 0.55,
+              }}
+            >
+              <div>
+                <strong style={{ fontSize: 14 }}>
+                  {s.start_time}–{s.end_time} · {modeName(s.mode_code)}
+                </strong>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                  {s.weekdays.length === 7
+                    ? t('securityPage.everyDay')
+                    : s.weekdays.map(dayLabel).join(', ')}
+                  {s.priority !== 0 ? ` · ${t('securityPage.schedulePriority')} ${s.priority}` : ''}
+                  {s.except_dates.length > 0
+                    ? ` · ${t('securityPage.scheduleExcept')}: ${s.except_dates.join(', ')}`
+                    : ''}
+                </div>
+              </div>
+              {canManage && (
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button className="btn btn-outline btn-sm" onClick={() => setDraft(s)}>
+                    <Save size={13} />
+                    {t('securityPage.edit')}
+                  </button>
+                  <button
+                    className="btn btn-outline btn-sm"
+                    style={{ color: 'var(--danger)' }}
+                    onClick={() => void remove(s)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {draft && (
+        <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <select
+            className="input"
+            value={draft.mode_code}
+            onChange={(e) => setDraft({ ...draft, mode_code: e.target.value })}
+          >
+            {modes.map((m) => (
+              <option key={m.code} value={m.code}>{m.name}</option>
+            ))}
+          </select>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              {t('securityPage.scheduleFrom')}
+              <input
+                className="input"
+                type="time"
+                value={draft.start_time}
+                onChange={(e) => setDraft({ ...draft, start_time: e.target.value })}
+              />
+            </label>
+            <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              {t('securityPage.scheduleTo')}
+              <input
+                className="input"
+                type="time"
+                value={draft.end_time}
+                onChange={(e) => setDraft({ ...draft, end_time: e.target.value })}
+              />
+            </label>
+            <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              {t('securityPage.schedulePriority')}
+              <input
+                className="input"
+                type="number"
+                value={draft.priority}
+                onChange={(e) => setDraft({ ...draft, priority: Number(e.target.value) || 0 })}
+              />
+            </label>
+          </div>
+
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {days.map((d) => {
+              const on = draft.weekdays.includes(d.n)
+              return (
+                <button
+                  key={d.n}
+                  className={`btn btn-sm ${on ? 'btn-primary' : 'btn-outline'}`}
+                  style={{ fontSize: 12 }}
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      weekdays: on
+                        ? draft.weekdays.filter((x) => x !== d.n)
+                        : [...draft.weekdays, d.n].sort((a, b) => a - b),
+                    })
+                  }
+                >
+                  {t(`securityPage.weekday.${d.key}`)}
+                </button>
+              )
+            })}
+          </div>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+            <input
+              type="checkbox"
+              checked={draft.active}
+              onChange={(e) => setDraft({ ...draft, active: e.target.checked })}
+            />
+            {t('securityPage.scheduleActive')}
           </label>
 
           <div style={{ display: 'flex', gap: 8 }}>

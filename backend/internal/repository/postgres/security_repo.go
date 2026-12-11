@@ -339,3 +339,111 @@ func (r *SecurityRepo) Log(ctx context.Context, limit int) ([]domain.SecurityMod
 	}
 	return out, rows.Err()
 }
+
+// Schedules возвращает интервалы расписания: активные первыми, по приоритету.
+func (r *SecurityRepo) Schedules(ctx context.Context) ([]domain.SecuritySchedule, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id, mode_code, weekdays, to_char(start_time, 'HH24:MI'),
+		       to_char(end_time, 'HH24:MI'), priority, active, created_at,
+		       COALESCE((SELECT array_agg(to_char(d, 'YYYY-MM-DD'))
+		                 FROM unnest(except_dates) AS d), '{}')
+		FROM security_schedules
+		ORDER BY active DESC, priority DESC, start_time`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.SecuritySchedule, 0, 8)
+	for rows.Next() {
+		var s domain.SecuritySchedule
+		var dates []string
+		if err := rows.Scan(&s.ID, &s.ModeCode, &s.Weekdays, &s.StartTime,
+			&s.EndTime, &s.Priority, &s.Active, &s.CreatedAt,
+			&dates); err != nil {
+			return nil, err
+		}
+		s.ExceptDates = dates
+		if s.ExceptDates == nil {
+			s.ExceptDates = []string{}
+		}
+		if s.Weekdays == nil {
+			s.Weekdays = []int{}
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// UpsertSchedule создаёт или обновляет интервал расписания.
+func (r *SecurityRepo) UpsertSchedule(ctx context.Context, id uuid.UUID, req domain.SecurityScheduleRequest, startTime, endTime string) (domain.SecuritySchedule, error) {
+	weekdays := req.Weekdays
+	if weekdays == nil {
+		weekdays = []int{}
+	}
+	dates := req.ExceptDates
+	if dates == nil {
+		dates = []string{}
+	}
+	active := true
+	if req.Active != nil {
+		active = *req.Active
+	}
+
+	if id == uuid.Nil {
+		err := r.db.QueryRow(ctx, `
+			INSERT INTO security_schedules
+				(mode_code, weekdays, start_time, end_time, except_dates,
+				 priority, active)
+			VALUES ($1, $2, $3::time, $4::time, $5::date[], $6, $7)
+			RETURNING id`,
+			req.ModeCode, weekdays, startTime, endTime, dates,
+			req.Priority, active).Scan(&id)
+		if err != nil {
+			return domain.SecuritySchedule{}, err
+		}
+	} else {
+		if _, err := r.db.Exec(ctx, `
+			UPDATE security_schedules
+			SET mode_code = $2, weekdays = $3, start_time = $4::time,
+			    end_time = $5::time, except_dates = $6::date[],
+			    priority = $7, active = $8
+			WHERE id = $1`,
+			id, req.ModeCode, weekdays, startTime, endTime, dates,
+			req.Priority, active); err != nil {
+			return domain.SecuritySchedule{}, err
+		}
+	}
+
+	return r.scheduleByID(ctx, id)
+}
+
+func (r *SecurityRepo) scheduleByID(ctx context.Context, id uuid.UUID) (domain.SecuritySchedule, error) {
+	var s domain.SecuritySchedule
+	var dates []string
+	err := r.db.QueryRow(ctx, `
+		SELECT id, mode_code, weekdays, to_char(start_time, 'HH24:MI'),
+		       to_char(end_time, 'HH24:MI'), priority, active, created_at,
+		       COALESCE((SELECT array_agg(to_char(d, 'YYYY-MM-DD'))
+		                 FROM unnest(except_dates) AS d), '{}')
+		FROM security_schedules WHERE id = $1`, id).
+		Scan(&s.ID, &s.ModeCode, &s.Weekdays, &s.StartTime, &s.EndTime,
+			&s.Priority, &s.Active, &s.CreatedAt, &dates)
+	if err != nil {
+		return domain.SecuritySchedule{}, err
+	}
+	s.ExceptDates = dates
+	if s.ExceptDates == nil {
+		s.ExceptDates = []string{}
+	}
+	if s.Weekdays == nil {
+		s.Weekdays = []int{}
+	}
+	return s, nil
+}
+
+// DeleteSchedule удаляет интервал.
+func (r *SecurityRepo) DeleteSchedule(ctx context.Context, id uuid.UUID) error {
+	_, err := r.db.Exec(ctx, `DELETE FROM security_schedules WHERE id = $1`, id)
+	return err
+}

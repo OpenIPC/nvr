@@ -1033,6 +1033,15 @@ func main() {
 		detSubscriber.WithSecurity(securityRules)
 	}
 
+	// Расписание охраны: включает режим по времени суток.
+	//
+	// Отдельная горутина на минуту, а не разовое переключение: сервер
+	// может быть выключен в момент смены режима, а после включения режим
+	// обязан соответствовать текущему времени, а не тому, что остался
+	// в базе с вечера.
+	securityScheduler := service.NewSecurityScheduler(postgres.NewSecurityRepo(db), securitySvc)
+	go securityScheduler.Run(context.Background())
+
 	// Описания событий зрячей моделью. Очередь и фоновый обработчик живут
 	// в пакете caption: событие не должно ждать видеокарту, а при пике
 	// лишние подписи лучше потерять, чем задержать детекцию.
@@ -1145,34 +1154,35 @@ func main() {
 		WGManager:        wgManager,
 		DB:               db,
 		// nil допустим: тогда поиск по описанию отвечает «модель недоступна».
-		Embedder:         embedder,
-		FaceEmbedder:     faceEmbedder,
-		TelegramSpeaker:  tgSpeaker,
-		TelegramBot:      tgBot,
-		LLM:              llmClient,
-		SavedSearchSvc:   savedSearchSvc,
-		WatchSvc:         watchSvc,
-		Go2rtcAPI:        cfg.Go2rtcAPI,
-		Go2rtcPublicHost: cfg.Go2rtcPublicHost,
-		Scanner:          scanner,
-		VideoRepo:        videoRepo,
-		StorageSvc:       storageSvc,
-		RetentionSvc:     retentionSvc,
-		AudioSvc:         audioSvc,
-		SpeakSvc:         speakSvc,
-		SecuritySvc:      securitySvc,
-		TriggerSvc:       triggerSvc,
-		SecurityRules:    securityRules,
-		HealthSvc:        healthSvc,
-		SettingsSvc:      settingsSvc,
-		PreviewSvc:       previewSvc,
-		ExternalRTSPSvc:  externalRTSPSvc,
-		LogsSvc:          logSvc,
-		SyslogSrv:        syslogSrv,
-		MajesticSvc:      majesticSvc,
-		MajesticSettings: majesticSettings,
-		SchemaSettings:   schemaSettingsSvc,
-		ImageProfile:     imageProfileSvc,
+		Embedder:          embedder,
+		FaceEmbedder:      faceEmbedder,
+		TelegramSpeaker:   tgSpeaker,
+		TelegramBot:       tgBot,
+		LLM:               llmClient,
+		SavedSearchSvc:    savedSearchSvc,
+		WatchSvc:          watchSvc,
+		Go2rtcAPI:         cfg.Go2rtcAPI,
+		Go2rtcPublicHost:  cfg.Go2rtcPublicHost,
+		Scanner:           scanner,
+		VideoRepo:         videoRepo,
+		StorageSvc:        storageSvc,
+		RetentionSvc:      retentionSvc,
+		AudioSvc:          audioSvc,
+		SpeakSvc:          speakSvc,
+		SecuritySvc:       securitySvc,
+		TriggerSvc:        triggerSvc,
+		SecurityRules:     securityRules,
+		SecuritySchedules: securityScheduler,
+		HealthSvc:         healthSvc,
+		SettingsSvc:       settingsSvc,
+		PreviewSvc:        previewSvc,
+		ExternalRTSPSvc:   externalRTSPSvc,
+		LogsSvc:           logSvc,
+		SyslogSrv:         syslogSrv,
+		MajesticSvc:       majesticSvc,
+		MajesticSettings:  majesticSettings,
+		SchemaSettings:    schemaSettingsSvc,
+		ImageProfile:      imageProfileSvc,
 		// Сервис создан выше — по нему работает страница уведомлений:
 		// проверка связи и журнал отправок.
 		Notifier:   notifier,

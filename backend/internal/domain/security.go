@@ -196,3 +196,31 @@ type SecurityWebhookAction struct {
 	// Event — тип события для подписчиков, например security.alarm.
 	Event string `json:"event,omitempty"`
 }
+
+// SecuritySchedule — интервал расписания: какой режим включать и когда.
+type SecuritySchedule struct {
+	ID       uuid.UUID `json:"id"`
+	ModeCode string    `json:"mode_code"`
+	// Weekdays — дни недели, 0 = воскресенье … 6 = суббота.
+	Weekdays []int `json:"weekdays"`
+	// StartTime и EndTime — время в формате "HH:MM". Интервал через полночь
+	// (22:00 → 06:00) — штатный случай, а не ошибка ввода.
+	StartTime string `json:"start_time"`
+	EndTime   string `json:"end_time"`
+	// ExceptDates — дни, когда расписание не работает: "2026-12-31".
+	ExceptDates []string  `json:"except_dates"`
+	Priority    int       `json:"priority"`
+	Active      bool      `json:"active"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// SecurityScheduleRequest — создание и правка интервала.
+type SecurityScheduleRequest struct {
+	ModeCode    string   `json:"mode_code"`
+	Weekdays    []int    `json:"weekdays"`
+	StartTime   string   `json:"start_time"`
+	EndTime     string   `json:"end_time"`
+	ExceptDates []string `json:"except_dates"`
+	Priority    int      `json:"priority"`
+	Active      *bool    `json:"active,omitempty"`
+}
