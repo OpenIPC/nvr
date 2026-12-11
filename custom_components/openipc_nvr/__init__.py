@@ -13,14 +13,24 @@ from __future__ import annotations
 import logging
 
 import aiohttp
+import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNAME
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import NvrApiClient, NvrAuthError, NvrConnectionError
-from .const import DEFAULT_PORT, DOMAIN, PLATFORMS
+from .const import (
+    DEFAULT_PORT,
+    DOMAIN,
+    PLATFORMS,
+    SERVICE_SET_FORWARDED_SENSORS,
+    SERVICE_SET_SECURITY_MODE,
+)
 from .coordinator import NvrCoordinator
+from .forwarding import SensorForwarder
 from .frontend import async_setup_frontend
 from .snapshot import async_setup_snapshot_webhook
 from .webhook import WebhookRegistration, async_setup_webhook
@@ -170,9 +180,20 @@ def _first_coordinator(hass: HomeAssistant) -> NvrCoordinator | None:
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
-    """Регистрирует службы интеграции (однократно)."""
-    if hass.services.has_service(DOMAIN, SERVICE_SET_SECURITY_MODE):
-        return
+    """Регистрирует службы интеграции.
+
+    Каждая служба проверяется отдельно: общая проверка «хоть одна уже есть»
+    оставила бы вторую незарегистрированной, если первая осталась от
+    прежней загрузки компонента.
+    """
+    if not hass.services.has_service(DOMAIN, SERVICE_SET_SECURITY_MODE):
+        _register_security_mode_service(hass)
+    if not hass.services.has_service(DOMAIN, SERVICE_SET_FORWARDED_SENSORS):
+        _register_forwarded_sensors_service(hass)
+
+
+def _register_security_mode_service(hass: HomeAssistant) -> None:
+    """Служба переключения режима охраны."""
 
     async def _set_security_mode(call: ServiceCall) -> None:
         coordinator = _first_coordinator(hass)
@@ -199,6 +220,10 @@ def _async_register_services(hass: HomeAssistant) -> None:
         _set_security_mode,
         schema=SERVICE_SET_SECURITY_MODE_SCHEMA,
     )
+
+
+def _register_forwarded_sensors_service(hass: HomeAssistant) -> None:
+    """Служба выбора датчиков для пересылки в сервер."""
 
     async def _set_forwarded_sensors(call: ServiceCall) -> None:
         coordinator = _first_coordinator(hass)
