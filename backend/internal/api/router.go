@@ -1051,6 +1051,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Put("/security/schedules/{id}", securitySchedulesH.Save)
 			r.Delete("/security/schedules/{id}", securitySchedulesH.Delete)
 
+			// Сигнал от системы с учётной записью (Home Assistant и
+			// подобные): тот же путь, что у публичного /hooks, но без
+			// секрета в конфигурации чужой системы.
+			r.Post("/security/signals/{source}", triggerH.Signal)
+
 			// СКУД
 			r.Get("/acs/controllers", acsH.ListControllers)
 			r.Post("/acs/controllers", acsH.CreateController)

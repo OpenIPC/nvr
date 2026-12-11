@@ -68,6 +68,10 @@ var routeRules = []Rule{
 	// администратор: ошибка в зоне периметра оставит часть объекта без
 	// охраны, и заметить это можно только ночью.
 	{Prefix: "/api/v1/security/mode", Method: http.MethodPost, Perm: domain.PermSecurityControl},
+	// Сигнал из системы с учётной записью — действие, как и переключение
+	// режима: диспетчер может отправить «открылись ворота» от интеграции,
+	// а наблюдатель — нет.
+	{Prefix: "/api/v1/security/signals", Method: http.MethodPost, Perm: domain.PermSecurityControl},
 	{Prefix: "/api/v1/security", Method: http.MethodGet, Perm: domain.PermSecurityView},
 	{Prefix: "/api/v1/security", Perm: domain.PermSecurityManage},
 
