@@ -49,6 +49,11 @@ type SecurityRuleEngine struct {
 	// событие прохода.
 	grantsMu sync.Mutex
 	grants   map[string]time.Time
+	// recent — ключи уже отработанных событий: одно физическое событие
+	// рассылается по всем камерам источника, и правило не должно
+	// срабатывать столько раз, сколько камер.
+	recentMu sync.Mutex
+	recent   map[string]time.Time
 }
 
 // doorGrantWindow — сколько секунд после прохода открытие двери считается
@@ -63,6 +68,7 @@ func NewSecurityRuleEngine(db *pgxpool.Pool, security *SecurityService) *Securit
 		security:  security,
 		cooldowns: make(map[string]time.Time),
 		grants:    make(map[string]time.Time),
+		recent:    make(map[string]time.Time),
 	}
 }
 
@@ -348,6 +354,12 @@ func (e *SecurityRuleEngine) observe(ctx context.Context, ev ruleEvent) {
 		if !e.cooldownAllows(rule, ev.CameraID) {
 			continue
 		}
+		// Один внешний сигнал создаёт событие на каждой камере источника.
+		// Без этой проверки правило, говорящее сразу на нескольких
+		// динамиках, повторяло бы фразу столько раз, сколько камер.
+		if !e.notSameEventTwice(rule, ev) {
+			continue
+		}
 		e.markCooldown(rule, ev.CameraID)
 		e.apply(ctx, rule, ev)
 		log.Info().Str("rule", rule.Name).Str("camera", ev.CameraName).
@@ -529,6 +541,39 @@ func acsTriggerDetail(ev domain.ACSEvent) string {
 	return ev.EventType + " (" + ev.CardNumber + ")"
 }
 
+// sameEventWindow — сколько живёт отметка «это событие уже отработано».
+//
+// Секунда с небольшим: события одного сигнала создаются в одном цикле и
+// различаются только камерой, а настоящее повторное срабатывание приходит
+// позже и с другим временем.
+const sameEventWindow = 3 * time.Second
+
+// notSameEventTwice сообщает, не отрабатывало ли правило это же событие.
+//
+// Ключ — правило, тип и подробность срабатывания, время с точностью до
+// секунды. Камера в ключ не входит намеренно: одно открытие ворот даёт
+// по событию на каждой камере источника, и это одно событие, а не два.
+func (e *SecurityRuleEngine) notSameEventTwice(rule domain.SecurityRule, ev ruleEvent) bool {
+	key := rule.ID.String() + "|" + ev.TriggerType + "|" + ev.TriggerDetail + "|" +
+		ev.Time.Truncate(time.Second).Format(time.RFC3339)
+	now := time.Now()
+
+	e.recentMu.Lock()
+	defer e.recentMu.Unlock()
+
+	// Чистим старые отметки заодно: карта иначе растёт с каждым событием.
+	for k, at := range e.recent {
+		if now.Sub(at) > sameEventWindow {
+			delete(e.recent, k)
+		}
+	}
+	if at, ok := e.recent[key]; ok && now.Sub(at) <= sameEventWindow {
+		return false
+	}
+	e.recent[key] = now
+	return true
+}
+
 func (e *SecurityRuleEngine) cooldownAllows(rule domain.SecurityRule, cameraID uuid.UUID) bool {
 	if rule.CooldownSec <= 0 {
 		return true
@@ -577,20 +622,24 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 	}
 
 	if act.Speak != nil && e.speak != nil && act.Speak.Text != "" {
-		// Без камеры говорить некуда: у события доступа её может не быть
-		// вовсе, а озвучка без адресата — лишняя запись в журнал.
-		if ev.CameraID != uuid.Nil {
-			text := RenderSpeakText(act.Speak.Text, map[string]string{
-				"camera": ev.CameraName,
-				"object": ev.ObjectClass,
-				"name":   ev.MatchedName,
-				"plate":  ev.PlateText,
-				"time":   ev.Time.Format("15:04"),
-				"detail": ev.TriggerDetail,
-			})
-			if err := e.speak.Enqueue(ctx, ev.CameraID, text, act.Speak.Voice, 0); err != nil {
-				log.Warn().Err(err).Str("rule", rule.Name).Msg("охрана: озвучка не выполнена")
-			}
+		// Камеры: перечисленные в правиле, иначе камера события. Правило
+		// может говорить сразу на нескольких динамиках — у ворот и на
+		// въезде, — потому что событие приходит только с одной камеры.
+		cameras := act.Speak.CameraIDs
+		if len(cameras) == 0 && ev.CameraID != uuid.Nil {
+			cameras = []uuid.UUID{ev.CameraID}
+		}
+		text := RenderSpeakText(act.Speak.Text, map[string]string{
+			"camera": ev.CameraName,
+			"object": ev.ObjectClass,
+			"name":   ev.MatchedName,
+			"plate":  ev.PlateText,
+			"time":   ev.Time.Format("15:04"),
+			"detail": ev.TriggerDetail,
+		})
+		delay := time.Duration(act.Speak.DelaySec) * time.Second
+		if err := e.speak.SpeakMany(ctx, cameras, text, act.Speak.Voice, act.Speak.Repeat, delay); err != nil {
+			log.Warn().Err(err).Str("rule", rule.Name).Msg("охрана: озвучка не выполнена")
 		}
 	}
 

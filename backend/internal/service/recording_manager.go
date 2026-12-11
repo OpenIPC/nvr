@@ -417,6 +417,8 @@ func (m *RecordingManager) HandleRuleClip(ctx context.Context, cameraID uuid.UUI
 	}
 
 	key := cameraID.String()
+	// started — запись началась прямо сейчас, ради этого сигнала.
+	started := false
 	if !m.recorder.IsWriting(cameraID) {
 		url, err := m.cameras.StreamURLForRecord(ctx, cameraID)
 		if err != nil || url == "" {
@@ -429,6 +431,7 @@ func (m *RecordingManager) HandleRuleClip(ctx context.Context, cameraID uuid.UUI
 				Msg("не удалось начать запись по внешнему сигналу")
 			return
 		}
+		started = true
 	}
 
 	// Свой контекст: сборка клипа продолжается после возврата обработчика.
@@ -438,7 +441,34 @@ func (m *RecordingManager) HandleRuleClip(ctx context.Context, cameraID uuid.UUI
 		defer cancel()
 		m.clipSem <- struct{}{}
 		defer func() { <-m.clipSem }()
-		m.collectAndSave(saveCtx, cameraID, eventTime, preSec, postSec, triggers)
+
+		window := eventTime
+		// Сегментов ДО события может не хватить: запись могла начаться
+		// секунду назад (её запускают и мы, и синхронизация настроек), и
+		// сборка падала с «пребуфер не набран» — клипа не было вовсе.
+		//
+		// Поэтому проверяем, покрывает ли буфер нужное окно, и если нет —
+		// ждём недостающее время, после чего снимаем то, что происходит
+		// сейчас: сигнал «ворота открылись» длится, а не заканчивается
+		// в секунду прихода.
+		if oldest, _ := m.recorder.SegmentCoverage(cameraID); !oldest.IsZero() {
+			need := eventTime.Add(-time.Duration(preSec) * time.Second)
+			if oldest.After(need) {
+				wait := oldest.Sub(need) + 2*time.Second
+				if wait > 25*time.Second {
+					wait = 25 * time.Second
+				}
+				log.Info().Str("camera_id", key[:8]).Dur("wait", wait).Bool("started", started).
+					Msg("клип по сигналу: буфер ещё не покрывает окно, ждём")
+				select {
+				case <-saveCtx.Done():
+					return
+				case <-time.After(wait):
+				}
+				window = time.Now()
+			}
+		}
+		m.collectAndSave(saveCtx, cameraID, window, preSec, postSec, triggers)
 	}()
 }
 

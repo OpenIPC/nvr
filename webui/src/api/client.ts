@@ -4416,7 +4416,15 @@ export interface SecurityRule {
   match_types: string[]
   actions: {
     record?: { mode?: string; camera_ids?: string[]; pre_sec: number; post_sec: number }
-    speak?: { text: string; voice?: string }
+    speak?: {
+      text: string
+      voice?: string
+      // Камеры, на которых говорить. Пусто — камера события.
+      camera_ids?: string[]
+      // Повторы фразы (1–5) и пауза перед первой фразой.
+      repeat?: number
+      delay_sec?: number
+    }
     notify?: { detail?: string }
     ptz?: { camera_id: string; preset: string }
   }

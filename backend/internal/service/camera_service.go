@@ -660,6 +660,27 @@ func (s *CameraService) StreamURLForRecord(ctx context.Context, cameraID uuid.UU
 	return EmbedCredentials(source, username, password), nil
 }
 
+// StreamURLForSnapshot отдаёт адрес потока для одиночного кадра.
+//
+// Берём субпоток: он отдаёт первый кадр заметно быстрее основного (проверено
+// на 192.168.1.117 — 4K/HEVC отдавал первый кадр дольше семи секунд, кадр
+// события оставался пустым), а для превью в ленте разрешения субпотока
+// достаточно. Если субпотока нет, возвращается основной.
+func (s *CameraService) StreamURLForSnapshot(ctx context.Context, cameraID uuid.UUID) (string, error) {
+	cam, err := s.repo.GetByID(ctx, cameraID)
+	if err != nil {
+		return "", err
+	}
+	if cam.SubStream != "" {
+		if s.go2rtcRTSP != "" {
+			return fmt.Sprintf("rtsp://%s/%s_sub", s.go2rtcRTSP, cam.ID), nil
+		}
+		username, password := credentialsFromSettings(cam.Settings)
+		return EmbedCredentials(cam.SubStream, username, password), nil
+	}
+	return s.StreamURLForRecord(ctx, cameraID)
+}
+
 // DirectStreamURL отдаёт прямой адрес потока камеры с учётными данными.
 //
 // Нужен там, где проверять надо саму камеру, а не go2rtc: обратный

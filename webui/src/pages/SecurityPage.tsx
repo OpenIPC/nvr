@@ -1011,13 +1011,72 @@ function RulesCard({ modes, zones, cameras, canManage }: {
               {t('securityPage.ruleActSpeak')}
             </label>
             {draft.actions.speak && (
-              <input className="input" style={{ marginLeft: 24, fontSize: 13 }}
-                placeholder="Территория под охраной, отойдите"
-                value={draft.actions.speak.text}
-                onChange={(e) => setDraft({
-                  ...draft,
-                  actions: { ...draft.actions, speak: { ...draft.actions.speak!, text: e.target.value } },
-                })} />
+              <div style={{ marginLeft: 24, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <input className="input" style={{ fontSize: 13 }}
+                  placeholder="Территория под охраной, отойдите"
+                  value={draft.actions.speak.text}
+                  onChange={(e) => setDraft({
+                    ...draft,
+                    actions: { ...draft.actions, speak: { ...draft.actions.speak!, text: e.target.value } },
+                  })} />
+
+                {/* Камеры: пусто — говорит камера события. Несколько нужны
+                    там, где событие приходит с одной камеры, а динамик
+                    стоит на другой. */}
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {t('securityPage.ruleSpeakCameras')}
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {cameras.map((c) => {
+                    const on = (draft.actions.speak?.camera_ids || []).includes(c.id)
+                    return (
+                      <button key={c.id} style={{ fontSize: 12 }}
+                        className={`btn btn-sm ${on ? 'btn-primary' : 'btn-outline'}`}
+                        onClick={() => setDraft({
+                          ...draft,
+                          actions: {
+                            ...draft.actions,
+                            speak: {
+                              ...draft.actions.speak!,
+                              camera_ids: toggle(draft.actions.speak?.camera_ids || [], c.id),
+                            },
+                          },
+                        })}>
+                        {c.name}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
+                  <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}
+                    title={t('securityPage.ruleSpeakRepeatHint')}>
+                    {t('securityPage.ruleSpeakRepeat')}
+                    <input className="input" type="number" min={1} max={5} style={{ width: 70 }}
+                      value={draft.actions.speak.repeat ?? 1}
+                      onChange={(e) => setDraft({
+                        ...draft,
+                        actions: {
+                          ...draft.actions,
+                          speak: { ...draft.actions.speak!, repeat: Number(e.target.value) || 1 },
+                        },
+                      })} />
+                  </label>
+                  <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}
+                    title={t('securityPage.ruleSpeakDelayHint')}>
+                    {t('securityPage.ruleSpeakDelay')}
+                    <input className="input" type="number" min={0} max={600} style={{ width: 80 }}
+                      value={draft.actions.speak.delay_sec ?? 0}
+                      onChange={(e) => setDraft({
+                        ...draft,
+                        actions: {
+                          ...draft.actions,
+                          speak: { ...draft.actions.speak!, delay_sec: Number(e.target.value) || 0 },
+                        },
+                      })} />
+                  </label>
+                </div>
+              </div>
             )}
 
             <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>

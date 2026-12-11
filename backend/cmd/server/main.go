@@ -1000,6 +1000,12 @@ func main() {
 	triggerSvc := service.NewTriggerService(db).
 		WithRecorder(func(ctx context.Context, cameraID uuid.UUID, at time.Time, pre, post int, detail string) {
 			recordingMgr.HandleExternal(ctx, cameraID, at, pre, post, detail)
+		}).
+		// Кадр в момент сигнала: у внешнего события нет детекции, и без
+		// снимка в ленте видно только строку «внешний сигнал». Снимаем
+		// с каждой камеры источника.
+		WithFrameGrabber(func(ctx context.Context, cameraID uuid.UUID) ([]byte, error) {
+			return service.GrabCameraFrame(ctx, cameraSvc, cameraID)
 		})
 	if cfg.NatsURL != "" {
 		triggerNC, ncErr := nats.Connect(cfg.NatsURL, nats.Name("nvr-backend-triggers"))

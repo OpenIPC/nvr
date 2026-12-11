@@ -274,6 +274,105 @@ func (s *SpeakService) Enqueue(ctx context.Context, cameraID uuid.UUID, text, vo
 	}
 }
 
+// Пределы сценария «сказать на нескольких камерах».
+const (
+	// maxSpeakRepeat — сколько раз повторять фразу. Пять — уже навязчиво:
+	// человек у калитки успевает уйти, а динамик продолжает говорить.
+	maxSpeakRepeat = 5
+	// maxSpeakDelay — пауза перед фразой.
+	maxSpeakDelay = 10 * time.Minute
+	// speakManyTimeout — общий срок сценария: повторы и паузы не должны
+	// жить дольше, чем актуален повод.
+	speakManyTimeout = 15 * time.Minute
+)
+
+// SpeakMany произносит фразу на нескольких камерах, при необходимости
+// несколько раз и с задержкой.
+//
+// Зачем отдельный метод, а не цикл в вызывающем коде. Правило охраны
+// не должно ждать, пока камеры проговорят: пауза между повторами и
+// проигрывание занимают десятки секунд. Всё это живёт в горутине, а
+// вызывающий получает ответ сразу и видит в журнале, что поставлено
+// в очередь.
+func (s *SpeakService) SpeakMany(ctx context.Context, cameras []uuid.UUID, text, voice string, repeat int, delay time.Duration) error {
+	if !s.Available() {
+		return fmt.Errorf("озвучка недоступна")
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	if len([]rune(text)) > MaxSpeakChars {
+		text = string([]rune(text)[:MaxSpeakChars])
+	}
+	if repeat < 1 {
+		repeat = 1
+	}
+	if repeat > maxSpeakRepeat {
+		repeat = maxSpeakRepeat
+	}
+	if delay < 0 {
+		delay = 0
+	}
+	if delay > maxSpeakDelay {
+		delay = maxSpeakDelay
+	}
+
+	// Камеры без динамика отбрасываем заранее: одна такая камера не должна
+	// отменять фразу на остальных.
+	playable := make([]uuid.UUID, 0, len(cameras))
+	seen := make(map[uuid.UUID]bool, len(cameras))
+	for _, id := range cameras {
+		if id == uuid.Nil || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if !s.HasSpeaker(id) {
+			log.Warn().Str("camera_id", id.String()[:8]).
+				Msg("озвучка: у камеры нет динамика, пропускаем")
+			continue
+		}
+		playable = append(playable, id)
+	}
+	if len(playable) == 0 {
+		return ErrNoSpeaker
+	}
+
+	go func() {
+		runCtx, cancel := context.WithTimeout(context.Background(), speakManyTimeout)
+		defer cancel()
+
+		if delay > 0 {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+
+		// Пауза между повторами — по оценке длительности фразы: 14 знаков
+		// в секунду и секунда запаса на «хвост» из буфера камеры.
+		phrase := time.Duration(len([]rune(text))/14)*time.Second + time.Second
+
+		for i := 0; i < repeat; i++ {
+			for _, id := range playable {
+				if err := s.Enqueue(runCtx, id, text, voice, 0); err != nil {
+					log.Warn().Err(err).Str("camera_id", id.String()[:8]).
+						Msg("озвучка на камере не поставлена в очередь")
+				}
+			}
+			if i+1 < repeat {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-time.After(phrase):
+				}
+			}
+		}
+	}()
+	return nil
+}
+
 // drain последовательно проигрывает фразы одной камеры.
 func (s *SpeakService) drain(cameraID uuid.UUID, q *speakQueue) {
 	for {

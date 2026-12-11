@@ -172,11 +172,24 @@ type SecurityRecordAction struct {
 	PostSec   int         `json:"post_sec"`
 }
 
-// SecuritySpeakAction — фраза на динамике камеры.
+// SecuritySpeakAction — фраза на динамиках камер.
 type SecuritySpeakAction struct {
 	// Text с подстановками {camera}, {object}, {time}.
 	Text  string `json:"text"`
 	Voice string `json:"voice,omitempty"`
+	// CameraIDs — на каких камерах говорить. Пусто — камера события.
+	//
+	// Несколько камер нужны там, где динамик стоит не на каждой: у ворот
+	// и на въезде предупреждение должно звучать одновременно, а событие
+	// приходит с одной камеры.
+	CameraIDs []uuid.UUID `json:"camera_ids,omitempty"`
+	// Repeat — сколько раз повторить фразу (1–5). Человек у калитки
+	// не всегда слышит первую фразу: она звучит, когда он ещё идёт.
+	Repeat int `json:"repeat,omitempty"`
+	// DelaySec — пауза перед первой фразой. Нужна, когда динамик должен
+	// заговорить не сразу: например, через пять секунд после открытия
+	// ворот, когда машина уже въехала.
+	DelaySec int `json:"delay_sec,omitempty"`
 }
 
 // SecurityNotifyAction — уведомление (push, Telegram).

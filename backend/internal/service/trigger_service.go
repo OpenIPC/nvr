@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -99,6 +100,12 @@ type TriggerService struct {
 	publish func(cameraID uuid.UUID, payload []byte)
 	// record запускает запись клипа по внешнему сигналу.
 	record func(ctx context.Context, cameraID uuid.UUID, at time.Time, preSec, postSec int, detail string)
+	// frame снимает кадр с камеры в момент сигнала.
+	//
+	// Зачем: у внешнего сигнала нет детекции, а значит и кадра, — событие
+	// в ленте оставалось без картинки, и понять, что было у ворот, можно
+	// было только открыв клип. Кадр снимается с каждой камеры источника.
+	frame func(ctx context.Context, cameraID uuid.UUID) ([]byte, error)
 }
 
 // NewTriggerService создаёт сервис приёма сигналов.
@@ -115,6 +122,12 @@ func (s *TriggerService) WithPublisher(fn func(cameraID uuid.UUID, payload []byt
 // WithRecorder подключает запись клипа.
 func (s *TriggerService) WithRecorder(fn func(ctx context.Context, cameraID uuid.UUID, at time.Time, preSec, postSec int, detail string)) *TriggerService {
 	s.record = fn
+	return s
+}
+
+// WithFrameGrabber подключает съёмку кадра по внешнему сигналу.
+func (s *TriggerService) WithFrameGrabber(fn func(ctx context.Context, cameraID uuid.UUID) ([]byte, error)) *TriggerService {
+	s.frame = fn
 	return s
 }
 
@@ -357,6 +370,11 @@ func (s *TriggerService) Accept(ctx context.Context, code string, in TriggerInpu
 		return TriggerResult{Duplicate: true}, nil
 	}
 
+	// Кадры снимаем до публикации и параллельно: событие с картинкой
+	// полезнее, чем событие на секунду раньше. Если камера не ответила за
+	// отведённое время, событие всё равно уходит — без снимка.
+	frames := s.grabFrames(ctx, cameras)
+
 	eventIDs := make([]uuid.UUID, 0, len(cameras))
 	for _, cameraID := range cameras {
 		eventID := uuid.New()
@@ -372,6 +390,9 @@ func (s *TriggerService) Accept(ctx context.Context, code string, in TriggerInpu
 				"external_key":    in.Key,
 				"external_note":   note,
 			},
+		}
+		if data := frames[cameraID]; len(data) > 0 {
+			payload["snapshot_jpeg"] = base64.StdEncoding.EncodeToString(data)
 		}
 		raw, err := json.Marshal(payload)
 		if err != nil {
@@ -405,6 +426,47 @@ func (s *TriggerService) Accept(ctx context.Context, code string, in TriggerInpu
 		Str("note", note).Msg("внешний сигнал принят")
 	return TriggerResult{Accepted: true, EventIDs: eventIDs, Cameras: len(cameras)}, nil
 }
+
+// grabFrames снимает кадр с каждой камеры источника.
+//
+// Параллельно и с общим сроком: две камеры, снимаемые по очереди, задержали
+// бы ответ отправителю вдвое. Срок короткий — сигнал важнее картинки, и
+// лучше событие без снимка, чем ответ через полминуты.
+func (s *TriggerService) grabFrames(ctx context.Context, cameras []uuid.UUID) map[uuid.UUID][]byte {
+	out := make(map[uuid.UUID][]byte, len(cameras))
+	if s.frame == nil || len(cameras) == 0 {
+		return out
+	}
+
+	grabCtx, cancel := context.WithTimeout(ctx, frameGrabTimeout)
+	defer cancel()
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, cameraID := range cameras {
+		wg.Add(1)
+		go func(id uuid.UUID) {
+			defer wg.Done()
+			data, err := s.frame(grabCtx, id)
+			if err != nil {
+				log.Warn().Err(err).Str("camera_id", id.String()[:8]).
+					Msg("внешний сигнал: кадр не снят")
+				return
+			}
+			if len(data) == 0 {
+				return
+			}
+			mu.Lock()
+			out[id] = data
+			mu.Unlock()
+		}(cameraID)
+	}
+	wg.Wait()
+	return out
+}
+
+// frameGrabTimeout — сколько ждём кадр с камеры по внешнему сигналу.
+const frameGrabTimeout = 8 * time.Second
 
 // Recent возвращает последние принятые сигналы.
 func (s *TriggerService) Recent(ctx context.Context, limit int) ([]map[string]any, error) {
