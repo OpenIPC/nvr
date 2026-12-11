@@ -1032,6 +1032,9 @@ func main() {
 	if detSubscriber != nil {
 		detSubscriber.WithSecurity(securityRules)
 	}
+	// События доступа тоже идут в правила: проход по чужой карте — повод
+	// для действий независимо от того, видит ли камера человека.
+	acsSvc.WithRuleObserver(securityRules.ObserveACS)
 
 	// Расписание охраны: включает режим по времени суток.
 	//

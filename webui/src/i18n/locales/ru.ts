@@ -1163,6 +1163,18 @@ export default {
     ruleDeleteConfirm: 'Удалить правило «{{name}}»?',
     ruleNameRequired: 'Укажите название правила',
 
+    zoneControllers: 'Двери и контроллеры зоны',
+    zoneNoControllers: 'Контроллеров СКУД нет',
+    ruleAcsConditions: 'Условия доступа',
+    ruleAcs_unknown_card: 'Неизвестная карта',
+    ruleAcs_door_without_access: 'Дверь открыта без прохода',
+    ruleAcs_access_denied: 'Отказ в доступе',
+    ruleAcs_access_granted: 'Проход разрешён',
+    ruleAcs_door_forced: 'Взлом двери',
+    ruleAcs_exit_button: 'Кнопка выхода',
+    ruleAcs_remote_open: 'Открыто из интерфейса',
+    ruleAcs_auth_failed: 'Ошибка авторизации',
+
     schedulesTitle: 'Расписание',
     schedulesHint: 'Режим переключается сам в указанное время. Интервал через полночь (22:00–07:00) считается от дня начала: пятница 22:00 означает и субботу до 07:00. Если ни один интервал не активен, режим не меняется — ручное включение остаётся.',
     schedulesEmpty: 'Расписание пустое: режим переключается только вручную.',

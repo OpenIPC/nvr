@@ -1029,6 +1029,18 @@ export default {
     ruleDeleteConfirm: '«{{name}}» 규칙을 삭제할까요?',
     ruleNameRequired: '규칙 이름을 입력하세요',
 
+    zoneControllers: '구역의 출입문과 컨트롤러',
+    zoneNoControllers: '출입 통제 컨트롤러 없음',
+    ruleAcsConditions: '출입 조건',
+    ruleAcs_unknown_card: '알 수 없는 카드',
+    ruleAcs_door_without_access: '출입 없이 열린 문',
+    ruleAcs_access_denied: '출입 거부',
+    ruleAcs_access_granted: '출입 허용',
+    ruleAcs_door_forced: '문 강제 개방',
+    ruleAcs_exit_button: '출구 버튼',
+    ruleAcs_remote_open: '인터페이스에서 열기',
+    ruleAcs_auth_failed: '인증 실패',
+
     schedulesTitle: '일정',
     schedulesHint: '지정한 시간에 모드가 자동으로 전환됩니다. 자정을 넘는 구간(22:00–07:00)은 시작한 요일 기준입니다. 금요일 22:00은 토요일 07:00까지 포함합니다. 활성 구간이 없으면 모드는 그대로 두므로 수동 전환이 유지됩니다.',
     schedulesEmpty: '일정이 없습니다. 모드는 수동으로만 전환됩니다.',

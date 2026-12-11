@@ -1143,6 +1143,18 @@ export default {
     ruleDeleteConfirm: 'Delete rule «{{name}}»?',
     ruleNameRequired: 'Enter a rule name',
 
+    zoneControllers: 'Doors and controllers of the zone',
+    zoneNoControllers: 'No ACS controllers',
+    ruleAcsConditions: 'Access conditions',
+    ruleAcs_unknown_card: 'Unknown card',
+    ruleAcs_door_without_access: 'Door opened without access',
+    ruleAcs_access_denied: 'Access denied',
+    ruleAcs_access_granted: 'Access granted',
+    ruleAcs_door_forced: 'Door forced',
+    ruleAcs_exit_button: 'Exit button',
+    ruleAcs_remote_open: 'Opened from UI',
+    ruleAcs_auth_failed: 'Authentication failed',
+
     schedulesTitle: 'Schedule',
     schedulesHint: 'The mode switches by itself at the given time. An interval crossing midnight (22:00–07:00) is counted from its start day: Friday 22:00 also covers Saturday until 07:00. When no interval is active the mode is left alone, so a manual switch survives.',
     schedulesEmpty: 'No schedule yet: the mode switches manually only.',

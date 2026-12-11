@@ -1013,6 +1013,18 @@ export default {
     ruleDeleteConfirm: '删除规则“{{name}}”？',
     ruleNameRequired: '请输入规则名称',
 
+    zoneControllers: '区域内的门与控制器',
+    zoneNoControllers: '没有门禁控制器',
+    ruleAcsConditions: '通行条件',
+    ruleAcs_unknown_card: '未知卡',
+    ruleAcs_door_without_access: '无通行开门',
+    ruleAcs_access_denied: '拒绝通行',
+    ruleAcs_access_granted: '允许通行',
+    ruleAcs_door_forced: '强行开门',
+    ruleAcs_exit_button: '出门按钮',
+    ruleAcs_remote_open: '从界面开门',
+    ruleAcs_auth_failed: '认证失败',
+
     schedulesTitle: '时间表',
     schedulesHint: '模式会在指定时间自动切换。跨越午夜的时间段（22:00–07:00）按开始那天计算：周五 22:00 也包含周六到 07:00。若没有生效的时间段，模式保持不变，手动切换不会被覆盖。',
     schedulesEmpty: '时间表为空：模式只能手动切换。',

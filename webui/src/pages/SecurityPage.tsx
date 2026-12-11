@@ -4,8 +4,8 @@ import {
   ShieldCheck, ShieldOff, ShieldAlert, Plus, Trash2, Loader2, Save, Camera,
 } from 'lucide-react'
 import {
-  camerasAPI, securityAPI, securityRulesAPI, securitySchedulesAPI, triggersAPI,
-  type Camera as CameraInfo, type SecurityMode, type SecurityOverview, type SecurityRule,
+  acsAPI, camerasAPI, securityAPI, securityRulesAPI, securitySchedulesAPI, triggersAPI,
+  type ACSController, type Camera as CameraInfo, type SecurityMode, type SecurityOverview, type SecurityRule,
   type SecuritySchedule, type SecurityZone, type TriggerSource,
 } from '../api/client'
 import { useToast } from '../context/ToastContext'
@@ -26,6 +26,9 @@ export default function SecurityPage() {
 
   const [data, setData] = useState<SecurityOverview | null>(null)
   const [cameras, setCameras] = useState<CameraInfo[]>([])
+  // Контроллеры СКУД нужны, чтобы привязать дверь к зоне: событие доступа
+  // может прийти без камеры, и без контроллера зона его не увидит.
+  const [controllers, setControllers] = useState<ACSController[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
 
@@ -38,12 +41,15 @@ export default function SecurityPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [ov, cams] = await Promise.all([
+      const [ov, cams, ctrls] = await Promise.all([
         securityAPI.overview(),
         camerasAPI.list(),
+        // СКУД необязателен: установка без контроллеров — обычное дело.
+        acsAPI.listControllers().catch(() => ({ data: [] as ACSController[] })),
       ])
       setData(ov.data)
       setCameras(cams.data ?? [])
+      setControllers(ctrls.data ?? [])
     } catch (e: any) {
       error(e?.response?.data?.error || t('securityPage.loadFailed'))
     } finally {
@@ -369,6 +375,40 @@ export default function SecurityPage() {
                   )
                 })}
               </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                {t('securityPage.zoneControllers')}
+              </div>
+              {controllers.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {t('securityPage.zoneNoControllers')}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {controllers.map((c) => {
+                    const on = zoneDraft.controller_ids.includes(c.id)
+                    return (
+                      <button
+                        key={c.id}
+                        className={`btn btn-sm ${on ? 'btn-primary' : 'btn-outline'}`}
+                        style={{ fontSize: 12 }}
+                        onClick={() =>
+                          setZoneDraft({
+                            ...zoneDraft,
+                            controller_ids: on
+                              ? zoneDraft.controller_ids.filter((id) => id !== c.id)
+                              : [...zoneDraft.controller_ids, c.id],
+                          })
+                        }
+                      >
+                        {c.name}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
 
             <div style={{ display: 'flex', gap: 8 }}>
@@ -818,9 +858,15 @@ function RulesCard({ modes, zones, cameras, canManage }: {
                       modes: rule.mode_codes.length
                         ? rule.mode_codes.map((c) => modes.find((m) => m.code === c)?.name || c).join(', ')
                         : t('securityPage.ruleAllModes'),
-                      classes: rule.object_classes.length
-                        ? rule.object_classes.join(', ')
-                        : t('securityPage.ruleAnyClass'),
+                      // У правил СКУД вместо классов — условия доступа,
+                      // и в списке показываем именно их.
+                      classes: rule.source === 'acs'
+                        ? (rule.match_types.length
+                          ? rule.match_types.map((c) => t(`securityPage.ruleAcs_${c}`, { defaultValue: c })).join(', ')
+                          : t('securityPage.ruleAnyClass'))
+                        : (rule.object_classes.length
+                          ? rule.object_classes.join(', ')
+                          : t('securityPage.ruleAnyClass')),
                       cooldown: rule.cooldown_sec,
                     })}
                   </div>
@@ -889,16 +935,39 @@ function RulesCard({ modes, zones, cameras, canManage }: {
             ))}
           </div>
 
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('securityPage.ruleClasses')}</div>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {['person', 'car', 'truck', 'dog', 'external'].map((c) => (
-              <button key={c} style={{ fontSize: 12 }}
-                className={`btn btn-sm ${draft.object_classes.includes(c) ? 'btn-primary' : 'btn-outline'}`}
-                onClick={() => setDraft({ ...draft, object_classes: toggle(draft.object_classes, c) })}>
-                {c === 'external' ? t('eventsPage.classExternal') : c}
-              </button>
-            ))}
-          </div>
+          {/* Для источника «СКУД» классов объектов нет — есть условия
+              доступа. Они кладутся в то же поле match_types: сервер
+              различает их по источнику события. */}
+          {draft.source === 'acs' ? (
+            <>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('securityPage.ruleAcsConditions')}</div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {[
+                  'unknown_card', 'door_without_access', 'access_denied',
+                  'access_granted', 'door_forced', 'exit_button', 'remote_open', 'auth_failed',
+                ].map((c) => (
+                  <button key={c} style={{ fontSize: 12 }}
+                    className={`btn btn-sm ${draft.match_types.includes(c) ? 'btn-primary' : 'btn-outline'}`}
+                    onClick={() => setDraft({ ...draft, match_types: toggle(draft.match_types, c) })}>
+                    {t(`securityPage.ruleAcs_${c}`)}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('securityPage.ruleClasses')}</div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {['person', 'car', 'truck', 'dog', 'external'].map((c) => (
+                  <button key={c} style={{ fontSize: 12 }}
+                    className={`btn btn-sm ${draft.object_classes.includes(c) ? 'btn-primary' : 'btn-outline'}`}
+                    onClick={() => setDraft({ ...draft, object_classes: toggle(draft.object_classes, c) })}>
+                    {c === 'external' ? t('eventsPage.classExternal') : c}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
 
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('securityPage.ruleActions')}</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

@@ -42,7 +42,19 @@ type SecurityRuleEngine struct {
 	// cooldowns — время последнего срабатывания по ключу «правило|камера».
 	cooldownsMu sync.Mutex
 	cooldowns   map[string]time.Time
+	// grants — момент последнего законного открытия двери по ключу
+	// «контроллер|дверь». Нужен условию «дверь открыта без прохода»:
+	// собственную память, а не запрос в журнал, потому что контроллеры
+	// присылают взлом двери иногда раньше, чем сервер успевает записать
+	// событие прохода.
+	grantsMu sync.Mutex
+	grants   map[string]time.Time
 }
+
+// doorGrantWindow — сколько секунд после прохода открытие двери считается
+// законным. Взлом приходит сразу после прохода, а бытовое «придержал
+// дверь» — в пределах полуминуты; больший интервал прятал бы взлом.
+const doorGrantWindow = 30 * time.Second
 
 // NewSecurityRuleEngine создаёт движок правил.
 func NewSecurityRuleEngine(db *pgxpool.Pool, security *SecurityService) *SecurityRuleEngine {
@@ -50,6 +62,7 @@ func NewSecurityRuleEngine(db *pgxpool.Pool, security *SecurityService) *Securit
 		db:        db,
 		security:  security,
 		cooldowns: make(map[string]time.Time),
+		grants:    make(map[string]time.Time),
 	}
 }
 
@@ -223,6 +236,79 @@ func (e *SecurityRuleEngine) Observe(ctx context.Context, ev natspkg.WatchEvent)
 	if e == nil {
 		return
 	}
+	e.observe(ctx, ruleEvent{
+		CameraID:      ev.CameraID,
+		CameraName:    ev.CameraName,
+		ObjectClass:   ev.ObjectClass,
+		MatchType:     ev.MatchType,
+		TriggerType:   ev.TriggerType,
+		TriggerDetail: ev.TriggerDetail,
+		MatchedName:   ev.MatchedName,
+		PlateText:     ev.PlateText,
+		Snapshot:      ev.Snapshot,
+		Time:          ev.Time,
+	})
+}
+
+// ObserveACS выполняет правила на событии доступа СКУД.
+//
+// Событие доступа — уже готовая причина для действий: не нужен ни кадр,
+// ни детекция. Поэтому правила СКУД срабатывают и днём, когда видеоаналитика
+// молчит: проход по чужой карте — повод независимо от времени суток.
+func (e *SecurityRuleEngine) ObserveACS(ctx context.Context, ev domain.ACSEvent, ctrl domain.ACSController) {
+	if e == nil || ev.ControllerID == uuid.Nil {
+		return
+	}
+	// Взлом и «дверь открыта» опираются на то, был ли проход. Запоминаем
+	// законные открытия до проверки условий: одно и то же событие и
+	// правило, и условие читают из этой карты.
+	e.rememberGrant(ev)
+
+	cameraID := uuid.Nil
+	if ev.CameraID != nil {
+		cameraID = *ev.CameraID
+	} else if ctrl.CameraID != nil {
+		cameraID = *ctrl.CameraID
+	}
+
+	e.observe(ctx, ruleEvent{
+		CameraID:      cameraID,
+		CameraName:    ctrl.Name,
+		ControllerID:  ev.ControllerID,
+		ObjectClass:   domain.ObjectClassACS,
+		TriggerType:   string(domain.TriggerACS),
+		TriggerDetail: acsTriggerDetail(ev),
+		Snapshot:      nil,
+		Time:          ev.Timestamp,
+		ACS:           &ev,
+	})
+}
+
+// ruleEvent — общее представление события для правил.
+//
+// События приходят из двух разных источников: детекция (WatchEvent из NATS)
+// и журнал СКУД (ACSEvent от контроллера). Условия правил общие, поэтому
+// источники приводятся к одному виду здесь, а не размножаются по каждой
+// проверке.
+type ruleEvent struct {
+	CameraID      uuid.UUID
+	CameraName    string
+	ControllerID  uuid.UUID
+	ObjectClass   string
+	MatchType     string
+	TriggerType   string
+	TriggerDetail string
+	MatchedName   string
+	PlateText     string
+	Snapshot      []byte
+	Time          time.Time
+	// ACS не nil только для события доступа: в нём тип события, карта и
+	// дверь, по которым считаются условия СКУД.
+	ACS *domain.ACSEvent
+}
+
+// observe — общая часть выполнения правил для любого источника события.
+func (e *SecurityRuleEngine) observe(ctx context.Context, ev ruleEvent) {
 	e.reload(ctx)
 
 	e.mu.RLock()
@@ -276,26 +362,89 @@ func ruleMatchesMode(rule domain.SecurityRule, modeCode string) bool {
 	return containsStr(rule.ModeCodes, modeCode)
 }
 
+// rememberGrant запоминает законное открытие двери.
+//
+// Проход и открытие кнопкой изнутри тоже законны: человек вышел, и
+// следующее «дверь открыта» — не взлом.
+func (e *SecurityRuleEngine) rememberGrant(ev domain.ACSEvent) {
+	switch ev.EventType {
+	case "access_granted", "exit_button", "remote_open":
+	default:
+		return
+	}
+	key := ev.ControllerID.String() + "|" + ev.DoorID
+	e.grantsMu.Lock()
+	e.grants[key] = ev.Timestamp
+	e.grantsMu.Unlock()
+}
+
+// grantedRecently сообщает, открывалась ли дверь законно в последние
+// doorGrantWindow.
+func (e *SecurityRuleEngine) grantedRecently(ev domain.ACSEvent) bool {
+	key := ev.ControllerID.String() + "|" + ev.DoorID
+	e.grantsMu.Lock()
+	at, ok := e.grants[key]
+	e.grantsMu.Unlock()
+	if !ok {
+		return false
+	}
+	// Время берём от события, а не от часов: журнал контроллера читается
+	// с задержкой, и «сейчас» здесь сдвинуло бы окно вперёд.
+	return ev.Timestamp.Sub(at) <= doorGrantWindow
+}
+
+// cardKnown сообщает, выдавалась ли карта на этом контроллере.
+//
+// Проверяем по справочнику сервера, а не по user_id в событии: адаптеры
+// контроллеров его не заполняют — они знают только код с метки.
+func (e *SecurityRuleEngine) cardKnown(ctx context.Context, ev domain.ACSEvent) bool {
+	if ev.CardNumber == "" || e.db == nil {
+		return false
+	}
+	var exists bool
+	err := e.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM acs_cards
+		               WHERE controller_id = $1
+		                 AND (facility::text || ':' || card::text) = $2)`,
+		ev.ControllerID, ev.CardNumber).Scan(&exists)
+	if err != nil {
+		// Ошибку чтения трактуем как «карта известна»: ложная тревога по
+		// базе с неизвестной картой хуже, чем пропущенное уведомление.
+		log.Warn().Err(err).Msg("охрана: не удалось проверить карту в справочнике")
+		return true
+	}
+	return exists
+}
+
 // ruleMatchesEvent проверяет условия события: источник, класс, справочник,
 // зону.
-func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev natspkg.WatchEvent) bool {
+func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleEvent) bool {
 	// Источник: внешние сигналы приходят с классом external.
 	source := "detection"
 	switch ev.ObjectClass {
 	case domain.ObjectClassExternal:
 		source = "external"
-	case "acs":
+	case domain.ObjectClassACS:
 		source = "acs"
 	}
 	if rule.Source != "" && rule.Source != source {
 		return false
 	}
 
-	if len(rule.ObjectClasses) > 0 && !containsStr(rule.ObjectClasses, ev.ObjectClass) {
-		return false
-	}
-	if len(rule.MatchTypes) > 0 && !containsStr(rule.MatchTypes, ev.MatchType) {
-		return false
+	// У СКУД класса объекта нет, зато есть условия доступа, и они лежат
+	// в том же поле MatchTypes: набор полей у правил общий, а в
+	// интерфейсе для источника «СКУД» показываются условия доступа.
+	if ev.ACS != nil {
+		if !e.acsConditionsMatch(rule, *ev.ACS) {
+			return false
+		}
+	} else {
+		if len(rule.ObjectClasses) > 0 && !containsStr(rule.ObjectClasses, ev.ObjectClass) {
+			return false
+		}
+		if len(rule.MatchTypes) > 0 && !containsStr(rule.MatchTypes, ev.MatchType) {
+			return false
+		}
 	}
 
 	if len(rule.ZoneIDs) > 0 {
@@ -303,21 +452,81 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev natsp
 		if err != nil {
 			return false
 		}
-		inZone := false
-		for _, z := range zones {
-			if !containsUUID(rule.ZoneIDs, z.ID) {
-				continue
-			}
-			if containsUUID(z.CameraIDs, ev.CameraID) {
-				inZone = true
-				break
-			}
-		}
-		if !inZone {
+		if !zoneHit(rule, ev, zones) {
 			return false
 		}
 	}
 	return true
+}
+
+// zoneHit сообщает, попадает ли событие в одну из зон правила.
+//
+// Камера и контроллер равноправны: у события доступа камеры может не быть
+// вовсе, а у события детекции нет контроллера. Зона описывает место, и
+// принадлежность доказывается любым из двух способов.
+func zoneHit(rule domain.SecurityRule, ev ruleEvent, zones []domain.SecurityZone) bool {
+	for _, z := range zones {
+		if !containsUUID(rule.ZoneIDs, z.ID) {
+			continue
+		}
+		if ev.CameraID != uuid.Nil && containsUUID(z.CameraIDs, ev.CameraID) {
+			return true
+		}
+		if ev.ControllerID != uuid.Nil && containsUUID(z.ControllerIDs, ev.ControllerID) {
+			return true
+		}
+	}
+	return false
+}
+
+// acsConditionsMatch проверяет условия правила для источника «СКУД».
+//
+// Пустой список — любое событие доступа. Значение из списка считается
+// выполненным, если это тип события («door_forced», «access_denied»)
+// либо составное условие:
+//
+//	unknown_card        — карта предъявлена, но не выдавалась;
+//	door_without_access — дверь открыли, а прохода не было.
+func (e *SecurityRuleEngine) acsConditionsMatch(rule domain.SecurityRule, ev domain.ACSEvent) bool {
+	if len(rule.MatchTypes) == 0 {
+		return true
+	}
+	for _, cond := range rule.MatchTypes {
+		switch cond {
+		case "unknown_card":
+			// Отказ по неизвестной карте приходит и как access_denied, и как
+			// auth_failed: у Z5R это разные коды на один и тот же случай.
+			if ev.CardNumber != "" && !e.cardKnown(context.Background(), ev) {
+				return true
+			}
+		case "door_without_access":
+			if isDoorOpenEvent(ev.EventType) && !e.grantedRecently(ev) {
+				return true
+			}
+		default:
+			if cond == ev.EventType {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isDoorOpenEvent — события, означающие «дверь открылась».
+func isDoorOpenEvent(eventType string) bool {
+	return eventType == "door_forced" || eventType == "door_open"
+}
+
+// acsTriggerDetail описывает проход для архива: код события и карта.
+//
+// Своя функция, а не triggerDetail из acs_capture_service.go: тот принимает
+// domain.ACSEvent и лежит рядом со съёмкой, но правило должно оставаться
+// работоспособным и без включённой фотофиксации.
+func acsTriggerDetail(ev domain.ACSEvent) string {
+	if ev.CardNumber == "" {
+		return ev.EventType
+	}
+	return ev.EventType + " (" + ev.CardNumber + ")"
 }
 
 func (e *SecurityRuleEngine) cooldownAllows(rule domain.SecurityRule, cameraID uuid.UUID) bool {
@@ -342,7 +551,7 @@ func (e *SecurityRuleEngine) markCooldown(rule domain.SecurityRule, cameraID uui
 }
 
 // apply выполняет действия правила.
-func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule, ev natspkg.WatchEvent) {
+func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule, ev ruleEvent) {
 	act := rule.Actions
 
 	if act.Record != nil && e.recorder != nil {
@@ -351,10 +560,16 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 			cameras = []uuid.UUID{ev.CameraID}
 		}
 		for _, camID := range cameras {
+			if camID == uuid.Nil {
+				continue
+			}
 			pre, post := act.Record.PreSec, act.Record.PostSec
 			trigger := domain.TriggerObject
-			if ev.ObjectClass == domain.ObjectClassExternal {
+			switch ev.ObjectClass {
+			case domain.ObjectClassExternal:
 				trigger = domain.TriggerExternal
+			case domain.ObjectClassACS:
+				trigger = domain.TriggerACS
 			}
 			e.recorder.HandleRuleClip(ctx, camID, ev.Time, pre, post, trigger,
 				rule.Name+": "+ev.TriggerDetail)
@@ -362,16 +577,20 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 	}
 
 	if act.Speak != nil && e.speak != nil && act.Speak.Text != "" {
-		text := RenderSpeakText(act.Speak.Text, map[string]string{
-			"camera": ev.CameraName,
-			"object": ev.ObjectClass,
-			"name":   ev.MatchedName,
-			"plate":  ev.PlateText,
-			"time":   ev.Time.Format("15:04"),
-			"detail": ev.TriggerDetail,
-		})
-		if err := e.speak.Enqueue(ctx, ev.CameraID, text, act.Speak.Voice, 0); err != nil {
-			log.Warn().Err(err).Str("rule", rule.Name).Msg("охрана: озвучка не выполнена")
+		// Без камеры говорить некуда: у события доступа её может не быть
+		// вовсе, а озвучка без адресата — лишняя запись в журнал.
+		if ev.CameraID != uuid.Nil {
+			text := RenderSpeakText(act.Speak.Text, map[string]string{
+				"camera": ev.CameraName,
+				"object": ev.ObjectClass,
+				"name":   ev.MatchedName,
+				"plate":  ev.PlateText,
+				"time":   ev.Time.Format("15:04"),
+				"detail": ev.TriggerDetail,
+			})
+			if err := e.speak.Enqueue(ctx, ev.CameraID, text, act.Speak.Voice, 0); err != nil {
+				log.Warn().Err(err).Str("rule", rule.Name).Msg("охрана: озвучка не выполнена")
+			}
 		}
 	}
 
@@ -381,7 +600,7 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 			detail = ev.TriggerDetail
 		}
 		e.notifier.Notify(ctx, notify.Event{
-			Type:       string(ev.TriggerType),
+			Type:       ev.TriggerType,
 			CameraID:   ev.CameraID,
 			CameraName: ev.CameraName,
 			Detail:     rule.Name + ": " + detail,
