@@ -320,9 +320,15 @@ func (r *SecurityRepo) Log(ctx context.Context, limit int) ([]domain.SecurityMod
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
+	// Имя подставляем из справочника пользователей: в записи лежит
+	// «user:<uuid>», а журнал читает человек. Расписание и система пишут
+	// строкой без префикса — для них имени нет, и это нормально.
 	rows, err := r.db.Query(ctx, `
-		SELECT id, mode_code, previous, changed_by, reason, changed_at
-		FROM security_mode_log ORDER BY changed_at DESC LIMIT $1`, limit)
+		SELECT l.id, l.mode_code, l.previous, l.changed_by, l.reason, l.changed_at,
+		       COALESCE(u.username, '')
+		FROM security_mode_log l
+		LEFT JOIN users u ON l.changed_by = 'user:' || u.id::text
+		ORDER BY l.changed_at DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +338,7 @@ func (r *SecurityRepo) Log(ctx context.Context, limit int) ([]domain.SecurityMod
 	for rows.Next() {
 		var l domain.SecurityModeLog
 		if err := rows.Scan(&l.ID, &l.ModeCode, &l.Previous, &l.ChangedBy,
-			&l.Reason, &l.ChangedAt); err != nil {
+			&l.Reason, &l.ChangedAt, &l.ChangedByName); err != nil {
 			return nil, err
 		}
 		out = append(out, l)

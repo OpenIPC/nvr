@@ -401,6 +401,7 @@ export default {
     installFailed: '无法启动安装',
     lowSpace: '磁盘仅剩 {{free}} GB，可能不足以构建镜像，请清理空间。',
     noCompose: '服务器上未找到 docker compose，无法安装更新。',
+    changedBySchedule: '定时计划',
     logTitle: '安装日志',
     logEmpty: '暂无内容',
     logHint: '日志保存在服务器上，重启后仍然存在：如果页面断线，请刷新并回到此标签页。',

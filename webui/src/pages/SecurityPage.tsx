@@ -481,7 +481,12 @@ function LogCard({ modes }: { modes: SecurityMode[] }) {
                 {name(item.previous)} → <strong>{name(item.mode_code)}</strong>
                 {item.reason ? ` · ${item.reason}` : ''}
               </span>
-              <span style={{ color: 'var(--text-secondary)' }}>{item.changed_by}</span>
+              <span style={{ color: 'var(--text-secondary)' }}>
+                {item.changed_by_name
+                  || (item.changed_by === 'schedule'
+                    ? t('securityPage.changedBySchedule')
+                    : item.changed_by)}
+              </span>
             </div>
           ))}
         </div>

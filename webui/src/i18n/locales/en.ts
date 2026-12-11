@@ -510,6 +510,7 @@ export default {
     lowSpace:
       'Only {{free}} GB free on disk. That may be too little to build images — free up space.',
     noCompose: 'docker compose was not found on the server — updates cannot be installed.',
+    changedBySchedule: 'schedule',
     logTitle: 'Installation log',
     logEmpty: 'Nothing yet',
     logHint:

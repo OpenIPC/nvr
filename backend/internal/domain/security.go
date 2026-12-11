@@ -74,12 +74,18 @@ type SecurityState struct {
 
 // SecurityModeLog — запись журнала переключений.
 type SecurityModeLog struct {
-	ID        int64     `json:"id"`
-	ModeCode  string    `json:"mode_code"`
-	Previous  string    `json:"previous"`
-	ChangedBy string    `json:"changed_by"`
-	Reason    string    `json:"reason"`
-	ChangedAt time.Time `json:"changed_at"`
+	ID        int64  `json:"id"`
+	ModeCode  string `json:"mode_code"`
+	Previous  string `json:"previous"`
+	ChangedBy string `json:"changed_by"`
+	// ChangedByName — имя того, кто переключил.
+	//
+	// В базе хранится «user:<uuid>»: идентификатор переживает переименование
+	// учётной записи. Но читать журнал приходит человек, и «user:91ffdea6…»
+	// ему ничего не говорит. Имя подставляется при чтении.
+	ChangedByName string    `json:"changed_by_name,omitempty"`
+	Reason        string    `json:"reason"`
+	ChangedAt     time.Time `json:"changed_at"`
 }
 
 // SecurityOverview — всё, что нужно странице «Охрана».

@@ -410,6 +410,7 @@ export default {
     lowSpace:
       '디스크 여유 공간이 {{free}} GB입니다. 이미지 빌드에 부족할 수 있으니 공간을 확보하십시오.',
     noCompose: '서버에 docker compose가 없어 업데이트를 설치할 수 없습니다.',
+    changedBySchedule: '일정',
     logTitle: '설치 로그',
     logEmpty: '아직 없음',
     logHint:

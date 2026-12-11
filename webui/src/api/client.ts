@@ -4328,6 +4328,9 @@ export interface SecurityLogItem {
   mode_code: string
   previous: string
   changed_by: string
+  // Имя того, кто переключил: в changed_by лежит «user:<uuid>» либо
+  // «schedule» для расписания.
+  changed_by_name?: string
   reason: string
   changed_at: string
 }
