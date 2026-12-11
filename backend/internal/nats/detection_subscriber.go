@@ -961,6 +961,29 @@ func (s *DetectionSubscriber) triggersFor(ev *DetectionEvent,
 		out = append(out, domain.EventTrigger{Type: t, Detail: detail})
 	}
 
+	// Внешний сигнал (ворота, шлейф, событие Home Assistant) приходит в тот
+	// же канал, что и детекция, но его причина — не объект в кадре. Если
+	// пропустить его дальше, в архиве появится «объект: external», и по
+	// записи нельзя будет понять, что это был сигнал от чужой системы.
+	if ev.ObjectClass == domain.ObjectClassExternal {
+		detail := ""
+		if ev.Metadata != nil {
+			if v, ok := ev.Metadata["external_note"].(string); ok && v != "" {
+				detail = v
+			}
+			if detail == "" {
+				if v, ok := ev.Metadata["external_key"].(string); ok {
+					detail = v
+				}
+			}
+		}
+		if detail == "" {
+			detail = "внешний сигнал"
+		}
+		add(domain.TriggerExternal, detail)
+		return out
+	}
+
 	// Справочник отвечает по одному срабатыванию: если в кадре и номер, и
 	// лицо, совпадение относится к номеру — его проверяют первым.
 	matchedPlate := match.Type != domain.MatchUnknown && ev.RecognizePlate != nil

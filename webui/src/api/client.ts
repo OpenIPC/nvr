@@ -4357,3 +4357,50 @@ export const securityAPI = {
     params: { limit },
   }),
 }
+
+/** Внешний источник сигналов: ворота, шлейф, Home Assistant. */
+export interface TriggerSource {
+  id: string
+  code: string
+  name: string
+  /** Секрет заведён. Сам секрет приходит только при создании. */
+  has_secret: boolean
+  keys: string[]
+  camera_ids: string[]
+  pre_sec: number
+  post_sec: number
+  active: boolean
+  created_at: string
+  last_at?: string
+  count: number
+  /** Секрет показывается один раз — в ответе на создание. */
+  secret?: string
+}
+
+export interface TriggerEventItem {
+  source: string
+  key: string
+  note: string
+  at: string
+  received_at: string
+  cameras: number
+}
+
+/**
+ * Внешние сигналы: приём по адресу /api/v1/hooks/{source} с подписью.
+ *
+ * Настройка источников — раздел охраны: у сигнала есть камеры и буферы
+ * записи, а значит это правило охраны, а не общая настройка сервера.
+ */
+export const triggersAPI = {
+  list: () => api.get<{ sources: TriggerSource[] }>('/security/triggers'),
+  save: (code: string, data: {
+    code?: string; name: string; secret?: string; keys: string[]
+    camera_ids: string[]; pre_sec: number; post_sec: number; active: boolean
+  }) => api.put<TriggerSource>(`/security/triggers/${code}`, data),
+  remove: (code: string) => api.delete(`/security/triggers/${code}`),
+  events: (limit = 50) =>
+    api.get<{ items: TriggerEventItem[] }>('/security/trigger-events', {
+      params: { limit },
+    }),
+}

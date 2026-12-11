@@ -4,8 +4,9 @@ import {
   ShieldCheck, ShieldOff, ShieldAlert, Plus, Trash2, Loader2, Save, Camera,
 } from 'lucide-react'
 import {
-  camerasAPI, securityAPI,
+  camerasAPI, securityAPI, triggersAPI,
   type Camera as CameraInfo, type SecurityMode, type SecurityOverview, type SecurityZone,
+  type TriggerSource,
 } from '../api/client'
 import { useToast } from '../context/ToastContext'
 import { usePermissions } from '../context/PermissionsContext'
@@ -383,6 +384,9 @@ export default function SecurityPage() {
         </div>
       )}
 
+      {/* Внешние сигналы (ворота, шлейф, Home Assistant) */}
+      <TriggersCard cameras={cameras} canManage={canManage} />
+
       {/* Журнал переключений */}
       <LogCard modes={data?.modes ?? []} />
     </div>
@@ -429,6 +433,262 @@ function LogCard({ modes }: { modes: SecurityMode[] }) {
               <span style={{ color: 'var(--text-secondary)' }}>{item.changed_by}</span>
             </div>
           ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Внешние сигналы: «открылись ворота», шлейф, событие Home Assistant.
+ *
+ * Адрес приёма и секрет показываются один раз после создания источника:
+ * секрет в базе лежит, но обратно в интерфейс не отдаётся — иначе он
+ * оказался бы в каждом ответе API и в кэше браузера.
+ */
+function TriggersCard({ cameras, canManage }: { cameras: CameraInfo[]; canManage: boolean }) {
+  const { t } = useTranslation()
+  const { success, error } = useToast()
+  const [items, setItems] = useState<TriggerSource[]>([])
+  const [draft, setDraft] = useState<null | {
+    code: string; name: string; keys: string; camera_ids: string[]
+    pre_sec: number; post_sec: number; active: boolean
+  }>(null)
+  const [fresh, setFresh] = useState<TriggerSource | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const res = await triggersAPI.list()
+      setItems(res.data.sources ?? [])
+    } catch {
+      // Раздел необязательный: без источников охрана работает как раньше.
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const save = async () => {
+    if (!draft) return
+    if (!draft.name.trim()) {
+      error(t('securityPage.triggerNameRequired'))
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await triggersAPI.save(draft.code || 'new', {
+        code: draft.code || undefined,
+        name: draft.name.trim(),
+        keys: draft.keys.split(',').map((k) => k.trim()).filter(Boolean),
+        camera_ids: draft.camera_ids,
+        pre_sec: draft.pre_sec,
+        post_sec: draft.post_sec,
+        active: draft.active,
+      })
+      setDraft(null)
+      // Секрет приходит только сейчас — показываем сразу, пока он есть.
+      if (res.data.secret) setFresh(res.data)
+      await load()
+      success(t('securityPage.triggerSaved'))
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('securityPage.triggerFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (item: TriggerSource) => {
+    if (!window.confirm(t('securityPage.triggerDeleteConfirm', { name: item.name }))) return
+    try {
+      await triggersAPI.remove(item.code)
+      await load()
+      success(t('securityPage.triggerDeleted'))
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('securityPage.triggerFailed'))
+    }
+  }
+
+  return (
+    <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+        <h4 style={{ fontSize: 14, fontWeight: 600 }}>{t('securityPage.triggersTitle')}</h4>
+        {canManage && (
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={() => setDraft({
+              code: '', name: '', keys: '', camera_ids: [], pre_sec: 5, post_sec: 30, active: true,
+            })}
+          >
+            <Plus size={14} />
+            {t('securityPage.triggerAdd')}
+          </button>
+        )}
+      </div>
+
+      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
+        {t('securityPage.triggersHint')}
+      </div>
+
+      {items.length === 0 ? (
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          {t('securityPage.triggersEmpty')}
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {items.map((item) => (
+            <div key={item.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <div>
+                  <strong style={{ fontSize: 14 }}>{item.name}</strong>
+                  <span style={{ marginLeft: 8, fontSize: 11, color: 'var(--text-secondary)' }}>
+                    /hooks/{item.code}
+                  </span>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                    {t('securityPage.triggerMeta', {
+                      keys: item.keys.length ? item.keys.join(', ') : t('securityPage.triggerAnyKey'),
+                      cameras: item.camera_ids.length,
+                      pre: item.pre_sec,
+                      post: item.post_sec,
+                      count: item.count,
+                    })}
+                  </div>
+                  {item.last_at && (
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                      {t('securityPage.triggerLast', { when: new Date(item.last_at).toLocaleString() })}
+                    </div>
+                  )}
+                </div>
+                {canManage && (
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      className="btn btn-outline btn-sm"
+                      onClick={() => setDraft({
+                        code: item.code,
+                        name: item.name,
+                        keys: item.keys.join(', '),
+                        camera_ids: item.camera_ids,
+                        pre_sec: item.pre_sec,
+                        post_sec: item.post_sec,
+                        active: item.active,
+                      })}
+                    >
+                      <Save size={13} />
+                      {t('securityPage.edit')}
+                    </button>
+                    <button
+                      className="btn btn-outline btn-sm"
+                      style={{ color: 'var(--danger)' }}
+                      onClick={() => void remove(item)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {fresh?.secret && (
+        <div style={{ marginTop: 12, padding: 12, borderRadius: 8, background: 'rgba(80,200,120,0.08)' }}>
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
+            {t('securityPage.triggerSecretTitle')}
+          </div>
+          <div style={{ fontSize: 12, marginBottom: 6 }}>{t('securityPage.triggerSecretHint')}</div>
+          <code style={{ display: 'block', fontSize: 12, wordBreak: 'break-all', marginBottom: 8 }}>
+            {fresh.secret}
+          </code>
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>
+            {t('securityPage.triggerExample')}
+          </div>
+          <code style={{ display: 'block', fontSize: 11, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+            {`curl -X POST http://<сервер>:8080/api/v1/hooks/${fresh.code} \\
+  -H 'Content-Type: application/json' \\
+  -H "X-NVR-Signature: sha256=$(printf '%s' '{"key":"gate_open"}' | openssl dgst -sha256 -hmac '${fresh.secret}' -hex | sed 's/^.* //')" \\
+  -d '{"key":"gate_open","note":"Калитка"}'`}
+          </code>
+        </div>
+      )}
+
+      {draft && (
+        <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <input
+            className="input"
+            placeholder={t('securityPage.triggerName')}
+            value={draft.name}
+            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+          />
+          <input
+            className="input"
+            placeholder={t('securityPage.triggerKeys')}
+            value={draft.keys}
+            onChange={(e) => setDraft({ ...draft, keys: e.target.value })}
+          />
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 13 }}>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              {t('securityPage.triggerPre')}
+              <input
+                className="input" type="number" min={0} max={120} style={{ width: 80 }}
+                value={draft.pre_sec}
+                onChange={(e) => setDraft({ ...draft, pre_sec: Number(e.target.value) })}
+              />
+            </label>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              {t('securityPage.triggerPost')}
+              <input
+                className="input" type="number" min={1} max={300} style={{ width: 80 }}
+                value={draft.post_sec}
+                onChange={(e) => setDraft({ ...draft, post_sec: Number(e.target.value) })}
+              />
+            </label>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input
+                type="checkbox"
+                checked={draft.active}
+                onChange={(e) => setDraft({ ...draft, active: e.target.checked })}
+              />
+              {t('securityPage.triggerActive')}
+            </label>
+          </div>
+
+          <div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+              {t('securityPage.triggerCameras')}
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', maxHeight: 160, overflow: 'auto' }}>
+              {cameras.map((c) => {
+                const on = draft.camera_ids.includes(c.id)
+                return (
+                  <button
+                    key={c.id}
+                    className={`btn btn-sm ${on ? 'btn-primary' : 'btn-outline'}`}
+                    style={{ fontSize: 12 }}
+                    onClick={() => setDraft({
+                      ...draft,
+                      camera_ids: on
+                        ? draft.camera_ids.filter((id) => id !== c.id)
+                        : [...draft.camera_ids, c.id],
+                    })}
+                  >
+                    {c.name}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => void save()}>
+              {busy ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
+              {t('securityPage.save')}
+            </button>
+            <button className="btn btn-outline btn-sm" onClick={() => setDraft(null)}>
+              {t('securityPage.cancel')}
+            </button>
+          </div>
         </div>
       )}
     </div>

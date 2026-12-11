@@ -130,6 +130,8 @@ type RouterConfig struct {
 	// SecuritySvc — режимы охраны: зоны, переключение и журнал.
 	// nil допустим: раздел просто не работает, остальная система — работает.
 	SecuritySvc *service.SecurityService
+	// TriggerSvc принимает внешние сигналы: ворота, шлейф, Home Assistant.
+	TriggerSvc *service.TriggerService
 	// HealthSvc собирает показатели здоровья камер OpenIPC (Majestic)
 	HealthSvc *service.CameraHealthService
 	// SettingsSvc меняет настройки камеры через HTTP API вместо SSH
@@ -342,6 +344,8 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	speakH := handlers.NewSpeakHandler(cfg.SpeakSvc)
 	// Охрана: режимы, зоны и журнал переключений.
 	securityH := handlers.NewSecurityHandler(cfg.SecuritySvc)
+	// Внешние сигналы: приём по подписи и настройка источников.
+	triggerH := handlers.NewTriggerHandler(cfg.TriggerSvc)
 
 	// Проверка доступа к объектам — одна на все обработчики, которые
 	// показывают камеру, её поток, её записи или контроллер СКУД.
@@ -506,6 +510,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		// Публичные
 		r.Get("/health", healthOK)
 		r.Post("/auth/login", authH.Login)
+		// Приём внешних сигналов: у реле и Home Assistant нет учётной
+		// записи на сервере. Вместо неё — подпись тела секретом источника,
+		// поэтому маршрут публичный (проверка внутри обработчика).
+		r.Post("/hooks/{source}", triggerH.Hook)
 		// Вход по коду подключения приложения: код приходит из QR-кода,
 		// который показал администратор. Публичный по той же причине, что
 		// и вход по паролю: токена у клиента ещё нет.
@@ -1018,6 +1026,13 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Put("/security/zones/{id}", securityH.SaveZone)
 			r.Delete("/security/zones/{id}", securityH.DeleteZone)
 			r.Get("/security/log", securityH.Log)
+
+			// Внешние сигналы: источники и журнал принятых сигналов.
+			// Приём — публичный /hooks/{source}, здесь только настройка.
+			r.Get("/security/triggers", triggerH.Sources)
+			r.Put("/security/triggers/{code}", triggerH.SaveSource)
+			r.Delete("/security/triggers/{code}", triggerH.DeleteSource)
+			r.Get("/security/trigger-events", triggerH.Events)
 
 			// СКУД
 			r.Get("/acs/controllers", acsH.ListControllers)

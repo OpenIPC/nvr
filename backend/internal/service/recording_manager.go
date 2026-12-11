@@ -382,8 +382,52 @@ func (m *RecordingManager) HandleEventPriority(ctx context.Context, cameraID uui
 		singleTrigger(triggerType, triggerDetail), true)
 }
 
-func (m *RecordingManager) handleEvent(ctx context.Context, cameraID uuid.UUID,
-	eventTime time.Time, triggers []domain.EventTrigger,
+// HandleExternal собирает клип по внешнему сигналу.
+//
+// Отличие от HandleEvent: пишем независимо от того, включена ли у камеры
+// запись по детекции. Сигнал «открылись ворота» сам по себе — повод для
+// записи; ждать, что камера в этот момент увидит объект, бессмысленно:
+// человек мог пройти вне поля зрения, а событие уже произошло.
+//
+// Буферы приходят из правила: у ворот нужно видеть машину до открытия,
+// а у калитки хватает нескольких секунд.
+func (m *RecordingManager) HandleExternal(ctx context.Context, cameraID uuid.UUID,
+	eventTime time.Time, preSec, postSec int, detail string) {
+
+	if preSec <= 0 {
+		preSec = 5
+	}
+	if postSec <= 0 {
+		postSec = 30
+	}
+
+	key := cameraID.String()
+	if !m.recorder.IsWriting(cameraID) {
+		url, err := m.cameras.StreamURLForRecord(ctx, cameraID)
+		if err != nil || url == "" {
+			log.Warn().Err(err).Str("camera_id", key[:8]).
+				Msg("нет RTSP для записи по внешнему сигналу")
+			return
+		}
+		if err := m.recorder.StartWriting(cameraID, url, "event"); err != nil {
+			log.Warn().Err(err).Str("camera_id", key[:8]).
+				Msg("не удалось начать запись по внешнему сигналу")
+			return
+		}
+	}
+
+	// Свой контекст: сборка клипа продолжается после возврата обработчика.
+	saveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	triggers := singleTrigger(domain.TriggerExternal, detail)
+	go func() {
+		defer cancel()
+		m.clipSem <- struct{}{}
+		defer func() { <-m.clipSem }()
+		m.collectAndSave(saveCtx, cameraID, eventTime, preSec, postSec, triggers)
+	}()
+}
+
+func (m *RecordingManager) handleEvent(ctx context.Context, cameraID uuid.UUID, eventTime time.Time, triggers []domain.EventTrigger,
 	bypassCooldown bool) {
 
 	cfg, err := m.settingsFor(ctx, cameraID)

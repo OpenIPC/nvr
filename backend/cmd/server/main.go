@@ -992,6 +992,31 @@ func main() {
 		securitySvc.WithPublisher(mqttBridge.PublishSecurityMode)
 	}
 
+	// Внешние сигналы охраны: «открылись ворота», шлейф, событие из HA.
+	//
+	// Сигнал идёт тем же путём, что и детекция: публикуем в
+	// cameras.<id>.detection с классом external — дальше его подхватят
+	// архив, лента, уведомления, вебхуки и задачи наблюдения. Отдельная
+	// ветка означала бы, что половина подписчиков о сигнале не узнает.
+	triggerSvc := service.NewTriggerService(db).
+		WithRecorder(func(ctx context.Context, cameraID uuid.UUID, at time.Time, pre, post int, detail string) {
+			recordingMgr.HandleExternal(ctx, cameraID, at, pre, post, detail)
+		})
+	if cfg.NatsURL != "" {
+		triggerNC, ncErr := nats.Connect(cfg.NatsURL, nats.Name("nvr-backend-triggers"))
+		if ncErr != nil {
+			log.Warn().Err(ncErr).Msg("внешние сигналы: нет связи с NATS")
+		} else {
+			defer triggerNC.Close()
+			triggerSvc.WithPublisher(func(cameraID uuid.UUID, payload []byte) {
+				if err := triggerNC.Publish(fmt.Sprintf("cameras.%s.detection", cameraID), payload); err != nil {
+					log.Warn().Err(err).Str("camera_id", cameraID.String()[:8]).
+						Msg("внешний сигнал: публикация события не удалась")
+				}
+			})
+		}
+	}
+
 	// Описания событий зрячей моделью. Очередь и фоновый обработчик живут
 	// в пакете caption: событие не должно ждать видеокарту, а при пике
 	// лишние подписи лучше потерять, чем задержать детекцию.
@@ -1120,6 +1145,7 @@ func main() {
 		AudioSvc:         audioSvc,
 		SpeakSvc:         speakSvc,
 		SecuritySvc:      securitySvc,
+		TriggerSvc:       triggerSvc,
 		HealthSvc:        healthSvc,
 		SettingsSvc:      settingsSvc,
 		PreviewSvc:       previewSvc,

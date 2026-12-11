@@ -4,7 +4,7 @@ import { camerasAPI, eventsAPI, DetectionEvent, TriggerType } from '../api/clien
 import { useAsync } from '../hooks/useApi'
 import { useLiveEvents } from '../hooks/useLiveEvents'
 import { TriggerBadges } from '../components/TriggerBadges'
-import { AlertTriangle, Car, User, Dog, Package, Eye, X, Download } from 'lucide-react'
+import { AlertTriangle, Car, User, Dog, Package, Eye, X, Download, DoorOpen } from 'lucide-react'
 import { authToken } from '../host/hostBridge'
 
 const classIcons: Record<string, any> = {
@@ -13,6 +13,9 @@ const classIcons: Record<string, any> = {
   truck: Car,
   dog: Dog,
   package: Package,
+  // Внешний сигнал: событие без объекта в кадре (ворота, шлейф, HA).
+  // Своя иконка нужна, чтобы в ленте оно не путалось с детекцией.
+  external: DoorOpen,
 }
 
 const classColors: Record<string, string> = {
@@ -21,6 +24,7 @@ const classColors: Record<string, string> = {
   truck: '#ff6b35',
   dog: '#34c759',
   package: '#af52de',
+  external: '#ffd60a',
 }
 
 /// Классы объектов в фильтре: код и ключ перевода.
@@ -312,7 +316,11 @@ export default function EventsPage() {
                       <td>
                         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           <Icon size={18} style={{ color }} />
-                          <span style={{ textTransform: 'capitalize' }}>{ev.object_class}</span>
+                          <span style={{ textTransform: 'capitalize' }}>
+                            {ev.object_class === 'external'
+                              ? t('eventsPage.classExternal')
+                              : ev.object_class}
+                          </span>
                           {ev.track_id && (
                             <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                               ID:{ev.track_id}
