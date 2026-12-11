@@ -639,6 +639,21 @@ services:
       # букву «Т») и на этом не проходила проверку длины. cct-модели ждут
       # ЦВЕТНОЙ кадр — см. PlateRecognizer._neural_read_text.
       PLATE_OCR_MODEL: "${AI_PLATE_OCR_MODEL:-cct-xs-v2-global-model}"
+      # Второй движок OCR — модель OCR3 (см. ai-detector/plate_ocr3.py):
+      # для трёхзначных регионов (116/154/190) cct-xs-v2-global почти
+      # не читает девятый символ. Включается значением «ocr3»; при
+      # пустом — стек прежний. Файлы движка первый старт качает из
+      # релиза OpenIPC/models; свои — том plate_models (/app/models/ocr3/)
+      # или AI_PLATE_OCR3_MODEL_URL (базовый каталог с этими тремя
+      # файлами, имена фиксированы).
+      PLATE_OCR_ENGINE: "${AI_PLATE_OCR_ENGINE:-}"
+      PLATE_OCR3_MODEL: "${AI_PLATE_OCR3_MODEL:-/app/models/ocr3/saved_model.xml}"
+      PLATE_OCR3_PATTERNS: "${AI_PLATE_OCR3_PATTERNS:-/app/models/ocr3/patterns_data.json}"
+      PLATE_OCR3_MODEL_URL: "${AI_PLATE_OCR3_MODEL_URL:-https://github.com/OpenIPC/models/releases/download/plate-ocr3}"
+      # Хеши трёх файлов релиза: закачка не публикует файл, не
+      # прошедший сверку. Свои веса или другой источник — замените
+      # хеши или очистите переменную, без неё проверка выключена.
+      PLATE_OCR3_SHA256: "${AI_PLATE_OCR3_SHA256:-saved_model.xml=52ca0664d4e08c01ddb837e866d578637b6f3ba0bef9981ff36178901fa02160 saved_model.bin=25f297748f7173ab7711607ecc0ab76aca0822626b543d27fef4e66c779c2690 patterns_data.json=8cd3f123565e51c9084ffff3435a43af7faca96b43ab3858927c0ba5158233aa}"
       # Детекция звука (YAMNet): выстрелы, крики, разбитое стекло и т.п.
       # Отключается, если нужен только видеоанализ — экономит CPU.
       ENABLE_AUDIO_DETECTION: "${AI_AUDIO:-true}"

@@ -234,6 +234,47 @@ class PlateRecognizer:
             "PLATE_OCR_MODEL", "european-plates-mobile-vit-v2-model")
         self._ocr_model = None
         self._ocr_model_tried_at = 0.0
+        # Движок нейро-OCR: «fast-plate-ocr» (по умолчанию) или «ocr3» —
+        # см. plate_ocr3.py. Строка, а не объект: контейнер без весов OCR3
+        # обязан стартовать и работать на cct/tesseract.
+        # «or» убирает пустую строку, которую отдаёт compose.
+        self.ocr_engine = os.getenv("PLATE_OCR_ENGINE", "") or "fast-plate-ocr"
+        self._ocr3 = None
+        self._ocr3_tried_at = 0.0
+        # Ставится только когда загрузка точно не самоисправится:
+        # подробности в _ocr3_read_text.
+        self._ocr3_disabled = False
+        # RU и KZ даются парой: номера двух стран в потоке перемешаны.
+        # «any» — не отсекать по стране и не подсовывать шаблоны.
+        region_l = (region or "").strip().lower()
+        if region_l in ("ru", "kz"):
+            self.ocr3_regions = ["ru", "kz"]
+        elif region_l in ("", "any"):
+            self.ocr3_regions = []
+        else:
+            self.ocr3_regions = [region_l]
+        # Запас кропа у движков разный: cct точнее без него, OCR3 — с 8%
+        # (86.0% против 82.2%): бокс детектора режет крайние знаки.
+        # Явный PLATE_CROP_PAD сильнее дефолта.
+        if self.ocr_engine == "ocr3" and "PLATE_CROP_PAD" not in os.environ:
+            self.CROP_PAD = 0.08
+        # Порог уверенности кандидатов OCR3: 0.6 — из замера (слабее —
+        # мусор в события, сильнее — потеря верных номеров). Парсится
+        # здесь, а не на уровне класса: класс грузится вместе с
+        # детектором до выбора движка, и кривое значение движка,
+        # которого нет, не должно валить старт всего сервиса.
+        self.ocr3_threshold = 0.6
+        if self.ocr_engine == "ocr3":
+            raw = os.getenv("PLATE_OCR3_THRESHOLD", "").strip()
+            if raw:
+                try:
+                    value = float(raw)
+                    if not 0.0 <= value <= 1.0:
+                        raise ValueError(raw)
+                    self.ocr3_threshold = value
+                except ValueError:
+                    logger.warning(f"кривой PLATE_OCR3_THRESHOLD={raw!r}, "
+                                   "работаю с порогом 0.6")
         # Детектор машин (COCO): нужен для поиска номера на крупных кадрах.
         self._vehicle_model = None
         self._vehicle_model_tried = False
@@ -476,6 +517,15 @@ class PlateRecognizer:
     # «K136TK147»), а без запаса три кадра из четырёх читаются точно.
     # Настройка оставлена на случай камер, где детектор режет крайние знаки.
     CROP_PAD = float(os.getenv("PLATE_CROP_PAD", "0"))
+
+    # --- Второй движок нейро-OCR: модель OCR3 (см. plate_ocr3.py) -----------
+    # Включается PLATE_OCR_ENGINE=ocr3. Веса и таблица шаблонов в образ не
+    # входят и кладутся в том plate_models, поэтому пути — переменными:
+    # другая установка может разложить файлы иначе.
+    OCR3_MODEL_PATH = os.getenv("PLATE_OCR3_MODEL",
+                                "/app/models/ocr3/saved_model.xml")
+    OCR3_PATTERNS_PATH = os.getenv("PLATE_OCR3_PATTERNS",
+                                   "/app/models/ocr3/patterns_data.json")
 
     # Поиск номера внутри найденной машины.
     #
@@ -758,6 +808,9 @@ class PlateRecognizer:
         Модель принимает изображение номера и сама приводит его к нужному
         размеру и цветности, поэтому подготовка сводится к оттенкам серого.
         """
+        # Движок «ocr3» читает кроп сам, путь ниже (cct) не выполняется.
+        if self.ocr_engine == "ocr3":
+            return self._ocr3_read_text(crop, fmt)
         if not self.ocr_model_name:
             return None
         if self._ocr_model is None and time.monotonic() - self._ocr_model_tried_at > 60:
@@ -802,6 +855,73 @@ class PlateRecognizer:
         probs = preds[0].char_probs
         conf = float(np.mean(probs)) if probs is not None and len(probs) else 0.5
         return text, conf
+
+    def _ocr3_files_present(self) -> bool:
+        """Полный ли набор файлов движка: xml, парный bin и шаблоны.
+
+        Ошибка импорта самого модуля приравнивается к «набор есть, но
+        не грузится»: модуль лежит в образе, и ждать его самоисправления
+        нечего.
+        """
+        try:
+            from plate_ocr3 import files_complete
+        except Exception:
+            return True
+        return files_complete(self.OCR3_MODEL_PATH,
+                              self.OCR3_PATTERNS_PATH)
+
+    def _ocr3_read_text(self, crop: np.ndarray,
+                        fmt: PlateFormat | None) -> tuple[str, float] | None:
+        """Читает номер моделью OCR3.
+
+        None — движок недоступен (caller откатывается на tesseract);
+        пустая строка — движок работает, номер не прочитан.
+        """
+        if self._ocr3_disabled:
+            return None
+        if self._ocr3 is None and time.monotonic() - self._ocr3_tried_at > 60:
+            self._ocr3_tried_at = time.monotonic()
+            try:
+                from plate_ocr3 import Ocr3Reader
+                self._ocr3 = Ocr3Reader(
+                    model_path=self.OCR3_MODEL_PATH,
+                    patterns_path=self.OCR3_PATTERNS_PATH,
+                    user_regions=self.ocr3_regions,
+                    threshold=self.ocr3_threshold)
+                logger.info("OCR номеров: движок ocr3, шаблоны регионов: "
+                            f"{self.ocr3_regions or 'нет'}")
+            except Exception as e:
+                # Отключение до перезапуска — только для ошибки, которая
+                # не самоисправится: полный набор файлов есть, но не
+                # грузится, или файлов нет и качать их неоткуда.
+                # Незавершённая закачка — другой случай: xml без парного
+                # набора значит «качается», докачку донесёт фоновый
+                # поток, и через минуту пробуем снова.
+                if self._ocr3_files_present() or \
+                        not os.getenv("PLATE_OCR3_MODEL_URL"):
+                    self._ocr3_disabled = True
+                    logger.warning(
+                        f"OCR3 не загрузился, остаёмся на tesseract: {e}")
+                return None
+        try:
+            def camera_ok(text: str) -> bool:
+                # Правила камеры перебирают кандидаты вместе с
+                # шаблонами движка: у камеры может быть свой шаблон и
+                # длина, и лучший по движку кандидат может им не
+                # соответствовать — тогда годен следующий.
+                if fmt is None:
+                    return True
+                return plate_format.matches_format(
+                    plate_format.normalize(text), fmt)
+
+            text, conf = self._ocr3.read(crop, accept=camera_ok)
+        except Exception as e:
+            # Сбой одного кропа не валит разбор кадра — отдаём запасному пути.
+            logger.debug(f"сбой распознавания номера движком ocr3: {e}")
+            return None
+        # OCR3 отдаёт строчные буквы — нормализуем. apply_confusions не нужен:
+        # спорные пары взвешены на декодировании (plate_ocr3.AMBIGUOUS).
+        return plate_format.normalize(text), conf
 
     def _read_text(self, crop: np.ndarray,
                    fmt: PlateFormat | None = None) -> tuple[str, float]:
