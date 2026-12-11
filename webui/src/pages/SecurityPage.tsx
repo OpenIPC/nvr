@@ -4,9 +4,10 @@ import {
   ShieldCheck, ShieldOff, ShieldAlert, Plus, Trash2, Loader2, Save, Camera,
 } from 'lucide-react'
 import {
-  acsAPI, camerasAPI, securityAPI, securityRulesAPI, securitySchedulesAPI, triggersAPI,
+  acsAPI, camerasAPI, securityAPI, securityRulesAPI, securitySchedulesAPI,
+  speakAPI, triggersAPI,
   type ACSController, type Camera as CameraInfo, type SecurityMode, type SecurityOverview, type SecurityRule,
-  type SecuritySchedule, type SecurityZone, type TriggerSource,
+  type SecuritySchedule, type SecurityZone, type TriggerSource, type TTSVoice,
 } from '../api/client'
 import { useToast } from '../context/ToastContext'
 import { usePermissions } from '../context/PermissionsContext'
@@ -769,6 +770,17 @@ function RulesCard({ modes, zones, cameras, canManage }: {
   const [items, setItems] = useState<SecurityRule[]>([])
   const [draft, setDraft] = useState<SecurityRule | null>(null)
   const [busy, setBusy] = useState(false)
+  // Голоса синтеза речи. Список статический и общий: запрашиваем один раз
+  // при открытии карточки, ошибку глотаем — без него останется голос
+  // по умолчанию, и правило всё равно сохранится.
+  const [voices, setVoices] = useState<TTSVoice[]>([])
+
+  useEffect(() => {
+    speakAPI
+      .voices()
+      .then((res) => setVoices(res.data.voices ?? []))
+      .catch(() => {})
+  }, [])
 
   const load = useCallback(async () => {
     try {
@@ -877,7 +889,14 @@ function RulesCard({ modes, zones, cameras, canManage }: {
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6, fontSize: 11, color: 'var(--text-secondary)' }}>
                     {rule.actions.record && <span>🎬 {t('securityPage.ruleActRecord')}</span>}
-                    {rule.actions.speak && <span>🔊 {rule.actions.speak.text}</span>}
+                    {rule.actions.speak && (
+                      <span>
+                        🔊 {rule.actions.speak.text}
+                        {rule.actions.speak.voice
+                          ? ` · ${rule.actions.speak.voice}`
+                          : ''}
+                      </span>
+                    )}
                     {rule.actions.notify && <span>🔔 {t('securityPage.ruleActNotify')}</span>}
                     {rule.actions.ptz && <span>🎯 {rule.actions.ptz.preset}</span>}
                   </div>
@@ -1052,6 +1071,34 @@ function RulesCard({ modes, zones, cameras, canManage }: {
                     )
                   })}
                 </div>
+
+                {/* Голос: охранные фразы привычнее мужским, объявления —
+                    женским. Пустое значение — голос по умолчанию сервера. */}
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
+                  {t('securityPage.ruleSpeakVoice')}
+                  <select
+                    className="input"
+                    style={{ maxWidth: 220 }}
+                    value={draft.actions.speak.voice || ''}
+                    onChange={(e) => setDraft({
+                      ...draft,
+                      actions: {
+                        ...draft.actions,
+                        speak: { ...draft.actions.speak!, voice: e.target.value },
+                      },
+                    })}>
+                    <option value="">{t('securityPage.ruleSpeakVoiceDefault')}</option>
+                    {voices.map((v) => (
+                      <option key={v.value} value={v.value}>
+                        {v.label}{v.gender === 'female'
+                          ? ` · ${t('securityPage.voiceFemale')}`
+                          : v.gender === 'male'
+                            ? ` · ${t('securityPage.voiceMale')}`
+                            : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
                   <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}
