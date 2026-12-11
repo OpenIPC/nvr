@@ -3,11 +3,14 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nvr/backend/internal/domain"
 	natspkg "github.com/nvr/backend/internal/nats"
@@ -278,11 +281,14 @@ func (e *SecurityRuleEngine) ObserveACS(ctx context.Context, ev domain.ACSEvent,
 	}
 
 	e.observe(ctx, ruleEvent{
-		CameraID:      cameraID,
-		CameraName:    ctrl.Name,
-		ControllerID:  ev.ControllerID,
-		ObjectClass:   domain.ObjectClassACS,
-		TriggerType:   string(domain.TriggerACS),
+		CameraID:     cameraID,
+		CameraName:   ctrl.Name,
+		ControllerID: ev.ControllerID,
+		ObjectClass:  domain.ObjectClassACS,
+		TriggerType:  string(domain.TriggerACS),
+		// Имя владельца карты: без него правило не может сказать
+		// «Добро пожаловать, Катя» — в событии есть только код метки.
+		MatchedName:   e.cardOwnerName(ctx, ev),
 		TriggerDetail: acsTriggerDetail(ev),
 		Snapshot:      nil,
 		Time:          ev.Timestamp,
@@ -403,6 +409,30 @@ func (e *SecurityRuleEngine) grantedRecently(ev domain.ACSEvent) bool {
 	// Время берём от события, а не от часов: журнал контроллера читается
 	// с задержкой, и «сейчас» здесь сдвинуло бы окно вперёд.
 	return ev.Timestamp.Sub(at) <= doorGrantWindow
+}
+
+// cardOwnerName возвращает имя владельца карты.
+//
+// Пустая строка — карта не выдавалась или имя не заполнено. Ошибка чтения
+// тоже даёт пустую строку: событие доступа должно пройти дальше, а фраза
+// без имени лучше, чем отсутствие реакции на проход.
+func (e *SecurityRuleEngine) cardOwnerName(ctx context.Context, ev domain.ACSEvent) string {
+	if ev.CardNumber == "" || e.db == nil {
+		return ""
+	}
+	var name string
+	err := e.db.QueryRow(ctx, `
+		SELECT COALESCE(name, '') FROM acs_cards
+		WHERE controller_id = $1
+		  AND (facility::text || ':' || card::text) = $2
+		LIMIT 1`, ev.ControllerID, ev.CardNumber).Scan(&name)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			log.Debug().Err(err).Msg("охрана: имя владельца карты не прочитано")
+		}
+		return ""
+	}
+	return strings.TrimSpace(name)
 }
 
 // cardKnown сообщает, выдавалась ли карта на этом контроллере.
@@ -629,10 +659,15 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 		if len(cameras) == 0 && ev.CameraID != uuid.Nil {
 			cameras = []uuid.UUID{ev.CameraID}
 		}
+		card := ""
+		if ev.ACS != nil {
+			card = ev.ACS.CardNumber
+		}
 		text := RenderSpeakText(act.Speak.Text, map[string]string{
 			"camera": ev.CameraName,
 			"object": ev.ObjectClass,
 			"name":   ev.MatchedName,
+			"card":   card,
 			"plate":  ev.PlateText,
 			"time":   ev.Time.Format("15:04"),
 			"detail": ev.TriggerDetail,

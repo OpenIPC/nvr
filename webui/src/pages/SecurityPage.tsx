@@ -1044,6 +1044,35 @@ function RulesCard({ modes, zones, cameras, canManage }: {
                     actions: { ...draft.actions, speak: { ...draft.actions.speak!, text: e.target.value } },
                   })} />
 
+                {/* Подсказка и готовые фразы для событий доступа: имя
+                    владельца карты приходит из справочника, и вписывать
+                    подстановку по памяти незачем. */}
+                {draft.source === 'acs' && (
+                  <>
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                      {t('securityPage.ruleSpeakAcsHint')}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {[
+                        'securityPage.ruleSpeakAcsWelcome',
+                        'securityPage.ruleSpeakAcsDenied',
+                        'securityPage.ruleSpeakAcsBye',
+                      ].map((key) => (
+                        <button key={key} className="btn btn-outline btn-sm" style={{ fontSize: 11 }}
+                          onClick={() => setDraft({
+                            ...draft,
+                            actions: {
+                              ...draft.actions,
+                              speak: { ...draft.actions.speak!, text: t(key) },
+                            },
+                          })}>
+                          {t(key)}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+
                 {/* Камеры: пусто — говорит камера события. Несколько нужны
                     там, где событие приходит с одной камеры, а динамик
                     стоит на другой. */}

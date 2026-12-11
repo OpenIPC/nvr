@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -557,11 +558,29 @@ func streamG711(ctx context.Context, session *Backchannel, audio []byte) error {
 // {camera}» не надо переписывать для каждой камеры. Неизвестные
 // подстановки остаются как есть — так опечатка видна в логе, а не
 // превращается в пустоту посреди фразы.
+// fallbackPattern ищет подстановки вида {name|гость}.
+var fallbackPattern = regexp.MustCompile(`\{([a-z_]+)\|([^}]*)\}`)
+
 func RenderSpeakText(tpl string, vars map[string]string) string {
 	if tpl == "" {
 		return ""
 	}
 	out := tpl
+
+	// Подстановка с запасным значением: {name|гость}.
+	//
+	// Нужна для фраз, где имя обязательно по смыслу: «Добро пожаловать,
+	// {name}» без имени превращается в «Добро пожаловать,» — обрыв на
+	// середине. Запасное слово делает фразу целой и для незнакомой карты.
+	fallback := fallbackPattern.FindAllStringSubmatch(out, -1)
+	for _, m := range fallback {
+		value := vars[m[1]]
+		if strings.TrimSpace(value) == "" {
+			value = m[2]
+		}
+		out = strings.ReplaceAll(out, m[0], value)
+	}
+
 	for k, v := range vars {
 		if v == "" {
 			continue
@@ -570,7 +589,7 @@ func RenderSpeakText(tpl string, vars map[string]string) string {
 	}
 	// Пустые подстановки, которые не заменились, убираем: «камера »
 	// с висящим предлогом звучит как обрыв.
-	for _, k := range []string{"camera", "object", "name", "plate", "time", "detail"} {
+	for _, k := range []string{"camera", "object", "name", "plate", "time", "detail", "card", "user"} {
 		out = strings.ReplaceAll(out, "{"+k+"}", "")
 	}
 	out = strings.Join(strings.Fields(out), " ")
