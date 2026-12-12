@@ -654,6 +654,26 @@ services:
       # прошедший сверку. Свои веса или другой источник — замените
       # хеши или очистите переменную, без неё проверка выключена.
       PLATE_OCR3_SHA256: "${AI_PLATE_OCR3_SHA256:-saved_model.xml=52ca0664d4e08c01ddb837e866d578637b6f3ba0bef9981ff36178901fa02160 saved_model.bin=25f297748f7173ab7711607ecc0ab76aca0822626b543d27fef4e66c779c2690 patterns_data.json=8cd3f123565e51c9084ffff3435a43af7faca96b43ab3858927c0ba5158233aa}"
+      # Атрибутика машины в событии о номере — движок mm2
+      # (см. ai-detector/vehicle_make.py): марка, модель, тип кузова,
+      # цвет, ракурс, направление и год считаются по рамке машины,
+      # которую и так ищет детектор номеров. Включается значением
+      # «mm2»; без переменной событие живёт как раньше. Порог
+      # PLATE_MM2_THRESHOLD относится к марке/модели/типу, остальное
+      # публикуется с сырыми оценками. Файлы движка (веса ~22 МБ +
+      # таблицы) качаются из релиза OpenIPC/models; свои — том
+      # plate_models (/app/models/mm2/) или AI_PLATE_MM2_MODEL_URL.
+      PLATE_VEHICLE_MAKE: "${AI_PLATE_VEHICLE_MAKE:-}"
+      PLATE_MM2_MODEL: "${AI_PLATE_MM2_MODEL:-/app/models/mm2/saved_model.xml}"
+      PLATE_MM2_IDS: "${AI_PLATE_MM2_IDS:-/app/models/mm2/model_ids.json}"
+      PLATE_MM2_MODEL_URL: "${AI_PLATE_MM2_MODEL_URL:-https://github.com/OpenIPC/models/releases/download/vehicle-mm2}"
+      PLATE_MM2_THRESHOLD: "${AI_PLATE_MM2_THRESHOLD:-0.5}"
+      # Хеши трёх файлов релиза: закачка не публикует файл, не
+      # прошедший сверку. Свои веса или другой источник — замените
+      # хеши или объявите переменную пустой. Пустое и правда
+      # выключает проверку: запас «-» берёт перечисленное только при
+      # не заданной переменной, «:-» съел бы и пустое значение.
+      PLATE_MM2_SHA256: "${AI_PLATE_MM2_SHA256-saved_model.xml=27bc3a583574d7d73827732b4a155205d7b695ac04bcba039f9ac85bf83f7ac8 saved_model.bin=04e7bb55244a8e4f095b2d42fe189c9ee8a5b4ac257396a5dbd0529aa01d4575 model_ids.json=4ae9684fd5c5cfbf3de038206adde359d617adf8913844ed8b4290c023fc9d94}"
       # Детекция звука (YAMNet): выстрелы, крики, разбитое стекло и т.п.
       # Отключается, если нужен только видеоанализ — экономит CPU.
       ENABLE_AUDIO_DETECTION: "${AI_AUDIO:-true}"
