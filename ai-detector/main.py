@@ -1102,6 +1102,69 @@ async def main():
         finally:
             snapshot_waiters.pop(req_id, None)
 
+    async def refine_vehicle_attrs(camera_id: str, probes: list, plate_rec) -> None:
+        """Досчитывает марку машины по соседним кадрам, если с одного не вышло.
+
+        Зачем. Марку модель читает неустойчиво: на одном кадре машина смазана
+        или повёрнута, и уверенность не дотягивает до порога. Замер 12.12.2026
+        по архиву: из 39 событий о номере за сутки марка нашлась у одного —
+        то есть оператор почти никогда не получает ответ на вопрос «что за
+        машина проехала». Соседние кадры уже копятся для другого пути (см.
+        handle_vehicle_attrs), здесь тот же приём применяется к серверному
+        чтению номеров и к кадрам зоны.
+
+        Правило выбора — better_vehicle: приоритет у марки, а признаки одного
+        кадра согласованы между собой, поэтому атрибуты не смешиваются из
+        разных кадров, а берётся лучший кадр целиком.
+
+        Считается только когда марки нет: если она уже есть, лишний инференс
+        отнимал бы процессор у общего цикла кадров.
+        """
+        if not probes or plate_rec is None:
+            return
+        if all(getattr(getattr(p, "vehicle", None), "make", "") for p in probes):
+            return
+
+        frames = []
+        recent = recent_frames.get(camera_id)
+        if recent:
+            # Только свежие кадры: машина могла уехать, и марка с кадра
+            # полуторасекундной давности относилась бы уже к другой машине.
+            limit = time.time() - ATTR_FRAME_MAX_AGE
+            for ts, data in list(recent)[::-1][:ATTR_EXTRA_FRAMES]:
+                if ts < limit:
+                    continue
+                img = cv2.imdecode(np.frombuffer(data, np.uint8).copy(),
+                                   cv2.IMREAD_COLOR)
+                if img is not None:
+                    frames.append(img)
+        if not frames:
+            return
+
+        from vehicle_make import better_vehicle
+
+        def work():
+            best = None
+            for img in frames:
+                found = plate_rec.vehicle_attrs_for_frame(img)
+                if better_vehicle(best, found):
+                    best = found
+                if best is not None and best.make:
+                    # Марка найдена — остальные кадры не нужны: признаки
+                    # этого кадра согласованы с ней, а инференс стоит времени.
+                    break
+            return best
+
+        best = await asyncio.to_thread(work)
+        if best is None:
+            return
+        for p in probes:
+            if better_vehicle(getattr(p, "vehicle", None), best):
+                p.vehicle = best
+        logger.debug(f"[{camera_id[:8]}] атрибуты машины: кадров просмотрено "
+                     f"{len(frames)}, марка "
+                     f"{'есть' if best.make else 'не найдена'}")
+
     async def publish_recognition(nc, camera_id, kind, probes, snapshot_b64, frame=None):
         """Публикует события распознавания лиц или номеров.
 
@@ -1625,6 +1688,15 @@ async def main():
                 except Exception as e:
                     logger.debug(f"[{camera_id[:8]}] сбой распознавания номеров: {e}")
 
+            # Марка машины с одного кадра читается редко, и событие о номере
+            # оставалось без ответа «что за машина». Догоняем по соседним
+            # кадрам, но только когда марки нет.
+            if plate_probes and cfg.vehicle_attributes:
+                try:
+                    await refine_vehicle_attrs(camera_id, plate_probes, plate_rec)
+                except Exception as e:
+                    logger.debug(f"[{camera_id[:8]}] уточнение атрибутов: {e}")
+
         # Снимок события и публикация вынесены в отдельную функцию, потому
         # что снимок полного кадра приходит от публикатора через доли
         # секунды. В общем цикле кадров ожидание остановило бы разбор
@@ -1970,6 +2042,15 @@ async def main():
                   if not config_store.plate_reported_recently(camera_id, p.text, cfg)]
         if not probes:
             return
+
+        # Кадр зоны вырезан по границе зоны, и атрибутику машины с него не
+        # считают (см. detect выше). Берём признаки с полных кадров камеры:
+        # они копятся для детекции объектов, и машина на них целиком.
+        if cfg.vehicle_attributes:
+            try:
+                await refine_vehicle_attrs(camera_id, probes, plate_rec)
+            except Exception as e:
+                logger.debug(f"[{camera_id[:8]}] уточнение атрибутов: {e}")
 
         snapshot_b64 = None
         if send_snapshot and cfg.save_snapshots:

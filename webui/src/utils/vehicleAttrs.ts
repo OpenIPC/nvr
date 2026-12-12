@@ -99,7 +99,12 @@ export function vehicleAttrsText(vehicle: VehicleDescription | null | undefined)
   if (vehicle.color) parts.push(vehicle.color)
   if (vehicle.orientation) parts.push(vehicle.orientation)
   if (vehicle.yearFrom) {
-    const to = vehicle.yearTo ? `–${vehicle.yearTo}` : ''
+    // Год выпуска модель отдаёт диапазоном, и часто он вырожденный
+    // (2016–2016). В таком случае печатаем одно число: «2016–2016» читается
+    // как ошибка вывода, а не как «выпуск 2016 года».
+    const to = vehicle.yearTo && vehicle.yearTo !== vehicle.yearFrom
+      ? `–${vehicle.yearTo}`
+      : ''
     parts.push(`${vehicle.yearFrom}${to}`)
   }
   return parts.join(' · ')

@@ -309,6 +309,10 @@ export default function EventsPage() {
                 {events.map((ev) => {
                   const Icon = classIcons[ev.object_class] || Eye
                   const color = classColors[ev.object_class] || 'var(--text-secondary)'
+                  // Признаки машины считаются один раз на строку: строка
+                  // собирается из восьми полей метаданных, и вызов в разметке
+                  // повторялся бы при каждой перерисовке списка.
+                  const vehicleText = vehicleAttrsText(vehicleFromMetadata(ev.metadata))
                   return (
                     <tr key={ev.id}>
                       <td style={{ whiteSpace: 'nowrap', fontSize: 13 }}>
@@ -387,7 +391,22 @@ export default function EventsPage() {
                           <span title={ev.caption} style={{ fontStyle: 'italic' }}>
                             {ev.caption}
                           </span>
-                        ) : '—'}
+                        ) : null}
+                        {/* Признаки машины (марка, кузов, цвет, ракурс) есть
+                            сразу — их считает движок атрибутики вместе с
+                            номером, а не зрячая модель. Раньше они выводились
+                            только в окне снимка, и в журнале событие о номере
+                            выглядело как «Описание: —», хотя база знала про
+                            машину всё. */}
+                        {vehicleText && (
+                          <div style={{ marginTop: ev.caption ? 2 : 0, fontWeight: 500 }}>
+                            <span style={{ color: 'var(--text-secondary)' }}>
+                              {t('eventsPage.vehicle')}:{' '}
+                            </span>
+                            {vehicleText}
+                          </div>
+                        )}
+                        {!ev.caption && !vehicleText && '—'}
                       </td>
                       <td>
                         {/* Снимок отдаётся отдельным эндпоинтом: <img> не может
