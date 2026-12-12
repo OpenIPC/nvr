@@ -1866,7 +1866,7 @@ async def main():
     plate_interval = float(os.getenv("PLATE_OCR_INTERVAL", "0.5"))
     plate_last_try: dict[str, float] = {}
 
-    async def handle_plate_frame(payload: bytes):
+    async def handle_plate_frame(payload: bytes, now: float):
         if len(payload) < 40:
             return
         camera_id = payload[:36].decode("ascii", errors="ignore").strip()
@@ -1901,6 +1901,11 @@ async def main():
             return
 
         if not probes:
+            # Пустой кадр — тоже наблюдение: он гасит группы камеры.
+            # Иначе сильное чтение пережидало бы неопределённо долгую
+            # паузу (машина уехала, камера встала) и «дотягивалось» до
+            # следующего похожего номера уже другой машины.
+            plate_confirm.feed(camera_id, [], now)
             return
 
         # Отмечаем видимость номера ещё до подтверждения по кадрам: пока
@@ -1918,7 +1923,7 @@ async def main():
         # выходили '77452', '38', '09'. Без этого требования одиночное
         # срабатывание сразу становилось событием и запускало запись
         # видео, в которой никакой машины нет.
-        confirmed = plate_confirm.feed(camera_id, probes, time.time())
+        confirmed = plate_confirm.feed(camera_id, probes, now)
         if not confirmed:
             logger.debug(f"[{camera_id[:8]}] номер не подтверждён кадрами: "
                          f"{[p.text for p in probes]}")
@@ -2004,7 +2009,12 @@ async def main():
                     # на нескольких кадрах подряд (см. PLATE_OCR_INTERVAL).
                     continue
                 plate_in_flight += 1
-                asyncio.create_task(parse_plate_frame(msg.data))
+                # Время приёма кадра задаёт его порядок в памяти
+                # подтверждения: разбор идёт параллельно и заканчивается
+                # не по порядку, а направление движения номера считается
+                # по порядку камеры, а не по порядку окончания OCR.
+                asyncio.create_task(
+                    parse_plate_frame(msg.data, time.monotonic()))
             except asyncio.TimeoutError:
                 continue
             except Exception as e:
@@ -2013,11 +2023,11 @@ async def main():
                 logger.error(f"Plate worker {worker_id} error: {e}")
                 await asyncio.sleep(1)
 
-    async def parse_plate_frame(payload: bytes):
+    async def parse_plate_frame(payload: bytes, now: float):
         """Разбор одного кадра зоны: счётчик занятости ведётся здесь."""
         nonlocal plate_in_flight
         try:
-            await handle_plate_frame(payload)
+            await handle_plate_frame(payload, now)
         except Exception as e:
             logger.error(f"разбор кадра зоны: {e}")
         finally:

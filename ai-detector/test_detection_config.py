@@ -242,6 +242,11 @@ check("похожесть: два отличия — разные номера",
       similar_plate("E217HT14", "E217AB14") is False)
 check("похожесть: разные длины — разные номера",
       similar_plate("E217H", "E217HT14") is False)
+# Усечённое чтение (проглочен последний знак) — тот же номер: иначе событие
+# с полным текстом после усечённого проходит фильтр повторов как «новый».
+check("похожесть: усечённое чтение — тот же номер",
+      similar_plate("E426CK116", "E426CK11") is True
+      and similar_plate("A123BC77", "A123BC777") is True)
 
 check("номера: второе прочтение того же номера подавляем",
       plate_store.plate_reported_recently("cam4", "E217HT14", plate_cfg) is False
@@ -250,6 +255,11 @@ check("номера: третье прочтение тоже подавляем
       plate_store.plate_reported_recently("cam4", "E217HY14", plate_cfg) is True)
 check("номера: другая машина (два отличия) — новое событие",
       plate_store.plate_reported_recently("cam4", "A123BC77", plate_cfg) is False)
+# Событие ушло с усечённым текстом, затем лучший полный текст —
+# это тот же визит машины, а не второй номер: подавление обязано узнать.
+check("номера: полный текст после усечённого — не второе событие",
+      plate_store.plate_reported_recently("cam7", "A123BC77", plate_cfg) is False
+      and plate_store.plate_reported_recently("cam7", "A123BC777", plate_cfg) is True)
 
 # Пока машина в кадре, запись не должна устаревать по паузе: иначе тот же
 # стоящий номер приносит событие заново раз в cooldown_sec (проверено на

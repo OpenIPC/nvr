@@ -14,7 +14,17 @@
 усечённое и полное чтение одного номера образуют разные группы, и
 событием может стать более слабое из них.
 
-Внутри группы события ждёт лучшее чтение, а не первое: новое чтение
+Похожести по тексту недостаточно: два номера своей машины могут
+отличаться на один символ, и тогда один из них потерял бы группу.
+Продолжением группы считается чтение, похожее на неё И близкое к ней
+по рамке; без рамки (её не бывает только в тестах) остаётся текст.
+
+Непрерывность группы определяется последним наблюдением, а лучшее
+чтение хранится отдельно: цепочка чтений «77 → 78 → 88» подряд
+остаётся одной группой, хотя первое и последнее отличается на два
+знака. Событие ждёт лучшее чтение группы, а не последнее.
+
+Внутри группы событие ждёт лучшее чтение, а не первое: новое чтение
 смещает текущее, только если заметно увереннее (гистерезис), а при
 спорном соотношении длиннее — полное чтение несёт больше информации,
 чем усечённое.
@@ -23,18 +33,30 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, replace
-from typing import Iterable
+from dataclasses import dataclass, replace
 
-# Дробим гистерезис: новое чтение обязано быть в HYSTERESIS раз
+# Гистерезис лучшего чтения: новое чтение обязано быть в HYSTERESIS раз
 # увереннее текущего, чтобы занять его место. Меньше единицы — потому
 # что условие записано как «новое * коэффициент > старое»: 0.85 требует
-# превосходства примерно на 18%.
+# превосходства примерно на 18%. Значение взято из схемы подтверждения,
+# которая была проверена корпусным замером на 600 кропов: при 0.85 точные
+# совпадения с номером растут на каждом уровне «дрожания» чтений, а
+# ослабление до равенства превращает выбор в пинг-понг равных чтений.
 HYSTERESIS = 0.85
 
 # Через сколько секунд тишины (ни одной активной группы) гейт движения
-# перестаёт экономить и запускает распознавание принудительно.
+# перестаёт экономить и запускает распознавание принудительно. Гейт ещё
+# не подключён, значение диагностическое; задано от каденции зоны —
+# кадры идут ~2,5 раза в секунду, 10 с — это ~25 пропущенных кадров,
+# после которых дожидаться подтверждения уже нечего.
 PENDING_TTL = 10.0
+
+# Сколько тишины пережидает группа до исчезновения. Кадры зоны идут
+# ~2,5 раза в секунду: пауза длиннее двух секунд — это минимум пять
+# пропущенных кадров, то есть номер ушёл из вида или камера встала.
+# Тянуть счётчик через такую паузу нельзя: подтверждение требовало
+# ПОДРЯД идущих кадров, а не «когда-нибудь снова».
+STALE_TTL = 2.0
 
 
 def edit_distance_at_most_one(a: str, b: str) -> bool:
@@ -74,16 +96,23 @@ def similar_reading(a: str, b: str) -> bool:
 class _Group:
     """Один номер в памяти подтверждения.
 
-    best_text / best_conf — текущий кандидат на публикацию; streak —
-    сколько кадров подряд группа наблюдается; centers — центры рамок,
-    по ним считается направление движения.
+    best_text / best_conf — кандидат на публикацию, выбирается гистерезисом;
+    last_text / box — последнее наблюдение: по ним кадр решает, его ли это
+    группа (свежая строка и свежая рамка, а не лучшее чтение всех времён);
+    streak — сколько кадров ПОДРЯД группа наблюдается; first / last —
+    два крайних центра рамки с временем наблюдения, по ним считается
+    направление (хранить всю историю не нужно, крайние и есть концы
+    траектории, а кадры зоны приходят не по порядку — порядок даёт время).
     """
 
     best_text: str
     best_conf: float
+    last_text: str = ""
     streak: int = 1
-    centers: list[tuple[float, float]] = field(default_factory=list)
     seen_at: float = 0.0
+    box: dict | None = None
+    first: tuple[float, float, float] | None = None
+    last: tuple[float, float, float] | None = None
 
 
 @dataclass
@@ -94,13 +123,56 @@ class ConfirmedPlate:
     direction: int | None    # движение номера в кадре, градусы, или None
 
 
+def _offer(g: _Group, text: str, conf: float) -> None:
+    """Предлагает группе чтение как кандидата на публикацию."""
+    decisively_better = conf * HYSTERESIS > g.best_conf
+    decisively_worse = g.best_conf * HYSTERESIS > conf
+    fuller = len(text) > len(g.best_text)
+    if decisively_better or not decisively_worse and fuller:
+        g.best_text = text
+        g.best_conf = conf
+
+
+def _boxes_close(a: dict | None, b: dict | None) -> bool:
+    """Две рамки одного номера или рядом: пересечение с запасом.
+
+    Рамки расширяются на четверть своего размера: между кадрами зоны
+    номер смещается, и точное пересечение резало бы совпадение. Нет
+    рамки у одной из сторон — сравнивать нечем, считаем близкими
+    (текстовая похожесть уже проверена вызывающим).
+    """
+    if not a or not b:
+        return True
+    try:
+        ax1 = a["x"] - a.get("w", 0) * 0.25
+        ax2 = a["x"] + a.get("w", 0) * 1.25
+        ay1 = a["y"] - a.get("h", 0) * 0.25
+        ay2 = a["y"] + a.get("h", 0) * 1.25
+        bx1 = b["x"] - b.get("w", 0) * 0.25
+        bx2 = b["x"] + b.get("w", 0) * 1.25
+        by1 = b["y"] - b.get("h", 0) * 0.25
+        by2 = b["y"] + b.get("h", 0) * 1.25
+    except (KeyError, TypeError, ValueError):
+        return True
+    return ax1 < bx2 and bx1 < ax2 and ay1 < by2 and by1 < ay2
+
+
+def _matches_group(probe, g: _Group) -> bool:
+    """Похоже ли чтение на группу: текст + близость рамок."""
+    if not similar_reading(probe.text, g.last_text) \
+            and not similar_reading(probe.text, g.best_text):
+        return False
+    return _boxes_close(getattr(probe, "bbox", None), g.box)
+
+
 class PlateConfirm:
     """Счётчики подтверждения по камерам.
 
     Аналог прежних плоских голосов (номер -> сколько кадров подряд),
     но группа хранит лучшее чтение, а не первое. Состояние живёт один
     кадр: неподтвердившаяся группа исчезает, поэтому накопить счётчик
-    нельзя — только пронаблюдать номер подряд.
+    нельзя — только пронаблюдать номер подряд. Пустой кадр (ничего не
+    прочитано) — тоже событие для памяти: он гасит все группы камеры.
     """
 
     def __init__(self, confirm_frames: int):
@@ -136,6 +208,10 @@ class PlateConfirm:
     def feed(self, camera_id: str, probes: list, now: float) -> list:
         """Принимает чтения кадра, возвращает подтверждённые.
 
+        now — момент ПРИЁМА кадра (не окончания OCR): воркеры разбирают
+        кадры параллельно и заканчивают не по порядку, а направление
+        движения и непрерывность считают по порядку камеры.
+
         На выходе — по одному зонду на подтверждённую группу: текст и
         уверенность заменены на лучшие в группе, рамка и атрибуты —
         от зонда текущего кадра. Неподтверждённые и вторые зонды той
@@ -143,79 +219,107 @@ class PlateConfirm:
         """
         cur_groups: list[_Group] = []
         confirmed: list[tuple[_Group, object]] = []
-        prev = self._groups.get(camera_id, [])
         taken: set[int] = set()
 
-        # Существующая группа забирает первый похожий зонд кадра — ровно
-        # один на группу. Иначе два варианта одного номера надували бы
-        # счётчик за единственный кадр.
-        for g in prev:
-            for idx, p in enumerate(probes):
-                if idx in taken or not similar_reading(p.text, g.best_text):
-                    continue
+        for g in self._groups.get(camera_id, []):
+            # Группа переживает паузу только короткую: длинная тишина
+            # значит, что номер ушёл, и тянуть счётчик через неё нельзя.
+            if now - g.seen_at > STALE_TTL:
+                continue
+            # Все зонды кадра, похожие на группу и рядом с ней по рамке.
+            # Дубль одного номера (двойная детекция) не надувает
+            # счётчик: кадр один, и bump у группы тоже один.
+            matches = [(idx, p) for idx, p in enumerate(probes)
+                       if idx not in taken and _matches_group(p, g)]
+            if not matches:
+                continue
+            for idx, _ in matches:
                 taken.add(idx)
-                g.streak += 1
-                g.seen_at = now
-                cur_groups.append(g)
-                center = _probe_center(p)
-                if center is not None:
-                    g.centers.append(center)
-                decisively_better = p.confidence * HYSTERESIS > g.best_conf
-                decisively_worse = g.best_conf * HYSTERESIS > p.confidence
-                fuller = len(p.text) > len(g.best_text)
-                if decisively_better or not decisively_worse and fuller:
-                    g.best_text = p.text
-                    g.best_conf = p.confidence
-                if g.streak >= self.confirm_frames:
-                    confirmed.append((g, p))
-                break
+            # Представитель кадра — самое уверенное чтение из совпавших:
+            # его рамка и текст становятся «последним наблюдением».
+            rep = max(matches, key=lambda m: (m[1].confidence,
+                                               len(m[1].text)))[1]
+            g.streak += 1
+            g.seen_at = max(g.seen_at, now)
+            g.last_text = rep.text
+            g.box = getattr(rep, "bbox", None) or g.box
+            _observe(g, rep, now)
+            # Но кандидат на публикацию выбирается среди ВСЕХ чтений
+            # кадра: поздний дубль с более полным текстом не должен
+            # теряться только потому, что встал в списке не первым.
+            for _, p in sorted(matches, key=lambda m: m[1].confidence):
+                _offer(g, p.text, p.confidence)
+            cur_groups.append(g)
+            if g.streak >= self.confirm_frames:
+                confirmed.append((g, rep))
 
         # Зонды, не доставшиеся ни одной группе, начинают новые. Зонд,
-        # похожий на уже созданную в этом кадре группу, её не дублирует:
-        # усечённое и полное чтение одной машины — один номер, не два.
+        # похожий на группу этого кадра текстом И рамкой, — её дубль:
+        # чтение предлагаем кандидатом, но кадром группы не считаем.
+        # Похожие текстом, но ДАЛЕКИЕ по рамке — это вторая машина со
+        # своим номером: она получает собственную группу.
         for idx, p in enumerate(probes):
             if idx in taken:
                 continue
-            if any(similar_reading(p.text, g.best_text) for g in cur_groups):
+            near = next((g for g in cur_groups if _matches_group(p, g)), None)
+            if near is not None:
+                _offer(near, p.text, p.confidence)
                 continue
-            g = _Group(p.text, p.confidence, seen_at=now)
-            center = _probe_center(p)
-            if center is not None:
-                g.centers.append(center)
+            g = _Group(p.text, p.confidence, last_text=p.text, seen_at=now,
+                       box=getattr(p, "bbox", None))
+            _observe(g, p, now)
             cur_groups.append(g)
+            # Порог в один кадр означает «подтверждение не нужно» —
+            # новый номер подтверждается сразу.
+            if self.confirm_frames <= 1:
+                confirmed.append((g, p))
 
+        # Скользящее среднее уверенности: 0.9/0.1 — медленное
+        # сглаживание. Здесь только диагностика: на решения о событиях
+        # это среднее пока не влияет. Пустой кадр ничего не меняет:
+        # нулевого чтения не было, обнулять накопленное нечем.
         ema = self._conf_ema.get(camera_id)
         for p in probes:
-            if ema is None:
-                ema = p.confidence
-            else:
-                ema = 0.9 * ema + 0.1 * p.confidence
-        self._conf_ema[camera_id] = ema if ema is not None else 0.0
+            ema = p.confidence if ema is None \
+                else 0.9 * ema + 0.1 * p.confidence
+        if ema is not None:
+            self._conf_ema[camera_id] = ema
         self._groups[camera_id] = cur_groups
 
         out: list[ConfirmedPlate] = []
         for g, p in confirmed:
             best = replace(p, text=g.best_text, confidence=g.best_conf)
             out.append(ConfirmedPlate(probe=best,
-                                      direction=_direction(g.centers)))
+                                      direction=_direction(g.first, g.last)))
         return out
 
 
-def _probe_center(probe) -> tuple[float, float] | None:
-    """Центр рамки зонда в пикселях, если рамка задана."""
+def _observe(g: _Group, probe, now: float) -> None:
+    """Запоминает центр рамки наблюдения с его временем.
+
+    Хранятся только крайние точки траектории — для направления движения
+    нужны именно они, а вся история росла бы бесконечно у номера, который
+    стоит в зоне часами. Кадры приходят не по порядку, поэтому «первая»
+    и «последняя» точка выбираются по времени, а не по порядку вызова.
+    """
     bbox = getattr(probe, "bbox", None)
     if not bbox:
-        return None
+        return
     try:
         x = float(bbox.get("x", 0)) + float(bbox.get("w", 0)) / 2
         y = float(bbox.get("y", 0)) + float(bbox.get("h", 0)) / 2
     except (TypeError, ValueError):
-        return None
-    return x, y
+        return
+    point = (now, x, y)
+    if g.first is None or now < g.first[0]:
+        g.first = point
+    if g.last is None or now >= g.last[0]:
+        g.last = point
 
 
-def _direction(centers: Iterable[tuple[float, float]]) -> int | None:
-    """Направление движения номера по цепочке центров, кратное 15°.
+def _direction(first: tuple[float, float, float] | None,
+               last: tuple[float, float, float] | None) -> int | None:
+    """Направление движения номера между крайними точками, кратное 15°.
 
     Угол поворачивается к оси «вверх кадра — 0°, по часовой», как у
     атрибутики машин: потребитель метаданных не должен различать два
@@ -223,11 +327,10 @@ def _direction(centers: Iterable[tuple[float, float]]) -> int | None:
     кратных пятнадцати: точность центров по кадрам зоны невысока, и
     плавная шкала — ложная точность.
     """
-    pts = list(centers)
-    if len(pts) < 2:
+    if first is None or last is None:
         return None
-    x1, y1 = pts[0]
-    x2, y2 = pts[-1]
+    x1, y1 = first[1], first[2]
+    x2, y2 = last[1], last[2]
     dx = x2 - x1
     dy = y1 - y2  # в экранных координатах ось Y смотрит вниз
     norm = math.hypot(dx, dy)
