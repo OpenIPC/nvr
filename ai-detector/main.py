@@ -56,11 +56,11 @@ from detection_config import (
     EpisodeTracker,
     LineCrossingTracker,
     bbox_center,
-    similar_plate,
 )
 from recognition import FaceRecognizer, PlateRecognizer
 from plate_format import PlateFormat
 from plate_zone import has_plate_zone, zone_box
+from plate_confirm import PlateConfirm
 from audio_pipeline import AudioPipeline
 from embeddings import crop_with_padding
 from attributes import dominant_color, dominant_colors_by_parts
@@ -417,28 +417,11 @@ PLATE_CONFIRM_FRAMES = int(os.getenv("PLATE_CONFIRM_FRAMES", "2"))
 # то, ради чего журнал нужен.
 MAX_DECISIONS_PER_FRAME = int(os.getenv("DECISIONS_PER_FRAME", "12"))
 
-# Голоса по камерам: камера -> {номер: сколько кадров подряд он виден}.
-plate_votes: dict[str, dict[str, int]] = {}
-
-
-def confirm_plates(camera_id: str, texts: list[str]) -> list[str]:
-    """Оставляет только номера, подтверждённые соседними кадрами.
-
-    Текстуры читаются по-разному от кадра к кадру, а настоящий номер —
-    одинаково, пока машина в кадре. Счётчик сбрасывается каждый кадр,
-    поэтому подтверждение требует последовательности, а не накопления.
-    """
-    previous = plate_votes.get(camera_id, {})
-    current: dict[str, int] = {}
-    for text in texts:
-        count = 1
-        for seen, seen_count in previous.items():
-            if similar_plate(text, seen):
-                count = max(count, seen_count + 1)
-                break
-        current[text] = count
-    plate_votes[camera_id] = current
-    return [t for t, c in current.items() if c >= PLATE_CONFIRM_FRAMES]
+# Голоса по камерам: похожие чтения складываются в группы, см.
+# plate_confirm.py. Группа хранит лучшее чтение и требует увидеть
+# номер в нескольких кадрах ПОДРЯД — так отбрасываются одиночные
+# срабатывания на текстурах.
+plate_confirm = PlateConfirm(confirm_frames=PLATE_CONFIRM_FRAMES)
 
 
 def ensure_plate_model() -> None:
@@ -1165,7 +1148,8 @@ async def main():
                      f"{len(frames)}, марка "
                      f"{'есть' if best.make else 'не найдена'}")
 
-    async def publish_recognition(nc, camera_id, kind, probes, snapshot_b64, frame=None):
+    async def publish_recognition(nc, camera_id, kind, probes, snapshot_b64,
+                                  frame=None, plate_directions=None):
         """Публикует события распознавания лиц или номеров.
 
         Детектор не сравнивает со справочником сам: он отправляет «сырые»
@@ -1228,6 +1212,12 @@ async def main():
                 # хранит их как есть, без отдельной схемы.
                 if probe.vehicle is not None:
                     ev["metadata"].update(probe.vehicle.metadata())
+                # Направление движения номера в кадре — само по себе,
+                # не путать с vehicle_direction (ракурс машины).
+                if plate_directions and probe.text in plate_directions:
+                    d = plate_directions[probe.text]
+                    if d is not None:
+                        ev["metadata"]["plate_direction"] = d
                 logger.info(f"[{camera_id[:8]}] номер: {probe.text} "
                             f"(уверенность {probe.confidence:.2f})")
 
@@ -1974,7 +1964,7 @@ async def main():
     plate_interval = float(os.getenv("PLATE_OCR_INTERVAL", "0.5"))
     plate_last_try: dict[str, float] = {}
 
-    async def handle_plate_frame(payload: bytes):
+    async def handle_plate_frame(payload: bytes, now: float):
         if len(payload) < 40:
             return
         camera_id = payload[:36].decode("ascii", errors="ignore").strip()
@@ -2009,6 +1999,11 @@ async def main():
             return
 
         if not probes:
+            # Пустой кадр — тоже наблюдение: он гасит группы камеры.
+            # Иначе сильное чтение пережидало бы неопределённо долгую
+            # паузу (машина уехала, камера встала) и «дотягивалось» до
+            # следующего похожего номера уже другой машины.
+            plate_confirm.feed(camera_id, [], now)
             return
 
         # Отмечаем видимость номера ещё до подтверждения по кадрам: пока
@@ -2026,12 +2021,16 @@ async def main():
         # выходили '77452', '38', '09'. Без этого требования одиночное
         # срабатывание сразу становилось событием и запускало запись
         # видео, в которой никакой машины нет.
-        confirmed = confirm_plates(camera_id, [p.text for p in probes])
+        confirmed = plate_confirm.feed(camera_id, probes, now)
         if not confirmed:
             logger.debug(f"[{camera_id[:8]}] номер не подтверждён кадрами: "
                          f"{[p.text for p in probes]}")
             return
-        probes = [p for p in probes if p.text in confirmed]
+        # Группа отдаёт лучшее чтение с его уверенностью; рамка и
+        # атрибуты — от зонда текущего кадра. Направление движения
+        # номера пойдёт в метаданные события отдельно.
+        probes = [cp.probe for cp in confirmed]
+        plate_directions = {cp.probe.text: cp.direction for cp in confirmed}
 
         # Один номер — одно событие, пока машина не уехала.
         #
@@ -2092,7 +2091,8 @@ async def main():
             jpeg = detector.encode_jpeg(snapshot_frame)
             if jpeg:
                 snapshot_b64 = base64.b64encode(jpeg).decode("ascii")
-        await publish_recognition(nc, camera_id, "plate", probes, snapshot_b64)
+        await publish_recognition(nc, camera_id, "plate", probes, snapshot_b64,
+                                  plate_directions=plate_directions)
 
     async def plate_worker(worker_id: int):
         """Забирает кадры зоны из очереди и передаёт их на разбор.
@@ -2116,7 +2116,12 @@ async def main():
                     # на нескольких кадрах подряд (см. PLATE_OCR_INTERVAL).
                     continue
                 plate_in_flight += 1
-                asyncio.create_task(parse_plate_frame(msg.data))
+                # Время приёма кадра задаёт его порядок в памяти
+                # подтверждения: разбор идёт параллельно и заканчивается
+                # не по порядку, а направление движения номера считается
+                # по порядку камеры, а не по порядку окончания OCR.
+                asyncio.create_task(
+                    parse_plate_frame(msg.data, time.monotonic()))
             except asyncio.TimeoutError:
                 continue
             except Exception as e:
@@ -2125,11 +2130,11 @@ async def main():
                 logger.error(f"Plate worker {worker_id} error: {e}")
                 await asyncio.sleep(1)
 
-    async def parse_plate_frame(payload: bytes):
+    async def parse_plate_frame(payload: bytes, now: float):
         """Разбор одного кадра зоны: счётчик занятости ведётся здесь."""
         nonlocal plate_in_flight
         try:
-            await handle_plate_frame(payload)
+            await handle_plate_frame(payload, now)
         except Exception as e:
             logger.error(f"разбор кадра зоны: {e}")
         finally:
