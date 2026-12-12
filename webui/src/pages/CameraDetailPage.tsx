@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
+import CameraAssistant from '../components/CameraAssistant'
 import { useParams, useNavigate } from 'react-router-dom'
 import { camerasAPI, logsAPI, majesticAPI, eventsAPI, type Camera, type DetectionEvent, type StreamInfo, type NTPStatus, type LogRemoteState, type MajesticWatchState } from '../api/client'
 import { useAsync } from '../hooks/useApi'
@@ -26,7 +27,7 @@ import CameraDeviceCard from '../components/CameraDeviceCard'
 import {
   ArrowLeft, RefreshCw, Wifi, WifiOff, Radio, Info,
   Eye, Settings, AlertTriangle, Pencil, RotateCw, Power, PowerOff, Loader2, Crosshair, Volume2, Sliders,
-  Clock, ScrollText, Activity, Layers, Video,
+  Clock, ScrollText, Activity, Layers, Video, MessageCircle,
 } from 'lucide-react'
 
 /**
@@ -53,7 +54,7 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
   // Вкладки показываем по правам: настройки камеры, детекция и звук —
   // разные права, и у диспетчера из них есть только просмотр.
   const { can } = usePermissions()
-  const [tab, setTab] = useState<'live' | 'events' | 'detection' | 'recording' | 'audio' | 'settings' | 'advanced'>('live')
+  const [tab, setTab] = useState<'live' | 'events' | 'ask' | 'detection' | 'recording' | 'audio' | 'settings' | 'advanced'>('live')
   // Команда разговора от оболочки настольного приложения. undefined —
   // обычный браузер, где панель разговора живёт сама по себе.
   const [talkWanted, setTalkWanted] = useState<boolean | undefined>(undefined)
@@ -536,6 +537,17 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
                 <AlertTriangle size={14} />
                 {t('cameraPage.tabEvents', { count: eventsData?.total || 0 })}
               </button>
+              {/* «Спросить» — вопросы по этой камере. Камера известна из
+                  карточки, поэтому её не нужно называть словами: голосовое
+                  распознавание путает названия, и без области вопросы
+                  уходили не туда. */}
+              <button
+                className={`btn ${tab === 'ask' ? 'btn-primary' : 'btn-outline'} btn-sm`}
+                onClick={() => setTab('ask')}
+              >
+                <MessageCircle size={14} />
+                {t('cameraPage.tabAsk')}
+              </button>
               <button
                 className={`btn ${tab === 'detection' ? 'btn-primary' : 'btn-outline'} btn-sm`}
                 onClick={() => setTab('detection')}
@@ -616,6 +628,10 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
                   {streamInfo?.snapshot_url && <InfoRow label={t('cameraPage.lSnapshot')} value={streamInfo.snapshot_url} mono />}
                 </div>
               </div>
+            )}
+
+            {tab === 'ask' && camera && (
+              <CameraAssistant cameraId={camera.id} cameraName={camera.name} />
             )}
 
             {tab === 'events' && (

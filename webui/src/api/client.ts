@@ -4260,7 +4260,48 @@ export interface WatchTask {
   speak_text: string
   /** Голос синтезатора для этой задачи. Пусто — по умолчанию. */
   speak_voice: string
+  /** Каналы доставки: telegram, push, max. Пустой — один channel. */
+  channels: string[]
+  /** Свой текст уведомления; пусто — собирается автоматически. */
+  message_text: string
+  /** Окно уведомлений, минуты от полуночи. Нет — без ограничения. */
+  notify_from_min?: number | null
+  notify_to_min?: number | null
+  /** Камеры с динамиком для озвучки; пусто — камера события. */
+  speak_camera_ids: string[]
+  /** Прикладывать к уведомлению снимок и видео. */
+  send_snapshot: boolean
+  send_clip: boolean
   created_at: string
+}
+
+/**
+ * Данные формы задачи наблюдения.
+ *
+ * Один тип и для создания, и для правки: в браузере форма одна, и два
+ * разных набора полей разошлись бы при первой же новой настройке.
+ */
+export interface WatchTaskInput {
+  title: string
+  detection_kinds: string[]
+  object_classes: string[]
+  colors?: string[]
+  camera_ids: string[]
+  match_types: string[]
+  person_names: string[]
+  plate_patterns: { mode: string; value: string }[]
+  channels: string[]
+  message_text: string
+  speak_text: string
+  speak_voice: string
+  send_snapshot: boolean
+  send_clip: boolean
+  cooldown_minutes: number
+  active: boolean
+  once: boolean
+  notify_from_min: number | null
+  notify_to_min: number | null
+  speak_camera_ids: string[]
 }
 
 /** Одно срабатывание задачи: что, когда и на какой камере совпало. */
@@ -4281,6 +4322,24 @@ export interface WatchHit {
 
 export const watchAPI = {
   list: () => api.get<{ tasks: WatchTask[] }>('/watch-tasks'),
+  /** Создание задачи из формы в браузере. */
+  create: (input: WatchTaskInput) =>
+    api.post<WatchTask>('/watch-tasks', {
+      ...input,
+      source_text: '',
+      // Канал одиночным полем оставляем пустым: список channels новее и
+      // точнее, а сервер подставит адресата приложения сам.
+      channel: '',
+      target: '',
+    }),
+  /**
+   * Полная правка задачи, включая критерии.
+   *
+   * В форме человек правит то же, что сам заполнял; разница только в том,
+   * что поля уже заполнены.
+   */
+  update: (id: string, input: WatchTaskInput) =>
+    api.patch<WatchTask>(`/watch-tasks/${id}`, input),
   /**
    * Включает или выключает задачу, не удаляя критерии.
    *
@@ -4303,6 +4362,43 @@ export const watchAPI = {
   /** История срабатываний. before — время самой ранней показанной записи. */
   hits: (id: string, params?: { limit?: number; before?: string }) =>
     api.get<{ hits: WatchHit[] }>(`/watch-tasks/${id}/hits`, { params: params ?? {} }),
+}
+
+// --- Помощник ---
+
+/** Файл, который помощник приложил к ответу. */
+export interface AssistantMedia {
+  kind: 'video' | 'photo'
+  caption: string
+  camera: string
+  when: string
+  /** По этим идентификаторам файл запрашивается отдельно. */
+  recording_id?: string
+  event_id?: string
+}
+
+/** Ответ помощника: текст и, если нашлось событие, файл. */
+export interface AssistantAnswer {
+  text: string
+  media?: AssistantMedia
+}
+
+export const assistantAPI = {
+  /**
+   * Вопрос помощнику.
+   *
+   * `cameraId` — область вопроса: из карточки камеры спрашивают про неё, и
+   * камеру не нужно называть словами. Это не только удобство: голосовое
+   * распознавание путает названия камер, и без области вопросы уходят не
+   * туда.
+   */
+  ask: (text: string, cameraId?: string) =>
+    api.post<AssistantAnswer>(
+      '/assistant/ask',
+      { text, ...(cameraId ? { camera_id: cameraId } : {}) },
+      // Разбор фразы моделью бывает долгим: обычных 15 секунд не хватает.
+      { timeout: 60000 },
+    ),
 }
 
 /** Зона охраны: набор камер и дверей СКУД. */

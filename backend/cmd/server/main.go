@@ -12,6 +12,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -930,6 +931,22 @@ func main() {
 			// Модель разбирает фразы, которые не разобрать по словам.
 			tgBot.WithWatchPlanner(llmClient)
 		}
+
+		// Ссылка на момент события в архиве: без неё найденную запись
+		// приходится искать руками, хотя бот уже знает камеру и время.
+		tgBot.WithArchiveLink(func(cameraID uuid.UUID, at time.Time) string {
+			if strings.TrimSpace(cfg.PublicURL) == "" || cameraID == uuid.Nil {
+				return ""
+			}
+			params := []string{
+				"date=" + at.Format("2006-01-02"),
+				"cameras=" + cameraID.String(),
+				"from_time=" + at.Add(-time.Minute).Format("15:04"),
+				"to_time=" + at.Add(2*time.Minute).Format("15:04"),
+				"t=" + at.Format("15:04:05"),
+			}
+			return strings.TrimRight(cfg.PublicURL, "/") + "/recordings?" + strings.Join(params, "&")
+		})
 
 		// Записи и снимки по запросу: «пришли видео с курятника».
 		// Хранилище знает и локальные пути, и MinIO; описание кадра даёт
