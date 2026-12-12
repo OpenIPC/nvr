@@ -288,6 +288,11 @@ func main() {
 	recognitionSvc := service.NewRecognitionService(recognitionRepo)
 	if detSubscriber != nil {
 		detSubscriber.WithRecognition(recognitionSvc)
+		// Атрибуты машины (марка, цвет, ракурс, год) принимаются по
+		// настройке со страницы распознавания: событие с номером приходит
+		// часто, поэтому ответ кэшируется в адаптере.
+		detSubscriber.WithVehicleAttributes(
+			newVehicleAttributePolicyAdapter(recognitionRepo))
 	}
 
 	// Запись видео: ffmpeg пишет сегменты, менеджер собирает клипы по событиям.

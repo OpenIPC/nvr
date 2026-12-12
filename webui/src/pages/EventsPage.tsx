@@ -453,6 +453,12 @@ function SnapshotModal({ event, onClose }: { event: DetectionEvent; onClose: () 
   const plateText = (event.metadata as any)?.plate_text as string | undefined
   const trigger = (event as any).trigger_type as TriggerType | undefined
 
+  // Атрибуты машины приходят от движка атрибутики вместе с номером.
+  // Собираем строку только из того, что определено: движок отдаёт поля по
+  // отдельности, и отсутствие года или цвета — нормальное состояние, а не
+  // повод рисовать прочерки.
+  const vehicleText = vehicleAttrsText(event.metadata)
+
   return (
     <div
       onClick={onClose}
@@ -513,6 +519,12 @@ function SnapshotModal({ event, onClose }: { event: DetectionEvent; onClose: () 
               <strong style={{ fontFamily: 'monospace' }}>{plateText}</strong>
             </span>
           )}
+          {vehicleText && (
+            <span>
+              <span style={{ color: 'var(--text-secondary)' }}>{t('eventsPage.vehicle')}: </span>
+              {vehicleText}
+            </span>
+          )}
           {event.match_type && event.match_type !== 'unknown' && (
             <span style={{ color: event.match_type === 'blocked' ? 'var(--danger)' : 'var(--success)' }}>
               {event.match_type === 'blocked' ? t('eventsPage.blocked') : t('eventsPage.fromDirectory')}
@@ -528,4 +540,28 @@ function SnapshotModal({ event, onClose }: { event: DetectionEvent; onClose: () 
       </div>
     </div>
   )
+}
+
+// vehicleAttrsText собирает строку атрибутов машины для карточки события.
+//
+// Значения приходят от модели латиницей (white, Front) — так они и
+// сохраняются в метаданных, и переводов для них нет намеренно: это данные,
+// а не подписи интерфейса. Порядок — от самого надёжного признака к
+// самому спорному: цвет и ракурс модель определяет увереннее, чем год.
+function vehicleAttrsText(meta: Record<string, unknown> | undefined): string {
+  if (!meta) return ''
+  const parts: string[] = []
+  const make = String(meta.vehicle_make || '').trim()
+  const model = String(meta.vehicle_model || '').trim()
+  const body = String(meta.vehicle_body || '').trim()
+  const name = [make, model].filter(Boolean).join(' ')
+  if (name) parts.push(name)
+  if (body) parts.push(body)
+  if (meta.vehicle_color) parts.push(String(meta.vehicle_color))
+  if (meta.vehicle_orientation) parts.push(String(meta.vehicle_orientation))
+  if (meta.vehicle_year_from) {
+    const to = meta.vehicle_year_to ? `–${meta.vehicle_year_to}` : ''
+    parts.push(`${meta.vehicle_year_from}${to}`)
+  }
+  return parts.join(' · ')
 }

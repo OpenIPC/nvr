@@ -183,30 +183,39 @@ class VehicleAttrs:
         нечёткой оценкой (NaN, бесконечность) не публикуется: JSON
         выдал бы её литералами NaN/Infinity, и строгий парсер на
         стороне потребителя отбросил бы всё событие, а не один атрибут.
+
+        Ключи идут с префиксом `vehicle_`. Причина не косметическая: в
+        том же событии уже есть `color` — доминирующий цвет выреза,
+        посчитанный по палитре другого словаря (orange/cyan/purple/
+        pink), и поиск «красная машина» в архиве живёт именно на нём.
+        Без префикса цвет машины (`silver`, `brown`) лёг бы в тот же
+        ключ и смешал два словаря в одном признаке.
         """
         out: dict = {}
         if self.make and math.isfinite(self.make_confidence):
-            out["make"] = self.make
-            out["model"] = self.model
-            out["body_type"] = self.body_type
-            out["make_confidence"] = round(self.make_confidence, 4)
+            out["vehicle_make"] = self.make
+            out["vehicle_model"] = self.model
+            out["vehicle_body"] = self.body_type
+            out["vehicle_make_confidence"] = round(self.make_confidence, 4)
         if self.color and math.isfinite(self.color_confidence):
-            out["color"] = self.color
-            out["color_confidence"] = round(self.color_confidence, 4)
+            out["vehicle_color"] = self.color
+            out["vehicle_color_confidence"] = round(
+                self.color_confidence, 4)
         if self.orientation and math.isfinite(self.orientation_confidence):
-            out["orientation"] = self.orientation
-            out["orientation_confidence"] = round(
+            out["vehicle_orientation"] = self.orientation
+            out["vehicle_orientation_confidence"] = round(
                 self.orientation_confidence, 4)
         if self.direction is not None and \
                 math.isfinite(self.direction_confidence):
-            out["direction"] = self.direction
-            out["direction_confidence"] = round(
+            out["vehicle_direction"] = self.direction
+            out["vehicle_direction_confidence"] = round(
                 self.direction_confidence, 4)
         if self.year_from is not None and \
                 math.isfinite(self.year_confidence):
-            out["year_from"] = self.year_from
-            out["year_to"] = self.year_to
-            out["year_confidence"] = round(self.year_confidence, 4)
+            out["vehicle_year_from"] = self.year_from
+            out["vehicle_year_to"] = self.year_to
+            out["vehicle_year_confidence"] = round(
+                self.year_confidence, 4)
         return out
 
 

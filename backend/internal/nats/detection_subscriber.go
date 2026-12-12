@@ -95,10 +95,13 @@ type DetectionSubscriber struct {
 	// tracks — последние рамки кадра по камерам. Из них рисуется наложение
 	// поверх видео: события пишутся эпизодами и для наложения не годятся.
 	tracks *live.TrackStore
-	// decisions — последние решения детектора: что прошло фильтры, что
-	// отклонено и почему. Без них «камера видит машину, а события нет»
-	// неотличимо от поломки.
-	decisions *live.DecisionStore
+        // decisions — последние решения детектора: что прошло фильтры, что
+        // отклонено и почему. Без них «камера видит машину, а события нет»
+    // неотличимо от поломки.
+    decisions *live.DecisionStore
+    // vehiclePolicy — правила приёма атрибутов машины из события о номере.
+    // nil допустим: тогда сохраняется всё, что прислал детектор.
+    vehiclePolicy VehicleAttributePolicy
 }
 
 // CaptionSink принимает кадры событий на текстовое описание.
@@ -680,7 +683,15 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 	}
 
 	bboxJSON, _ := json.Marshal(ev.BBox)
-	metaJSON, _ := json.Marshal(ev.Metadata)
+        // Атрибуты машины проходят через настройки приёма: выключенный
+        // приём или порог уверенности решают, попадут ли они в журнал.
+        // Фильтруем до сериализации — в базе не должно оказаться того,
+        // что оператор принимать отказался.
+        meta := ev.Metadata
+        if ev.RecognizePlate != nil {
+                meta = s.filterVehicleAttributes(ctx, meta)
+        }
+        metaJSON, _ := json.Marshal(meta)
 
 	// Сопоставление со справочниками: лицо — по эмбеддингу, номер — по тексту.
 	// Результат кладём в отдельные колонки, чтобы по ним можно было фильтровать
@@ -712,7 +723,7 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 
 	// Признаки для точного поиска — отдельными строками. Ошибка не должна
 	// терять событие: поиск по признакам дополнительный, а детекция — нет.
-	saveAttributes(ctx, s.db, eventID, ev.Metadata, match.Name)
+        saveAttributes(ctx, s.db, eventID, meta, match.Name)
 
 	// Вектор лица сохраняем отдельно: без него нельзя ни показать
 	// неопознанные лица, ни назвать человека задним числом.
@@ -1093,7 +1104,98 @@ func (s *DetectionSubscriber) Close() {
 // Список фиксирован намеренно: имя атрибута — часть схемы поиска, а не
 // произвольный ключ из метаданных. Новый признак добавляется здесь и в
 // разборе запроса, но не появляется сам собой из чужого JSON.
-var attributeNames = []string{"color", "color_top", "color_bottom", "plate_text"}
+//
+// Атрибуты машины идут с префиксом vehicle_ — так они не смешиваются с
+// color (доминирующий цвет выреза по своей палитре) и сразу видно, что
+// значение пришло от движка атрибутики, а не посчитано по гистограмме.
+var attributeNames = []string{"color", "color_top", "color_bottom", "plate_text",
+        "vehicle_make", "vehicle_model", "vehicle_body", "vehicle_color",
+        "vehicle_orientation"}
+
+// VehicleAttributePolicy отвечает, принимать ли атрибуты машины.
+//
+// Нужен интерфейс, а не готовая структура: подписчик не должен знать про
+// таблицу настроек, а настройки читаются с кэшем — иначе каждое событие с
+// номером давало бы лишний запрос к базе.
+type VehicleAttributePolicy interface {
+        VehicleAttributes(ctx context.Context) (enabled bool, minConfidence float64)
+}
+
+// WithVehicleAttributes подключает правила приёма атрибутов машины.
+//
+// Без политики атрибуты сохраняются как пришли: это состояние «сервер
+// настроек не знает», и терять данные из-за этого незачем.
+func (s *DetectionSubscriber) WithVehicleAttributes(policy VehicleAttributePolicy) *DetectionSubscriber {
+        s.vehiclePolicy = policy
+        return s
+}
+
+// vehicleAttributeGroups — группы атрибутов машины и их оценки уверенности.
+//
+// Группа отбрасывается целиком, если её оценка ниже порога: половина
+// атрибутов от одной машины хуже, чем их отсутствие — по марке без года
+// оператор не поймёт, ошибка это или машина правда такая.
+var vehicleAttributeGroups = [][]string{
+        {"vehicle_make", "vehicle_model", "vehicle_body", "vehicle_make_confidence"},
+        {"vehicle_color", "vehicle_color_confidence"},
+        {"vehicle_orientation", "vehicle_orientation_confidence"},
+        {"vehicle_direction", "vehicle_direction_confidence"},
+        {"vehicle_year_from", "vehicle_year_to", "vehicle_year_confidence"},
+}
+
+// filterVehicleAttributes применяет настройку приёма к метаданным события.
+//
+// Выключенный приём выбрасывает атрибуты целиком: обещание «не принимаем»
+// должно означать, что их нет ни в журнале, ни в поиске, ни в API.
+func (s *DetectionSubscriber) filterVehicleAttributes(ctx context.Context, meta map[string]any) map[string]any {
+        if len(meta) == 0 {
+                return meta
+        }
+        enabled, minConfidence := true, 0.0
+        if s.vehiclePolicy != nil {
+                enabled, minConfidence = s.vehiclePolicy.VehicleAttributes(ctx)
+        }
+
+        out := make(map[string]any, len(meta))
+        for k, v := range meta {
+                if !strings.HasPrefix(k, "vehicle_") {
+                        out[k] = v
+                }
+        }
+        if !enabled {
+                return out
+        }
+        for _, group := range vehicleAttributeGroups {
+                confKey := group[len(group)-1]
+                conf, ok := numberFromMeta(meta[confKey])
+                if !ok || conf < minConfidence {
+                        continue
+                }
+                for _, key := range group {
+                        if v, exists := meta[key]; exists {
+                                out[key] = v
+                        }
+                }
+        }
+        return out
+}
+
+// numberFromMeta достаёт число из метаданных (JSON даёт float64).
+func numberFromMeta(raw any) (float64, bool) {
+        switch v := raw.(type) {
+        case float64:
+                return v, true
+        case float32:
+                return float64(v), true
+        case int:
+                return float64(v), true
+        case json.Number:
+                f, err := v.Float64()
+                return f, err == nil
+        default:
+                return 0, false
+        }
+}
 
 // saveAttributes сохраняет признаки события для точного поиска по архиву.
 //

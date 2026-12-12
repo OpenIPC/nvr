@@ -3575,6 +3575,10 @@ export interface PlateRecognitionSettings {
   region: string
   snapshot_unknown: boolean
   alert_blocked: boolean
+  /** Принимать ли атрибуты машины, которые детектор присылает с номером. */
+  vehicle_attributes: boolean
+  /** Ниже этого порога атрибут отбрасывается; 0 — принимаем всё. */
+  vehicle_min_confidence: number
 }
 
 export interface RecognitionSettings {

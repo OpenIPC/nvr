@@ -1390,6 +1390,9 @@ export default {
     ocrThreshold: 'Minimum OCR confidence',
     ocrHint: 'Below the threshold the plate is considered unreliable and is not saved',
     alertBlockedPlates: 'Mark blocked plates as alarms',
+    vehicleAttrs: 'Accept vehicle attributes (make, colour, year)',
+    vehicleThreshold: 'Minimum attribute confidence',
+    vehicleHint: 'An attribute below the threshold is dropped; 0 accepts everything the detector sends',
   },
 
   cardsModal: {
@@ -3171,6 +3174,7 @@ export default {
     inPreview: 'Object: ',
     confidence: 'Confidence: ',
     plateNumber: 'Plate: ',
+    vehicle: 'Vehicle',
     blocked: 'Blocked',
     fromDirectory: 'From the directory',
     trigger: 'Trigger: {{name}}',

@@ -697,7 +697,10 @@ func (h *ArchiveSearchHandler) parseQueryDetailed(ctx context.Context,
 
 	classes := normalizeVocab(parsed.Classes, archiveObjectClasses)
 	colors := normalizeVocab(parsed.Colors, archiveColorNames())
-	if len(classes) == 0 && len(colors) == 0 {
+	// Марку и модель модель переводит в латиницу: в метаданных они так и
+	// хранятся, и запрос «тойота камри» иначе не совпадёт ни с чем.
+	vehicle := normalizeVehicleWords(parsed.Vehicle)
+	if len(classes) == 0 && len(colors) == 0 && len(vehicle) == 0 {
 		// Модель не добавила ничего, чего не нашёл словарь: не выдаём
 		// словарь за работу модели.
 		return byDictionary, "dictionary", "", time.Since(started)
@@ -709,6 +712,9 @@ func (h *ArchiveSearchHandler) parseQueryDetailed(ctx context.Context,
 	}
 	if len(colors) > 0 {
 		merged.Colors = colors
+	}
+	if len(vehicle) > 0 {
+		merged.Vehicle = vehicle
 	}
 	h.storeParseResult(query, merged, "llm")
 	return merged, "llm", "", time.Since(started)
@@ -1410,4 +1416,27 @@ func intersectCameras(requested, allowed []uuid.UUID) []uuid.UUID {
 		}
 	}
 	return result
+}
+
+// normalizeVehicleWords приводит марку и модель к тому виду, в котором их
+// хранит движок атрибутики: латиница, нижний регистр.
+//
+// Перевод делает модель, а не мы: таблицы соответствий «камри» → «camry»
+// не существует, и придумывать её — значит гарантированно отставать от
+// списка моделей.
+func normalizeVehicleWords(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		word := strings.ToLower(strings.TrimSpace(item))
+		if len([]rune(word)) < 2 {
+			continue
+		}
+		if _, ok := seen[word]; ok {
+			continue
+		}
+		seen[word] = struct{}{}
+		out = append(out, word)
+	}
+	return out
 }

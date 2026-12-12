@@ -1271,6 +1271,9 @@ export default {
     ocrThreshold: 'OCR 최소 신뢰도',
     ocrHint: '임계값보다 낮으면 번호판을 신뢰할 수 없는 것으로 보고 저장하지 않습니다',
     alertBlockedPlates: '차단된 번호판을 경보로 표시',
+    vehicleAttrs: '차량 속성 수집(제조사, 색상, 연식)',
+    vehicleThreshold: '속성 최소 신뢰도',
+    vehicleHint: '기준보다 낮은 속성은 버립니다. 0이면 감지기가 보낸 값을 모두 받습니다',
   },
 
   cardsModal: {
@@ -2858,6 +2861,7 @@ export default {
     inPreview: '객체: ',
     confidence: '정확도: ',
     plateNumber: '번호판: ',
+    vehicle: '차량',
     blocked: '차단됨',
     fromDirectory: '명부에 있음',
     trigger: '트리거: {{name}}',

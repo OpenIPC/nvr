@@ -1409,6 +1409,9 @@ export default {
     ocrThreshold: 'Минимальная уверенность OCR',
     ocrHint: 'Ниже порога номер считается ненадёжным и не сохраняется',
     alertBlockedPlates: 'Помечать заблокированные номера как тревожные',
+    vehicleAttrs: 'Принимать атрибуты машины (марка, цвет, год)',
+    vehicleThreshold: 'Минимальная уверенность атрибутов',
+    vehicleHint: 'Атрибут ниже порога отбрасывается; 0 — принимать всё, что пришло от детектора',
   },
 
   cardsModal: {
@@ -3213,6 +3216,7 @@ export default {
     inPreview: 'Объект: ',
     confidence: 'Точность: ',
     plateNumber: 'Номер: ',
+    vehicle: 'Машина',
     blocked: 'Заблокирован',
     fromDirectory: 'Из справочника',
     trigger: 'Триггер: {{name}}',

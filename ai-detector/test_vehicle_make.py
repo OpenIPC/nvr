@@ -187,12 +187,13 @@ check("пиксели поделены на 255",
 
 md = attrs.metadata()
 check("metadata: марка, модель, тип, оценка",
-      md["make"] == "Toyota" and md["model"] == "Corolla"
-      and md["body_type"] == "Sedan" and md["make_confidence"] == 0.7,
+      md["vehicle_make"] == "Toyota" and md["vehicle_model"] == "Corolla"
+      and md["vehicle_body"] == "Sedan"
+      and md["vehicle_make_confidence"] == 0.7,
       f"{md}")
 check("metadata: цвет, ракурс, направление, год",
-      md["color"] == "red" and md["orientation"] == "Rear"
-      and md["direction"] == 90 and md["year_from"] == 2007,
+      md["vehicle_color"] == "red" and md["vehicle_orientation"] == "Rear"
+      and md["vehicle_direction"] == 90 and md["vehicle_year_from"] == 2007,
       f"{md}")
 
 # Не-числа в оценках (NaN, бесконечность) выгрызают группу целиком:
@@ -208,7 +209,8 @@ bad = vm.VehicleAttrs(make="Toyota", model="Corolla",
                       year_confidence=float("inf"))
 md = bad.metadata()
 check("группы с не-числами не публикуются",
-      md == {"orientation": "Rear", "orientation_confidence": 0.9},
+      md == {"vehicle_orientation": "Rear",
+             "vehicle_orientation_confidence": 0.9},
       f"{md}")
 try:
     json.dumps(md, allow_nan=False)
@@ -227,8 +229,8 @@ check("уверенность ниже порога — без марки",
 check("марка за порогом — цвет остаётся", attrs.color == "red",
       attrs.color)
 check("metadata без марки не держит полей марки",
-      "make" not in attrs.metadata()
-      and attrs.metadata().get("color") == "red",
+      "vehicle_make" not in attrs.metadata()
+      and attrs.metadata().get("vehicle_color") == "red",
       f"{attrs.metadata()}")
 
 # Класс unknown в цвете и ракурсе — отказ модели, поля не заполняются.

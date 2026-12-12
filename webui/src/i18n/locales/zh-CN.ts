@@ -1255,6 +1255,9 @@ export default {
     ocrThreshold: 'OCR 最低置信度',
     ocrHint: '低于阈值时车牌被视为不可靠，不予保存',
     alertBlockedPlates: '把已封锁车牌标记为告警',
+    vehicleAttrs: '接收车辆属性（品牌、颜色、年份）',
+    vehicleThreshold: '属性的最低置信度',
+    vehicleHint: '低于阈值的属性将被丢弃；0 表示接受检测器发来的一切',
   },
 
   cardsModal: {
@@ -2820,6 +2823,7 @@ export default {
     inPreview: '目标：',
     confidence: '置信度：',
     plateNumber: '车牌：',
+    vehicle: '车辆',
     blocked: '已拉黑',
     fromDirectory: '来自名录',
     trigger: '触发：{{name}}',
