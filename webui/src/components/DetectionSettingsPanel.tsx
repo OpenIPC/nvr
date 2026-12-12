@@ -87,6 +87,10 @@ function toForm(s: DetectionSettings) {
     // Кто читает номер: наш сервер, камера с NPU или оба.
     plate_source: (s.plate_source || 'server') as PlateSource,
     detect_source: (s.detect_source || 'auto') as DetectSource,
+    // Считать ли атрибуты машины (модель mm2) для номеров этой камеры.
+    // По умолчанию выключено: это процессорное время на каждом кадре с
+    // номером, и включать его всему парку незачем.
+    vehicle_attributes: s.vehicle_attributes ?? false,
     // Фильтры точности: отсекают ложные срабатывания.
     min_object_area: s.min_object_area ?? 0.004,
     max_object_area: s.max_object_area ?? 0.9,
@@ -639,6 +643,27 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
           </label>
         ))}
       </div>
+
+      {/* Атрибуты машины. Показываются на КАЖДОЙ камере, а не только там, где
+          включено серверное чтение номеров: на камерах с NPU номера читает сама
+          камера, и в списке типов детекции пункта «номера» у них нет вовсе —
+          атрибуты при этом нужны именно им. Модель mm2 считает марку, модель,
+          кузов и цвет по рамке машины и занимает процессор на каждом кадре с
+          номером, поэтому решение оставлено владельцу камеры. */}
+      <h4 style={{ fontSize: 14, margin: '0 0 4px' }}>
+        {t('detectionPanel.vehicleAttrsTitle')}
+      </h4>
+      <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 8px' }}>
+        {t('detectionPanel.vehicleAttrsHint')}
+      </p>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, marginBottom: 18 }}>
+        <input
+          type="checkbox"
+          checked={form.vehicle_attributes}
+          onChange={(e) => patch('vehicle_attributes', e.target.checked)}
+        />
+        <span>{t('detectionPanel.vehicleAttrs')}</span>
+      </label>
 
       {/* Распознавание номеров: зона и правила формата */}
       {form.detect_types.includes('plate') && (

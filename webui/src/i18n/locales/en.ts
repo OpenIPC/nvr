@@ -1601,6 +1601,14 @@ export default {
       'Both at once, to compare quality on real plates. Produces two events per plate.',
 
     plateTitle: 'Licence plate recognition',
+    vehicleAttrsTitle: 'Vehicle attributes',
+    vehicleAttrs: 'Detect make, model, body and colour',
+    vehicleAttrsHint:
+      'The model estimates attributes from the vehicle box and costs CPU on ' +
+      'every frame with a plate. Enable it where the plate is large: on ' +
+      'distant cameras the make will not be recognised anyway. Attributes go ' +
+      'into the event description and archive search ("white camry"), but ' +
+      'only if attribute intake is enabled on the Recognition page.',
     plateHintEmpty:
       'No zone set — the search covers the whole frame. Two clicks on the frame set a rectangle.',
     plateHintOne: 'Place the second corner of the rectangle',

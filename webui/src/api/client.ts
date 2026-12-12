@@ -2497,6 +2497,21 @@ export interface SemanticMatch {
   caption?: string
   /** Имя из справочника: человек или владелец номера. */
   matched_name?: string
+  /**
+   * Описание машины из события о номере: марка, модель, кузов, цвет,
+   * ракурс, год. Приходит только для событий, где считаются атрибуты.
+   */
+  vehicle?: {
+    make?: string
+    model?: string
+    body?: string
+    color?: string
+    orientation?: string
+    year_from?: number
+    year_to?: number
+  }
+  /** Номер, прочитанный детектором или самой камерой. */
+  plate_text?: string
 }
 
 export interface SemanticSearchData {
@@ -3165,6 +3180,12 @@ export interface DetectionSettings {
    * объекты мелкие и их не разобрать).
    */
   detect_source: DetectSource
+  // vehicle_attributes — считать ли атрибуты машины для номеров этой
+  // камеры: марка, модель, кузов, цвет, ракурс, направление, год.
+  //
+  // Это ключ «считать»; второй ключ — «принимать» в настройках
+  // распознавания (`PlateRecognitionSettings.vehicle_attributes`).
+  vehicle_attributes?: boolean
 
   // Фильтры точности: отсекают ложные срабатывания детектора.
   // min_object_area — минимальная площадь объекта в долях от площади кадра.

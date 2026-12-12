@@ -581,6 +581,19 @@ type DetectionSettings struct {
 	// срабатываниями: у кошки и у человека они при одном числе разные.
 	// Класс без своей записи считается по MinConfidence.
 	ClassThresholds map[string]float64 `json:"class_thresholds"`
+
+	// VehicleAttributes — считать ли атрибуты машины для номеров этой
+	// камеры (марка, модель, кузов, цвет, ракурс, направление, год).
+	//
+	// Флаг камеры, а не общий: модель mm2 работает по рамке машины и
+	// занимает процессор на каждом кадре с номером. Нужна она там, где
+	// номер виден крупно и машина стоит или едет медленно, — включать её
+	// всему парку значит отнимать кадры у детекции объектов.
+	//
+	// Это ключ «считать». Второй ключ — «принимать»: он в настройках
+	// распознавания (`PlateRecognitionSettings.VehicleAttributes`), и без
+	// него сервер атрибуты не сохранит.
+	VehicleAttributes bool `json:"vehicle_attributes"`
 }
 
 // UpdateDetectionSettingsRequest — частичное обновление настроек детекции.
@@ -624,6 +637,10 @@ type UpdateDetectionSettingsRequest struct {
 	// Без omitempty намеренно: пустой объект {} должен доехать до базы как
 	// «очистить пороги», а omitempty выбросил бы его из запроса.
 	ClassThresholds map[string]float64 `json:"class_thresholds"`
+
+	// VehicleAttributes — считать ли атрибуты машины по номерам этой
+	// камеры. nil = не менять.
+	VehicleAttributes *bool `json:"vehicle_attributes,omitempty"`
 }
 
 // StorageConfig — куда складывать записи и снимки.

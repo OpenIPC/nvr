@@ -291,8 +291,14 @@ func main() {
 		// Атрибуты машины (марка, цвет, ракурс, год) принимаются по
 		// настройке со страницы распознавания: событие с номером приходит
 		// часто, поэтому ответ кэшируется в адаптере.
-		detSubscriber.WithVehicleAttributes(
-			newVehicleAttributePolicyAdapter(recognitionRepo))
+		vehicleAdapter := newVehicleAttributePolicyAdapter(recognitionRepo, detectionSettingsRepo)
+		detSubscriber.WithVehicleAttributes(vehicleAdapter)
+		// Та же настройка, но по камере: галочка в карточке детекции решает,
+		// считать ли атрибуты для этой камеры.
+		detSubscriber.WithVehicleCameraAttributes(vehicleAdapter)
+		// Камеры с NPU читают номер сами и присылают только текст — марку и
+		// цвет для них досчитываем запросом в детектор по снимку события.
+		detSubscriber.WithVehicleAnalyzer(natspkg.NewNATSVehicleAnalyzer(detSubscriber.Conn()))
 	}
 
 	// Запись видео: ffmpeg пишет сегменты, менеджер собирает клипы по событиям.

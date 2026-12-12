@@ -781,19 +781,14 @@ class PlateRecognizer:
         """Загружен ли нейросетевой детектор номера."""
         return self._model is not None
 
-    def _candidates_inside_vehicles(
-            self, img: np.ndarray
-    ) -> list[tuple[tuple[int, int, int, int], tuple[int, int, int, int]]]:
-        """Ищет номер внутри найденных машин.
+    def _vehicle_boxes(self, img: np.ndarray) -> list[tuple[int, int, int, int]]:
+        """Рамки машин на кадре в пикселях, крупные первыми.
 
-        Нужно для крупных кадров: модель области номера рассчитана на
-        изображения, где номер виден крупно, и на кадре целиком его
-        пропускает. Машину же находит обычный детектор объектов, а внутри
-        машины номер занимает уже заметную часть кадра.
-
-        Возвращает пары (бокс номера, бокс машины) в координатах кадра:
-        рамка машины нужна движку mm2 — марка считается по кропу
-        машины.
+        Отдельный метод, а не часть поиска номера, потому что нужен и там,
+        где номера ищет не наш OCR: камера с NPU читает знак сама и
+        присылает только текст, а атрибутику (марку, цвет, кузов) всё равно
+        надо считать по рамке машины. Модель та же — обычный детектор
+        объектов.
         """
         if self._vehicle_model is None and not self._vehicle_model_tried:
             self._vehicle_model_tried = True
@@ -815,8 +810,7 @@ class PlateRecognizer:
             logger.debug(f"сбой поиска машин: {e}")
             return []
 
-        out: list[tuple[tuple[int, int, int, int],
-                        tuple[int, int, int, int]]] = []
+        out: list[tuple[int, int, int, int]] = []
         for b in res[0].boxes:
             vx1, vy1, vx2, vy2 = (int(v) for v in b.xyxy[0])
             # Небольшой запас: номер стоит у края машины, и при точной
@@ -827,10 +821,58 @@ class PlateRecognizer:
             vx1, vy1 = max(0, vx1 - pad), max(0, vy1 - pad)
             vx2 = min(img.shape[1], vx2 + pad)
             vy2 = min(img.shape[0], vy2 + pad)
-            vehicle = img[vy1:vy2, vx1:vx2]
-            if vehicle.size == 0:
+            if img[vy1:vy2, vx1:vx2].size == 0:
                 continue
-            vehicle_box = (vx1, vy1, vx2 - vx1, vy2 - vy1)
+            out.append((vx1, vy1, vx2 - vx1, vy2 - vy1))
+        out.sort(key=lambda r: r[2] * r[3], reverse=True)
+        return out
+
+    def vehicle_attrs_for_frame(self, img: np.ndarray) -> "VehicleAttrs | None":
+        """Атрибуты самой крупной машины в кадре.
+
+        Нужно событиям, где номер прочитала камера: текст приходит её
+        силами, а марка, модель, цвет и ракурс — только от модели. Считаем
+        по рамке самой крупной машины: в кадре события обычно одна машина,
+        а мелкие рамки — это машины на дальнем плане, и их атрибуты
+        относились бы не к тому номеру.
+
+        None означает «считать нечем или незачем»: движок mm2 выключен,
+        машин в кадре нет, кроп не прочитался. Пустые атрибуты — не ошибка
+        события, поэтому вызывающий их просто не добавляет.
+        """
+        if self.make_engine != "mm2" or img is None:
+            return None
+        # Дешёвая проверка формы кадра: у события бывает снимок в 160×120,
+        # на котором марку не разобрать ничем.
+        if img.shape[0] < 120 or img.shape[1] < 120:
+            return None
+        boxes = self._vehicle_boxes(img)
+        if not boxes:
+            return None
+        x, y, w, h = boxes[0]
+        return self._read_vehicle(img[y:y + h, x:x + w])
+
+    def _candidates_inside_vehicles(
+            self, img: np.ndarray
+    ) -> list[tuple[tuple[int, int, int, int], tuple[int, int, int, int]]]:
+        """Ищет номер внутри найденных машин.
+
+        Нужно для крупных кадров: модель области номера рассчитана на
+        изображения, где номер виден крупно, и на кадре целиком его
+        пропускает. Машину же находит обычный детектор объектов, а внутри
+        машины номер занимает уже заметную часть кадра.
+
+        Возвращает пары (бокс номера, бокс машины) в координатах кадра:
+        рамка машины нужна движку mm2 — марка считается по кропу
+        машины.
+        """
+        out: list[tuple[tuple[int, int, int, int],
+                        tuple[int, int, int, int]]] = []
+        # Рамки машин считает отдельный метод: он же нужен событиям, где
+        # номер прочитала камера (см. vehicle_attrs_for_frame).
+        for (vx1, vy1, vw, vh) in self._vehicle_boxes(img):
+            vehicle = img[vy1:vy1 + vh, vx1:vx1 + vw]
+            vehicle_box = (vx1, vy1, vw, vh)
             for (px, py, pw, ph) in (self._model_candidates(vehicle) or []):
                 out.append(((px + vx1, py + vy1, pw, ph), vehicle_box))
         return out

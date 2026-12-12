@@ -1444,6 +1444,12 @@ export default {
     removeLine: '清除线',
 
     plateTitle: '车牌识别',
+    vehicleAttrsTitle: '车辆属性',
+    vehicleAttrs: '识别品牌、型号、车身和颜色',
+    vehicleAttrsHint:
+      '模型根据车辆边框计算属性，每帧识别到车牌都会占用处理器。适合车牌拍得' +
+      '足够大的相机：远处相机无论如何也识别不出品牌。属性会进入事件描述和' +
+      '档案搜索（例如“白色凯美瑞”），但前提是“识别”页面已开启属性接收。',
     plateHintEmpty: '未设定区域——在整个画面中查找。在画面上点两下可以框出矩形。',
     plateHintOne: '请放置矩形的第二个角',
     plateHintDone: '区域已设定。再次点击可重新绘制。',

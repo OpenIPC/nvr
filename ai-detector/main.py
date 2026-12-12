@@ -819,6 +819,57 @@ async def main():
     await nc.subscribe("ai.face.embed", cb=handle_face_embed)
     logger.info("Subscribed to ai.face.embed")
 
+    async def handle_vehicle_attrs(msg):
+        """Атрибуты машины по снимку события, присланному бэкендом.
+
+        Зачем. На части камер номер читает сама камера (NPU на борту), и
+        событие приходит в журнал готовым текстом без картинки-разбора.
+        Марка, модель, кузов, цвет и ракурс при этом не считаются вовсе —
+        а оператору нужен именно текст в описании, чтобы искать в архиве
+        «белая камри». Здесь по снимку события находим самую крупную машину
+        и считаем её атрибуты тем же движком mm2, что и на серверном пути.
+
+        Текст номера не пересчитываем: он уже есть от камеры, и второй OCR
+        мог бы дать другой вариант того же знака.
+        """
+        responder = plate_holder.get() if plate_holder is not None else None
+        if responder is None:
+            await msg.respond(json.dumps(
+                {"error": "plate recognition is not ready"}).encode())
+            return
+
+        try:
+            payload = json.loads(msg.data.decode("utf-8"))
+            raw = base64.b64decode(payload.get("image") or "")
+        except Exception:
+            await msg.respond(json.dumps({"error": "bad request"}).encode())
+            return
+
+        if not raw:
+            await msg.respond(json.dumps({"found": False}).encode())
+            return
+
+        # Декодирование и инференс — в отдельном потоке: общий цикл кадров
+        # стоять на этом не должен.
+        def work():
+            nparr = np.frombuffer(raw, np.uint8).copy()
+            img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+            if img is None:
+                return None
+            return responder.vehicle_attrs_for_frame(img)
+
+        attrs = await asyncio.get_running_loop().run_in_executor(None, work)
+        if attrs is None:
+            await msg.respond(json.dumps({"found": False}).encode())
+            return
+        await msg.respond(json.dumps({
+            "found": True,
+            "attributes": attrs.metadata(),
+        }).encode())
+
+    await nc.subscribe("ai.vehicle.attrs", cb=handle_vehicle_attrs)
+    logger.info("Subscribed to ai.vehicle.attrs")
+
     # Распознавание речи из голосовых сообщений.
     #
     # Нужно Telegram-боту: оператор наговаривает вопрос («что происходит на
@@ -1472,7 +1523,13 @@ async def main():
                     fmt = build_plate_format(cfg)
                     t_plate = time.perf_counter()
                     plate_probes = await asyncio.to_thread(
-                        plate_rec.detect, img, cfg.plate_zone, fmt)
+                        plate_rec.detect, img, cfg.plate_zone, fmt,
+                        # Атрибуты машины — только если их включили в
+                        # карточке детекции этой камеры: mm2 занимает
+                        # процессор на каждом кадре с номером, и на камере,
+                        # где марку всё равно не разобрать, это отнимает
+                        # кадры у детекции объектов.
+                        cfg.vehicle_attributes)
                     plate_ms = (time.perf_counter() - t_plate) * 1000
                 except Exception as e:
                     logger.debug(f"[{camera_id[:8]}] сбой распознавания номеров: {e}")

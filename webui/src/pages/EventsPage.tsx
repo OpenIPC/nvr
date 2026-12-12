@@ -6,6 +6,7 @@ import { useLiveEvents } from '../hooks/useLiveEvents'
 import { TriggerBadges } from '../components/TriggerBadges'
 import { AlertTriangle, Car, User, Dog, Package, Eye, X, Download, DoorOpen } from 'lucide-react'
 import { authToken } from '../host/hostBridge'
+import { vehicleAttrsText, vehicleFromMetadata } from '../utils/vehicleAttrs'
 
 const classIcons: Record<string, any> = {
   person: User,
@@ -457,7 +458,7 @@ function SnapshotModal({ event, onClose }: { event: DetectionEvent; onClose: () 
   // Собираем строку только из того, что определено: движок отдаёт поля по
   // отдельности, и отсутствие года или цвета — нормальное состояние, а не
   // повод рисовать прочерки.
-  const vehicleText = vehicleAttrsText(event.metadata)
+  const vehicleText = vehicleAttrsText(vehicleFromMetadata(event.metadata))
 
   return (
     <div
@@ -542,26 +543,6 @@ function SnapshotModal({ event, onClose }: { event: DetectionEvent; onClose: () 
   )
 }
 
-// vehicleAttrsText собирает строку атрибутов машины для карточки события.
-//
-// Значения приходят от модели латиницей (white, Front) — так они и
-// сохраняются в метаданных, и переводов для них нет намеренно: это данные,
-// а не подписи интерфейса. Порядок — от самого надёжного признака к
-// самому спорному: цвет и ракурс модель определяет увереннее, чем год.
-function vehicleAttrsText(meta: Record<string, unknown> | undefined): string {
-  if (!meta) return ''
-  const parts: string[] = []
-  const make = String(meta.vehicle_make || '').trim()
-  const model = String(meta.vehicle_model || '').trim()
-  const body = String(meta.vehicle_body || '').trim()
-  const name = [make, model].filter(Boolean).join(' ')
-  if (name) parts.push(name)
-  if (body) parts.push(body)
-  if (meta.vehicle_color) parts.push(String(meta.vehicle_color))
-  if (meta.vehicle_orientation) parts.push(String(meta.vehicle_orientation))
-  if (meta.vehicle_year_from) {
-    const to = meta.vehicle_year_to ? `–${meta.vehicle_year_to}` : ''
-    parts.push(`${meta.vehicle_year_from}${to}`)
-  }
-  return parts.join(' · ')
-}
+// Описание машины в карточке события собирает общий помощник
+// (utils/vehicleAttrs): то же описание показывают результаты поиска по
+// архиву, и две разные сборки одного текста разошлись бы при первой правке.
