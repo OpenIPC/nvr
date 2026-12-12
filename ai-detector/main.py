@@ -620,6 +620,12 @@ async def main():
             from plate_ocr3 import ensure_ocr3_model
             threading.Thread(target=ensure_ocr3_model,
                              daemon=True).start()
+        # Файлы mm2 (~22 МБ веса и таблица пар) — только при включённом
+        # движке марки: остальным контейнерам они не нужны.
+        if os.getenv("PLATE_VEHICLE_MAKE", "") == "mm2":
+            from vehicle_make import ensure_mm2_model
+            threading.Thread(target=ensure_mm2_model,
+                             daemon=True).start()
     for holder in (face_holder, plate_holder, embedder_holder):
         if holder is not None:
             holder.start()
@@ -1018,6 +1024,10 @@ async def main():
                     "confidence": round(probe.confidence, 4),
                     "bbox": probe.bbox,
                 }
+                # Атрибуты машины идут в метаданные события; бэкенд
+                # хранит их как есть, без отдельной схемы.
+                if probe.vehicle is not None:
+                    ev["metadata"].update(probe.vehicle.metadata())
                 logger.info(f"[{camera_id[:8]}] номер: {probe.text} "
                             f"(уверенность {probe.confidence:.2f})")
 

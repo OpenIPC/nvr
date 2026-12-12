@@ -25,12 +25,16 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
 
 from plate_format import PlateFormat
 import plate_format
+
+if TYPE_CHECKING:
+    from vehicle_make import VehicleAttrs
 
 logger = logging.getLogger("ai-detector.recognition")
 
@@ -47,11 +51,19 @@ class FaceProbe:
 
 @dataclass
 class PlateProbe:
-    """Распознанный номер: текст, уверенность и рамка."""
+    """Распознанный номер: текст, уверенность и рамка.
+
+    Атрибутика машины (марка, модель, тип кузова, цвет, ракурс,
+    направление, год) — необязательное поле vehicle: заполняется
+    только движком mm2 (PLATE_VEHICLE_MAKE=mm2) и только когда рамка
+    машины известна. Его отсутствие — нормальное состояние: событие о
+    номере полноценно и без него.
+    """
 
     text: str
     confidence: float
     bbox: dict[str, float] = field(default_factory=dict)
+    vehicle: "VehicleAttrs | None" = None
 
 
 class FaceRecognizer:
@@ -275,6 +287,32 @@ class PlateRecognizer:
                 except ValueError:
                     logger.warning(f"кривой PLATE_OCR3_THRESHOLD={raw!r}, "
                                    "работаю с порогом 0.6")
+        # Атрибутика машин движком mm2 (см. vehicle_make.py).
+        # Строка, а не объект: контейнер без весов mm2 обязан стартовать
+        # и работать с одними номерами. «or» убирает пустую строку,
+        # которую отдаёт compose.
+        self.make_engine = os.getenv("PLATE_VEHICLE_MAKE", "") or ""
+        self._mm2 = None
+        self._mm2_tried_at = 0.0
+        # Ставится только когда загрузка точно не самоисправится:
+        # подробности в _read_vehicle.
+        self._mm2_disabled = False
+        # Порог уверенности марки: 0.5 из замера на корпусе 600 кадров —
+        # средняя уверенность верных марок 0.70, неверных 0.42. Парсится
+        # только при включённом движке: кривое значение выключенного
+        # движка не должно валить старт сервиса (как у PLATE_OCR3).
+        self.mm2_threshold = 0.5
+        if self.make_engine == "mm2":
+            raw = os.getenv("PLATE_MM2_THRESHOLD", "").strip()
+            if raw:
+                try:
+                    value = float(raw)
+                    if not 0.0 <= value <= 1.0:
+                        raise ValueError(raw)
+                    self.mm2_threshold = value
+                except ValueError:
+                    logger.warning(f"кривой PLATE_MM2_THRESHOLD={raw!r}, "
+                                   "работаю с порогом 0.5")
         # Детектор машин (COCO): нужен для поиска номера на крупных кадрах.
         self._vehicle_model = None
         self._vehicle_model_tried = False
@@ -321,6 +359,11 @@ class PlateRecognizer:
                     offset_x, offset_y = x1, y1
 
         candidates = self._model_candidates(work)
+        # Рамка машины для каждого кандидата-номера: нужна движку mm2.
+        # Незаполненный словарь — машины не искали (мелкий кадр или
+        # детектор не доступен), и марка остаётся пустой.
+        vehicle_of: dict[tuple[int, int, int, int],
+                         tuple[int, int, int, int]] = {}
         if candidates is None:
             # Модели нет — работаем старым морфологическим поиском.
             candidates = self._find_plate_areas(work)
@@ -335,7 +378,11 @@ class PlateRecognizer:
             if work.shape[1] >= self.VEHICLE_MODE_MIN_WIDTH:
                 inside = self._candidates_inside_vehicles(work)
                 if inside:
-                    candidates = inside
+                    candidates = list(inside)
+                    # Пару «номер → машина» храним отдельно: список
+                    # кандидатов общий с морфологическим путём, где
+                    # машин нет.
+                    vehicle_of = dict(inside)
 
             # Полосы со служебными надписями камеры исключаем и здесь: дата
             # в углу кадра похожа на номер и по форме, и по содержанию.
@@ -389,12 +436,22 @@ class PlateRecognizer:
                 logger.debug(f"номер отклонён как слово: {text!r}")
                 continue
 
+            # Атрибуты машины — только при включённом движке и известной
+            # рамке машины.
+            attrs = None
+            vehicle = vehicle_of.get((x, y, bw, bh))
+            if self.make_engine == "mm2" and vehicle is not None:
+                vx, vy, vw, vh = vehicle
+                attrs = self._read_vehicle(
+                    work[vy:vy + vh, vx:vx + vw])
+
             out.append(PlateProbe(
                 text=text,
                 confidence=conf,
                 # Координаты возвращаем в системе исходного кадра
                 bbox={"x": float(x + offset_x), "y": float(y + offset_y),
                       "w": float(bw), "h": float(bh)},
+                vehicle=attrs,
             ))
         return out
 
@@ -526,6 +583,14 @@ class PlateRecognizer:
                                 "/app/models/ocr3/saved_model.xml")
     OCR3_PATTERNS_PATH = os.getenv("PLATE_OCR3_PATTERNS",
                                    "/app/models/ocr3/patterns_data.json")
+
+    # --- Марка/модель машины движком mm2 (см. vehicle_make.py) ---------------
+    # Включается PLATE_VEHICLE_MAKE=mm2. Веса (~22 МБ) и таблица пар в образ
+    # не входят и кладутся в том plate_models, поэтому пути — переменными.
+    MM2_MODEL_PATH = os.getenv("PLATE_MM2_MODEL",
+                               "/app/models/mm2/saved_model.xml")
+    MM2_IDS_PATH = os.getenv("PLATE_MM2_IDS",
+                             "/app/models/mm2/model_ids.json")
 
     # Поиск номера внутри найденной машины.
     #
@@ -704,13 +769,18 @@ class PlateRecognizer:
         return self._model is not None
 
     def _candidates_inside_vehicles(
-            self, img: np.ndarray) -> list[tuple[int, int, int, int]]:
+            self, img: np.ndarray
+    ) -> list[tuple[tuple[int, int, int, int], tuple[int, int, int, int]]]:
         """Ищет номер внутри найденных машин.
 
         Нужно для крупных кадров: модель области номера рассчитана на
         изображения, где номер виден крупно, и на кадре целиком его
         пропускает. Машину же находит обычный детектор объектов, а внутри
         машины номер занимает уже заметную часть кадра.
+
+        Возвращает пары (бокс номера, бокс машины) в координатах кадра:
+        рамка машины нужна движку mm2 — марка считается по кропу
+        машины.
         """
         if self._vehicle_model is None and not self._vehicle_model_tried:
             self._vehicle_model_tried = True
@@ -732,11 +802,14 @@ class PlateRecognizer:
             logger.debug(f"сбой поиска машин: {e}")
             return []
 
-        out: list[tuple[int, int, int, int]] = []
+        out: list[tuple[tuple[int, int, int, int],
+                        tuple[int, int, int, int]]] = []
         for b in res[0].boxes:
             vx1, vy1, vx2, vy2 = (int(v) for v in b.xyxy[0])
             # Небольшой запас: номер стоит у края машины, и при точной
             # обрезке по рамке часть знака может остаться за ней.
+            # Марка считается по этому же кропу — обрезать машину
+            # тоже незачем.
             pad = int((vx2 - vx1) * self.VEHICLE_PAD)
             vx1, vy1 = max(0, vx1 - pad), max(0, vy1 - pad)
             vx2 = min(img.shape[1], vx2 + pad)
@@ -744,8 +817,9 @@ class PlateRecognizer:
             vehicle = img[vy1:vy2, vx1:vx2]
             if vehicle.size == 0:
                 continue
+            vehicle_box = (vx1, vy1, vx2 - vx1, vy2 - vy1)
             for (px, py, pw, ph) in (self._model_candidates(vehicle) or []):
-                out.append((px + vx1, py + vy1, pw, ph))
+                out.append(((px + vx1, py + vy1, pw, ph), vehicle_box))
         return out
 
     def _model_candidates(
@@ -922,6 +996,61 @@ class PlateRecognizer:
         # OCR3 отдаёт строчные буквы — нормализуем. apply_confusions не нужен:
         # спорные пары взвешены на декодировании (plate_ocr3.AMBIGUOUS).
         return plate_format.normalize(text), conf
+
+    def _mm2_files_present(self) -> bool:
+        """Полный ли набор файлов mm2: xml, парный bin и таблица пар.
+
+        Ошибка импорта самого модуля приравнивается к «набор есть, но
+        не грузится»: модуль лежит в образе, и ждать его самоисправления
+        нечего.
+        """
+        try:
+            from vehicle_make import files_complete
+        except Exception:
+            return True
+        return files_complete(self.MM2_MODEL_PATH, self.MM2_IDS_PATH)
+
+    def _read_vehicle(self, crop: np.ndarray) -> "VehicleAttrs":
+        """Атрибутика машины по кропу движком mm2.
+
+        Возвращает пустые атрибуты, когда движок не доступен, не
+        загрузился или кроп не прочитался — атрибутика необязательна и
+        не должна сказываться на номере. Сбой одного кропа (исключение
+        из read) отдаёт пустые атрибуты, а не валит разбор кадра;
+        марка ниже порога при этом цвет и ракурс не стирает — их
+        решает ридер.
+        """
+        from vehicle_make import VehicleAttrs
+        if self._mm2_disabled:
+            return VehicleAttrs()
+        if self._mm2 is None and time.monotonic() - self._mm2_tried_at > 60:
+            self._mm2_tried_at = time.monotonic()
+            try:
+                from vehicle_make import MakeModelReader
+                self._mm2 = MakeModelReader(
+                    model_path=self.MM2_MODEL_PATH,
+                    ids_path=self.MM2_IDS_PATH,
+                    threshold=self.mm2_threshold)
+                logger.info("атрибутика машин: движок mm2, порог "
+                            f"{self.mm2_threshold}")
+            except Exception as e:
+                # Отключение до перезапуска — только для ошибки, которая
+                # не самоисправится: полный набор файлов есть, но не
+                # грузится, или файлов нет и качать их неоткуда.
+                # Незавершённая закачка — другой случай: xml без парного
+                # набора значит «качается», докачку донесёт фоновый
+                # поток, и через минуту пробуем снова.
+                if self._mm2_files_present() or \
+                        not os.getenv("PLATE_MM2_MODEL_URL"):
+                    self._mm2_disabled = True
+                    logger.warning(
+                        f"mm2 не загрузился, атрибутика машин отключена: {e}")
+                return VehicleAttrs()
+        try:
+            return self._mm2.read(crop)
+        except Exception as e:
+            logger.debug(f"сбой атрибутики движком mm2: {e}")
+            return VehicleAttrs()
 
     def _read_text(self, crop: np.ndarray,
                    fmt: PlateFormat | None = None) -> tuple[str, float]:
