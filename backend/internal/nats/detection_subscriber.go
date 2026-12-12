@@ -118,7 +118,13 @@ type DetectionSubscriber struct {
 // Интерфейс, а не конкретный клиент: подписчик не должен зависеть от
 // модели и от порядка инициализации, а в тестах хватает заглушки.
 type CaptionSink interface {
-	Submit(eventID uuid.UUID, cameraID string, jpeg []byte)
+	// Submit ставит событие в очередь на описание.
+	//
+	// facts — проверенные признаки, которые модель описания сама
+	// разобрать не может: марка, цвет и год машины от движка атрибутов.
+	// Передаются в промпт, чтобы подпись называла ту же машину, что лежит
+	// в признаках события; пустой список означает обычную подпись.
+	Submit(eventID uuid.UUID, cameraID string, jpeg []byte, facts []string)
 }
 
 // Notifier отправляет уведомления о событиях во внешние каналы.
@@ -752,7 +758,10 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 		saveFaceEmbedding(ctx, s.db, eventID, cameraID, eventTime, ev.RecognizeFace.Embedding)
 	}
 	if s.captioner != nil {
-		s.captioner.Submit(eventID, cameraID.String(), captionJPEG)
+		// Признаки машины идут в промпт зрячей модели: марку и год она
+		// по картинке часто не разбирает, а движок атрибутов их уже знает.
+		// Пустой список у событий без атрибутов — подпись будет обычной.
+		s.captioner.Submit(eventID, cameraID.String(), captionJPEG, domain.VehicleFacts(meta))
 	}
 
 	// Вектор события для поиска по смыслу. Ошибка здесь не должна терять
@@ -1155,11 +1164,13 @@ type VehicleAttributeCameraPolicy interface {
 // VehicleAttributeAnalyzer считает атрибуты машины по снимку события.
 //
 // Реализация ходит в детектор по шине: модели живут там, у сервера своего
-// инференса нет. Возвращает метаданные с ключами `vehicle_*` — теми же,
-// что приходят с серверного пути чтения номеров, чтобы поиск в архиве
-// работал одинаково для обоих путей.
+// инференса нет. cameraID передаётся, чтобы детектор мог добрать соседние
+// кадры камеры, если по одному снимку марку прочитать не удалось.
+// Возвращает метаданные с ключами `vehicle_*` — теми же, что приходят с
+// серверного пути чтения номеров, чтобы поиск в архиве работал одинаково
+// для обоих путей.
 type VehicleAttributeAnalyzer interface {
-	VehicleAttributes(ctx context.Context, jpeg []byte) (map[string]any, error)
+	VehicleAttributes(ctx context.Context, cameraID uuid.UUID, jpeg []byte) (map[string]any, error)
 }
 
 // WithVehicleAttributes подключает правила приёма атрибутов машины.
@@ -1226,7 +1237,7 @@ func (s *DetectionSubscriber) enrichVehicleAttributes(ctx context.Context, camer
 
 	reqCtx, cancel := context.WithTimeout(ctx, vehicleAnalyzeTimeout)
 	defer cancel()
-	attrs, err := s.vehicleAnalyzer.VehicleAttributes(reqCtx, jpeg)
+	attrs, err := s.vehicleAnalyzer.VehicleAttributes(reqCtx, cameraID, jpeg)
 	if err != nil {
 		log.Debug().Err(err).Str("camera_id", ev.CameraID[:8]).
 			Msg("атрибуты машины: детектор не ответил, событие сохраняется без них")

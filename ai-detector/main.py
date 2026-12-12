@@ -2,6 +2,32 @@
 
 import os, json, time, uuid, asyncio, signal, sys, logging, threading, base64
 import urllib.request
+from collections import deque
+
+# Сколько последних кадров помним на камеру.
+#
+# Четыре — примерно полсекунды-секунда съёмки при обычной частоте кадров.
+# Держать больше незачем: машина за это время не успевает уехать из кадра,
+# а память растёт быстро — JPEG кадра 1080p занимает сотни килобайт, и на
+# парк из 27 камер четыре кадра — это десятки мегабайт.
+RECENT_FRAMES = 4
+
+# Насколько старым может быть соседний кадр, чтобы его ещё можно было
+# использовать для уточнения атрибутов.
+#
+# Полторы секунды — это про запас: бэкенд присылает снимок события сразу
+# после чтения номера, то есть кадры в буфере относятся к той же машине.
+# А вот старый кадр опасен: машина на 40 км/ч за полторы секунды уезжает
+# на 17 метров и из кадра уходит, а на её месте оказывается другая —
+# и её марка попала бы в чужое событие о номере. Пусть лучше атрибутов
+# не будет, чем они будут от другой машины.
+ATTR_FRAME_MAX_AGE = 1.5
+
+# Сколько соседних кадров пробовать, когда марку машины не удалось прочитать
+# по снимку события. Каждый кадр — отдельный прогон детектора машин и mm2,
+# то есть доли секунды процессора; два — компромисс между шансом на удачный
+# ракурс и временем ответа (бэкенд ждёт 8 секунд).
+ATTR_EXTRA_FRAMES = 2
 
 # Телеметрия ultralytics выключается ДО импорта библиотеки: признак ONLINE она
 # вычисляет один раз при загрузке модуля, и позже его уже не пересчитать.
@@ -819,6 +845,12 @@ async def main():
     await nc.subscribe("ai.face.embed", cb=handle_face_embed)
     logger.info("Subscribed to ai.face.embed")
 
+    # Последние кадры камер — для уточнения атрибутов машины по нескольким
+    # кадрам. Наполняется в handle_frame, читается в handle_vehicle_attrs:
+    # кадры уже пришли по шине и лежат в памяти, поэтому дополнительные
+    # попытки не стоят ни запроса к камере, ни ожидания потока.
+    recent_frames: dict[str, deque[tuple[float, bytes]]] = {}
+
     async def handle_vehicle_attrs(msg):
         """Атрибуты машины по снимку события, присланному бэкендом.
 
@@ -841,6 +873,7 @@ async def main():
         try:
             payload = json.loads(msg.data.decode("utf-8"))
             raw = base64.b64decode(payload.get("image") or "")
+            camera_id = str(payload.get("camera_id") or "")
         except Exception:
             await msg.respond(json.dumps({"error": "bad request"}).encode())
             return
@@ -849,16 +882,51 @@ async def main():
             await msg.respond(json.dumps({"found": False}).encode())
             return
 
+        from vehicle_make import better_vehicle
+
         # Декодирование и инференс — в отдельном потоке: общий цикл кадров
         # стоять на этом не должен.
-        def work():
-            nparr = np.frombuffer(raw, np.uint8).copy()
-            img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-            if img is None:
-                return None
-            return responder.vehicle_attrs_for_frame(img)
+        def work(candidates: list[bytes]):
+            attrs = None
+            for data in candidates:
+                nparr = np.frombuffer(data, np.uint8).copy()
+                img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+                if img is None:
+                    continue
+                found = responder.vehicle_attrs_for_frame(img)
+                if better_vehicle(attrs, found):
+                    attrs = found
+                # Марка найдена — дальше смотреть незачем: остальные
+                # признаки этого же кадра согласованы с ней, а лишний
+                # инференс занимает процессор у общего цикла кадров.
+                if attrs is not None and attrs.make:
+                    break
+            return attrs
 
-        attrs = await asyncio.get_running_loop().run_in_executor(None, work)
+        # Порядок кадров: сначала снимок события (он уже есть), затем
+        # последние кадры камеры от новых к старым. Марку модель читает
+        # неустойчиво, и на соседнем кадре машина бывает ровнее — именно
+        # ради этого случая кадры и копятся (см. handle_frame).
+        candidates = [raw]
+        if camera_id:
+            recent = recent_frames.get(camera_id)
+            if recent:
+                # Только свежие кадры: см. ATTR_FRAME_MAX_AGE.
+                limit = time.time() - ATTR_FRAME_MAX_AGE
+                fresh = [data for (ts, data) in list(recent)[::-1][:ATTR_EXTRA_FRAMES]
+                         if ts >= limit]
+                candidates += fresh
+
+        attrs = await asyncio.get_running_loop().run_in_executor(
+            None, work, candidates)
+        if len(candidates) > 1:
+            # В журнал по отладке: видно, помог ли соседний кадр и сколько
+            # попыток на него ушло. Без этой строки «марка не определилась»
+            # неотличимо от «соседние кадры вообще не смотрели».
+            logger.debug(
+                f"атрибуты машины: камера {camera_id[:8]}, кадров просмотрено "
+                f"{len(candidates)}, "
+                f"марка {'есть' if attrs and attrs.make else 'не найдена'}")
         if attrs is None:
             await msg.respond(json.dumps({"found": False}).encode())
             return
@@ -1222,6 +1290,18 @@ async def main():
             frames_skipped += 1
             return
         frames_in += 1
+
+        # Последние кадры держим в памяти ради атрибутов машины. Марку
+        # модель читает неустойчиво: на одном кадре фура в бликах фар, на
+        # следующем — ближе и ровнее. Кадры уже пришли по шине, поэтому
+        # копить их байты дешевле, чем потом тянуть новый кадр у потока:
+        # go2rtc отдаёт кадр за 3–8 секунд — на это время отчёт о событии
+        # уже не успеть.
+        recent = recent_frames.get(camera_id)
+        if recent is None:
+            recent = deque(maxlen=RECENT_FRAMES)
+            recent_frames[camera_id] = recent
+        recent.append((time.time(), frame_data))
 
         try:
             frame_queue.put_nowait((camera_id, cfg, frame_data, time.time()))
