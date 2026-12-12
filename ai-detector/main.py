@@ -621,11 +621,18 @@ async def main():
             threading.Thread(target=ensure_ocr3_model,
                              daemon=True).start()
         # Файлы mm2 (~22 МБ веса и таблица пар) — только при включённом
-        # движке марки: остальным контейнерам они не нужны.
+        # движке марки: остальным контейнерам они не нужны. Импорт —
+        # под страховкой: слом vehicle_make не должен забирать с
+        # собой весь номерной стек, атрибутика — необязательное
+        # дополнение.
         if os.getenv("PLATE_VEHICLE_MAKE", "") == "mm2":
-            from vehicle_make import ensure_mm2_model
-            threading.Thread(target=ensure_mm2_model,
-                             daemon=True).start()
+            try:
+                from vehicle_make import ensure_mm2_model
+                threading.Thread(target=ensure_mm2_model,
+                                 daemon=True).start()
+            except Exception as e:
+                logger.warning(f"mm2-закачка не стартовала, "
+                               f"атрибутика машин недоступна: {e}")
     for holder in (face_holder, plate_holder, embedder_holder):
         if holder is not None:
             holder.start()
@@ -1757,7 +1764,11 @@ async def main():
         try:
             fmt = build_plate_format(cfg)
             # Зона уже вырезана публикатором, повторно не обрезаем.
-            probes = await asyncio.to_thread(plate_rec.detect, img, [], fmt)
+            # Атрибутику машины не спрашиваем: кадр обрезан границей
+            # зоны, и движок читал бы машину с обрезка — атрибуты
+            # вышли бы правдоподобной выдумкой.
+            probes = await asyncio.to_thread(
+                plate_rec.detect, img, [], fmt, vehicle_attrs=False)
         except Exception as e:
             logger.debug(f"[{camera_id[:8]}] сбой распознавания номера: {e}")
             return

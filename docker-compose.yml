@@ -670,8 +670,10 @@ services:
       PLATE_MM2_THRESHOLD: "${AI_PLATE_MM2_THRESHOLD:-0.5}"
       # Хеши трёх файлов релиза: закачка не публикует файл, не
       # прошедший сверку. Свои веса или другой источник — замените
-      # хеши или очистите переменную, без неё проверка выключена.
-      PLATE_MM2_SHA256: "${AI_PLATE_MM2_SHA256:-saved_model.xml=27bc3a583574d7d73827732b4a155205d7b695ac04bcba039f9ac85bf83f7ac8 saved_model.bin=04e7bb55244a8e4f095b2d42fe189c9ee8a5b4ac257396a5dbd0529aa01d4575 model_ids.json=4ae9684fd5c5cfbf3de038206adde359d617adf8913844ed8b4290c023fc9d94}"
+      # хеши или объявите переменную пустой. Пустое и правда
+      # выключает проверку: запас «-» берёт перечисленное только при
+      # не заданной переменной, «:-» съел бы и пустое значение.
+      PLATE_MM2_SHA256: "${AI_PLATE_MM2_SHA256-saved_model.xml=27bc3a583574d7d73827732b4a155205d7b695ac04bcba039f9ac85bf83f7ac8 saved_model.bin=04e7bb55244a8e4f095b2d42fe189c9ee8a5b4ac257396a5dbd0529aa01d4575 model_ids.json=4ae9684fd5c5cfbf3de038206adde359d617adf8913844ed8b4290c023fc9d94}"
       # Детекция звука (YAMNet): выстрелы, крики, разбитое стекло и т.п.
       # Отключается, если нужен только видеоанализ — экономит CPU.
       ENABLE_AUDIO_DETECTION: "${AI_AUDIO:-true}"

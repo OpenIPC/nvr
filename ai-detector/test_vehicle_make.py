@@ -1,5 +1,6 @@
-"""Тесты движка mm2: letterbox, декодирование пар, закачка файлов и
-поведение движка во время незавершённой закачки.
+"""Тесты движка mm2: letterbox, декодирование пар и хешей, закачка
+файлов, поведение движка во время закачки и порядок этапов в
+detect().
 """
 import hashlib
 import json
@@ -7,6 +8,7 @@ import math
 import os
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -71,6 +73,16 @@ try:
 except RuntimeError:
     check("рассинхрон таблицы ломает загрузку", True)
 
+# Та же проверка по ширине — на загрузке (ширина порта) и на чтении
+# (ширина софтмакса) вызывается одна и та же процедура.
+vm.check_pairs_table(pairs, 3)
+check("совпадающая ширина таблицы проходит", True)
+try:
+    vm.check_pairs_table(pairs, 2)
+    check("рассинхрон ширины — ошибка загрузки", False)
+except RuntimeError:
+    check("рассинхрон ширины — ошибка загрузки", True)
+
 
 # --- декодирование направления и года ---
 print("\n=== decode_direction / decode_year ===")
@@ -87,8 +99,8 @@ years = [0] + list(range(2000, 2027))
 y0, y1, conf = vm.decode_year([10.0, 0.0], years)
 check("mu±2σ по индексам: 2007–2011",
       y0 == 2007 and y1 == 2011, f"{y0} {y1}")
-check("уверенность года — erf", near(conf, math.erf(0.5 / math.sqrt(2))),
-      f"{conf}")
+check("уверенность года — масса в клетке mu",
+      near(conf, math.erf(0.5 / math.sqrt(2))), f"{conf}")
 y0, y1, conf = vm.decode_year([10.0, -30.0], years)
 check("вырожденный sigma — точный год",
       y0 == 2009 and y1 == 2009 and conf == 1.0, f"{y0} {y1} {conf}")
@@ -182,6 +194,27 @@ check("metadata: цвет, ракурс, направление, год",
       md["color"] == "red" and md["orientation"] == "Rear"
       and md["direction"] == 90 and md["year_from"] == 2007,
       f"{md}")
+
+# Не-числа в оценках (NaN, бесконечность) выгрызают группу целиком:
+# иначе метаданные события пронесли бы JSON-литералы NaN/Infinity, и
+# строгий парсер на стороне потребителя отбросил бы всё событие, а не
+# один атрибут.
+bad = vm.VehicleAttrs(make="Toyota", model="Corolla",
+                      body_type="Sedan", make_confidence=float("nan"),
+                      color="red", color_confidence=float("inf"),
+                      orientation="Rear", orientation_confidence=0.9,
+                      direction=90, direction_confidence=float("nan"),
+                      year_from=2007, year_to=2011,
+                      year_confidence=float("inf"))
+md = bad.metadata()
+check("группы с не-числами не публикуются",
+      md == {"orientation": "Rear", "orientation_confidence": 0.9},
+      f"{md}")
+try:
+    json.dumps(md, allow_nan=False)
+    check("строгий json собирается", True, "")
+except ValueError:
+    check("строгий json собирается", False, "")
 
 # Слабая уверенность бракуется порогом — и только марку.
 reader = make_reader(np.array([0.45, 0.3, 0.2]), color=color_probs,
@@ -311,6 +344,9 @@ class Torn:
     def __init__(self, piece):
         self.piece = piece
         self.done = False
+        # Длины нет — как в чанковой отдаче: обрыв ловится ошибкой
+        # чтения, а не сверкой длины.
+        self.headers = {}
 
     def read(self, n):
         if not self.done:
@@ -346,6 +382,108 @@ try:
         check("файл после докачки цел", f.read() == b"XML")
 finally:
     env_restore(saved)
+
+print("\n=== закачка против кэша и обрыва ===")
+
+# Кэш не совпадает со своим пином — его перекачивают, а не
+# принимают по наличию: пины могли смениться вместе с релизом или
+# весами оператора, и старый файл остался бы в деле.
+dst_dir = tempfile.mkdtemp()
+with open(os.path.join(dst_dir, "saved_model.xml"), "wb") as f:
+    f.write(b"OLD")
+saved = env_set(PLATE_MM2_MODEL_URL="file://" + src_dir,
+                PLATE_MM2_MODEL=os.path.join(dst_dir, "saved_model.xml"),
+                PLATE_MM2_IDS=os.path.join(dst_dir, "model_ids.json"),
+                PLATE_MM2_SHA256=digest_line)
+try:
+    check("кэш с чужим хешем перекачивается", vm.download_missing())
+    with open(os.path.join(dst_dir, "saved_model.xml"), "rb") as f:
+        check("кэш заменён содержимым источника", f.read() == b"XML", "")
+finally:
+    env_restore(saved)
+
+# Кэш с верными пинами закачку не тревожит: сверка идёт по пину,
+# а не по свежести источника.
+src_dir2 = tempfile.mkdtemp()
+for name, data in payloads.items():
+    with open(os.path.join(src_dir2, name), "wb") as f:
+        f.write(b"NEW-" + data)
+saved = env_set(PLATE_MM2_MODEL_URL="file://" + src_dir2,
+                PLATE_MM2_MODEL=os.path.join(dst_dir, "saved_model.xml"),
+                PLATE_MM2_IDS=os.path.join(dst_dir, "model_ids.json"),
+                PLATE_MM2_SHA256=digest_line)
+try:
+    check("кэш с верными пинами закачка не трогает",
+          vm.download_missing()
+          and open(os.path.join(dst_dir, "saved_model.xml"),
+                   "rb").read() == b"XML")
+finally:
+    env_restore(saved)
+
+
+class ShortBody:
+    """Отдаёт меньше байтов, чем заявляет Content-Length, и закрывается."""
+
+    def __init__(self, data, length):
+        self.data = data
+        self.headers = {"Content-Length": str(length)}
+        self.sent = False
+
+    def read(self, n=-1):
+        if self.sent:
+            return b""
+        self.sent = True
+        return self.data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+# Обрыв по EOF без пина раньше выглядел успешной закачкой: короткий
+# файл навсегда занял бы место полного.
+dst_dir = tempfile.mkdtemp()
+dst = os.path.join(dst_dir, "f.json")
+real_urlopen = vm.urllib.request.urlopen
+try:
+    vm.urllib.request.urlopen = \
+        lambda url, timeout=None: ShortBody(b"x" * 40, 100)
+    check("обрыв до заявленной длины бракуется без пина",
+          not vm._fetch("http://example.invalid/f.json", dst, None))
+    check("обрыванный файл не опубликован и не мусорит",
+          os.listdir(dst_dir) == [], f"{os.listdir(dst_dir)}")
+    vm.urllib.request.urlopen = \
+        lambda url, timeout=None: ShortBody(b"x" * 100, 100)
+    check("полная длина принимается",
+          vm._fetch("http://example.invalid/f.json", dst, None)
+          and os.path.exists(dst))
+finally:
+    vm.urllib.request.urlopen = real_urlopen
+
+# Голое имя файла: пустой dirname раньше ронял закачивающий поток
+# (os.makedirs("")), теперь это обычный случай.
+cwd = os.getcwd()
+os.chdir(tempfile.mkdtemp())
+saved = env_set(PLATE_MM2_MODEL_URL="file://" + src_dir,
+                PLATE_MM2_MODEL="модель.xml",
+                PLATE_MM2_IDS="пары.json")
+try:
+    check("голое имя файла скачивается",
+          vm.download_missing() and os.path.exists("модель.xml")
+          and os.path.exists("пары.json"))
+finally:
+    os.chdir(cwd)
+    env_restore(saved)
+
+# Каталог создать нельзя (родитель — файл): неудачный заход
+# с предупреждением, а не мёртвый поток закачки.
+blocker = os.path.join(tempfile.mkdtemp(), "blocker")
+open(blocker, "w").close()
+check("сбой создания каталога — неудачный заход, не обвал",
+      not vm._fetch("file://" + os.path.join(src_dir, "model_ids.json"),
+                    os.path.join(blocker, "x.json"), None))
 
 print("\n=== признаки полного набора ===")
 check_dir = tempfile.mkdtemp()
@@ -395,19 +533,21 @@ saved = env_set(PLATE_MM2_MODEL_URL="http://example.invalid/release")
 vm.MakeModelReader.__init__ = broken_init
 try:
     rec = recognizer_stub()
-    # xml уже на диске, bin и таблица ещё качаются: это не должно
-    # выключать движок до перезапуска — докачку донесёт фоновый поток.
+    # xml уже на диске, bin и таблица ещё качаются. Это «качается», а
+    # не «сломано»: движок не выключается, слот повтора не тратится —
+    # докачку донесёт фоновый поток, и тогда модель загрузится.
     open(rec.MM2_MODEL_PATH, "w").close()
     result = rec._read_vehicle(crop_any)
     check("незавершённая закачка не отключает движок",
-          result.make == "" and result.color == "" and not rec._mm2_disabled)
+          result is None and not rec._mm2_disabled
+          and rec._mm2_tried_at == 0.0)
 
     rec = recognizer_stub()
     open(os.path.splitext(rec.MM2_MODEL_PATH)[0] + ".bin", "w").close()
     open(rec.MM2_IDS_PATH, "w").close()
     result = rec._read_vehicle(crop_any)
     check("полный набор, который не грузится — отключение",
-          result.make == "" and rec._mm2_disabled)
+          result is None and rec._mm2_disabled)
 
     rec = recognizer_stub()
     for path in (rec.MM2_MODEL_PATH,
@@ -418,13 +558,14 @@ try:
     os.environ.pop("PLATE_MM2_MODEL_URL", None)
     result = rec._read_vehicle(crop_any)
     check("файлов нет и качать неоткуда — отключение",
-          result.make == "" and rec._mm2_disabled)
+          result is None and rec._mm2_disabled)
     os.environ["PLATE_MM2_MODEL_URL"] = "http://example.invalid/release"
 
     rec = recognizer_stub()
     result = rec._read_vehicle(crop_any)
     check("файлов нет, но закачка объявлена — ждём",
-          result.make == "" and not rec._mm2_disabled)
+          result is None and not rec._mm2_disabled
+          and rec._mm2_tried_at == 0.0)
 finally:
     vm.MakeModelReader.__init__ = orig_init
     env_restore(saved)
@@ -455,7 +596,7 @@ check("заглушка отдаёт цвет",
 rec = recognizer_stub()
 rec._mm2_disabled = True
 check("отключённый движок не зовёт сеть",
-      rec._read_vehicle(crop_any).make == "" and rec._mm2 is None)
+      rec._read_vehicle(crop_any) is None and rec._mm2 is None)
 
 
 class ExplodingReader:
@@ -465,8 +606,79 @@ class ExplodingReader:
 
 rec = recognizer_stub()
 rec._mm2 = ExplodingReader()
-check("сбой кропа — пустая атрибутика, без исключения",
-      rec._read_vehicle(crop_any) == vm.VehicleAttrs(), "")
+check("сбой кропа — None, без исключения",
+      rec._read_vehicle(crop_any) is None, "")
+
+print("\n=== detect: OCR раньше атрибутики ===")
+
+
+def detect_stub(reader):
+    """PlateRecognizer под detect() — с заглушками внутренних шагов.
+
+    Поиск машин и OCR подменяются: проверяется порядок этапов, а не
+    их точность. Два номера внутри двух машин — рабочий кадр
+    крупного потока.
+    """
+    rec = recognition.PlateRecognizer.__new__(recognition.PlateRecognizer)
+    rec.available = True
+    rec.make_engine = "mm2"
+    rec.mm2_threshold = 0.5
+    rec.OCR_BUDGET_MS = 400
+    rec.CROP_PAD = 0.08
+    rec.VEHICLE_MODE_MIN_WIDTH = 1200
+    rec._mm2 = reader
+    rec._mm2_tried_at = 0.0
+    rec._mm2_disabled = False
+    rec._model_candidates = lambda work: []
+    rec._candidates_inside_vehicles = lambda work: [
+        ((100, 100, 200, 60), (50, 50, 700, 500)),
+        ((300, 300, 200, 60), (250, 250, 700, 500)),
+    ]
+    rec._center_outside_osd = lambda c, shape: True
+    rec._neural_read_text = lambda crop, fmt: ("A123BC77", 0.9)
+    return rec
+
+
+class SlowReader:
+    """Читает дольше всего OCR-бюджета — как загрузка mm2 в кадре."""
+
+    def read(self, crop):
+        time.sleep(0.6)
+        return vm.VehicleAttrs(make="Lada", model="Granta",
+                               make_confidence=0.8)
+
+
+wide = np.zeros((720, 1280, 3), np.uint8)
+probes = detect_stub(SlowReader()).detect(wide)
+# Оба номера обязаны прочитаться: атрибутика стоит после цикла OCR.
+# Внутри цикла (как было) первого читателя — 0.6 с — хватило бы,
+# чтобы бюджет OCR (0.4 с) кончился раньше второго номера.
+check("долгая атрибутика не съедает OCR соседей",
+      len(probes) == 2 and [p.text for p in probes] == ["A123BC77"] * 2,
+      f"{[p.text for p in probes]}")
+check("атрибутика после OCR доезжает до номеров",
+      all(p.vehicle is not None and p.vehicle.make == "Lada"
+          for p in probes), "")
+
+
+class FastReader:
+    def read(self, crop):
+        return vm.VehicleAttrs(make="Toyota", model="Corolla",
+                               make_confidence=0.9)
+
+
+# Флаг пути зоны: поиск номеров по машинам остаётся, атрибутика не
+# считается — кадр там вырезан по зоне, и машина была бы обрезана
+# границей.
+rec = detect_stub(FastReader())
+probes = rec.detect(wide)
+check("по умолчанию атрибутика считается",
+      len(probes) == 2 and all(p.vehicle is not None for p in probes),
+      "")
+probes = rec.detect(wide, vehicle_attrs=False)
+check("зонный флаг гасит атрибутику, поиск оставляя",
+      len(probes) == 2 and all(p.vehicle is None for p in probes),
+      "")
 
 print("\n=== порог движка не валит старт ===")
 saved = env_set(PLATE_VEHICLE_MAKE="mm2", PLATE_MM2_THRESHOLD="abc")

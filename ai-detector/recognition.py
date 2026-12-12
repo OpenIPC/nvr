@@ -329,12 +329,17 @@ class PlateRecognizer:
             logger.warning(f"распознавание номеров недоступно: {e}")
 
     def detect(self, img: np.ndarray, zone: list[dict] | None = None,
-               fmt: PlateFormat | None = None) -> list[PlateProbe]:
+               fmt: PlateFormat | None = None,
+               vehicle_attrs: bool = True) -> list[PlateProbe]:
         """Ищет номерные знаки и распознаёт текст.
 
         zone — полигон зоны поиска в нормализованных координатах (0..1).
                Пустой список означает «весь кадр».
         fmt  — правила формата номера; None означает «не проверять».
+        vehicle_attrs — считать ли атрибутику машины по рамке. Путь
+               зоны передаёт False: кадр приходит от публикатора уже
+               вырезанным по зоне, рамка машины в нём обрезана её
+               границей, и атрибутика считалась бы с обрезка.
         """
         if not self.available or img is None:
             return []
@@ -361,7 +366,7 @@ class PlateRecognizer:
         candidates = self._model_candidates(work)
         # Рамка машины для каждого кандидата-номера: нужна движку mm2.
         # Незаполненный словарь — машины не искали (мелкий кадр или
-        # детектор не доступен), и марка остаётся пустой.
+        # детектор не доступен), и атрибутика просто не считается.
         vehicle_of: dict[tuple[int, int, int, int],
                          tuple[int, int, int, int]] = {}
         if candidates is None:
@@ -378,7 +383,7 @@ class PlateRecognizer:
             if work.shape[1] >= self.VEHICLE_MODE_MIN_WIDTH:
                 inside = self._candidates_inside_vehicles(work)
                 if inside:
-                    candidates = list(inside)
+                    candidates = [c for c, _ in inside]
                     # Пару «номер → машина» храним отдельно: список
                     # кандидатов общий с морфологическим путём, где
                     # машин нет.
@@ -397,6 +402,13 @@ class PlateRecognizer:
 
         out: list[PlateProbe] = []
         deadline = time.perf_counter() + self.OCR_BUDGET_MS / 1000.0
+        # Атрибутика машин считается после цикла, а не внутри:
+        # компиляция и инференс mm2 стоят секунды и съели бы бюджет
+        # OCR — поздние номера оставались бы нечитанными, хотя OCR
+        # доступен. Путь зоны передаёт False: там кадр вырезан по
+        # зоне, и атрибутика считалась бы с обрезанной машины.
+        do_vehicle = self.make_engine == "mm2" and vehicle_attrs
+        pending: list[tuple[PlateProbe, tuple[int, int, int, int]]] = []
         for (x, y, bw, bh) in candidates:
             # Бюджет проверяем между кандидатами: внутри одного кандидата
             # прерываться нельзя, иначе потеряется уже прочитанный текст.
@@ -436,23 +448,24 @@ class PlateRecognizer:
                 logger.debug(f"номер отклонён как слово: {text!r}")
                 continue
 
-            # Атрибуты машины — только при включённом движке и известной
-            # рамке машины.
-            attrs = None
-            vehicle = vehicle_of.get((x, y, bw, bh))
-            if self.make_engine == "mm2" and vehicle is not None:
-                vx, vy, vw, vh = vehicle
-                attrs = self._read_vehicle(
-                    work[vy:vy + vh, vx:vx + vw])
-
             out.append(PlateProbe(
                 text=text,
                 confidence=conf,
                 # Координаты возвращаем в системе исходного кадра
                 bbox={"x": float(x + offset_x), "y": float(y + offset_y),
                       "w": float(bw), "h": float(bh)},
-                vehicle=attrs,
             ))
+            if do_vehicle:
+                vehicle = vehicle_of.get((x, y, bw, bh))
+                if vehicle is not None:
+                    pending.append((out[-1], vehicle))
+
+        # Второй проход: атрибутика машин по собранным парам. Здесь её
+        # стоимость не съедает бюджет OCR — он уже отработан.
+        for probe, (vx, vy, vw, vh) in pending:
+            attrs = self._read_vehicle(work[vy:vy + vh, vx:vx + vw])
+            if attrs is not None:
+                probe.vehicle = attrs
         return out
 
     @staticmethod
@@ -1010,20 +1023,37 @@ class PlateRecognizer:
             return True
         return files_complete(self.MM2_MODEL_PATH, self.MM2_IDS_PATH)
 
-    def _read_vehicle(self, crop: np.ndarray) -> "VehicleAttrs":
-        """Атрибутика машины по кропу движком mm2.
+    def _read_vehicle(self, crop: np.ndarray) -> "VehicleAttrs | None":
+        """Атрибутика машины по кропу движком mm2, или None.
 
-        Возвращает пустые атрибуты, когда движок не доступен, не
-        загрузился или кроп не прочитался — атрибутика необязательна и
-        не должна сказываться на номере. Сбой одного кропа (исключение
-        из read) отдаёт пустые атрибуты, а не валит разбор кадра;
-        марка ниже порога при этом цвет и ракурс не стирает — их
-        решает ридер.
+        None — движок не доступен, не загрузился или кроп не
+        прочитался: атрибутика — необязательное дополнение, и без неё
+        событие о номере остаётся событием о номере. Набор файлов
+        проверяется до попытки загрузки, а не после её провала:
+        фоновая закачка могла докупить остаток прямо между ними, и
+        свежая проверка приняла бы исправившийся движок за сломанный.
+        Отключение до перезапуска — только для действительно
+        безнадёжного: полный набор, который не грузится, или
+        неполный, когда докачивать неоткуда. Неполный при живой
+        закачке — не ошибка: без попытки и без расхода слота повтора
+        ждём довоза.
         """
-        from vehicle_make import VehicleAttrs
         if self._mm2_disabled:
-            return VehicleAttrs()
-        if self._mm2 is None and time.monotonic() - self._mm2_tried_at > 60:
+            return None
+        if self._mm2 is None:
+            if not self._mm2_files_present():
+                # Незавершённый набор означает «качается», а не
+                # «сломано». Но если докачивать неоткуда — ждать
+                # нечего: отключаем, чтобы не проверять файлы в каждом
+                # кадре.
+                if not os.getenv("PLATE_MM2_MODEL_URL", ""):
+                    self._mm2_disabled = True
+                    logger.warning(
+                        "mm2: файлы неполные, а PLATE_MM2_MODEL_URL не "
+                        "задан — атрибутика машин отключена до перезапуска")
+                return None
+            if time.monotonic() - self._mm2_tried_at < 60:
+                return None
             self._mm2_tried_at = time.monotonic()
             try:
                 from vehicle_make import MakeModelReader
@@ -1034,23 +1064,21 @@ class PlateRecognizer:
                 logger.info("атрибутика машин: движок mm2, порог "
                             f"{self.mm2_threshold}")
             except Exception as e:
-                # Отключение до перезапуска — только для ошибки, которая
-                # не самоисправится: полный набор файлов есть, но не
-                # грузится, или файлов нет и качать их неоткуда.
-                # Незавершённая закачка — другой случай: xml без парного
-                # набора значит «качается», докачку донесёт фоновый
-                # поток, и через минуту пробуем снова.
+                # Попытка стартовала при полном наборе; за её время
+                # набор мог смениться (файлы перезаписываются).
+                # Повторная проверка отключает движок, только когда
+                # провал стабилен и самоисправления ждать неоткуда.
                 if self._mm2_files_present() or \
                         not os.getenv("PLATE_MM2_MODEL_URL"):
                     self._mm2_disabled = True
                     logger.warning(
                         f"mm2 не загрузился, атрибутика машин отключена: {e}")
-                return VehicleAttrs()
+                return None
         try:
             return self._mm2.read(crop)
         except Exception as e:
             logger.debug(f"сбой атрибутики движком mm2: {e}")
-            return VehicleAttrs()
+            return None
 
     def _read_text(self, crop: np.ndarray,
                    fmt: PlateFormat | None = None) -> tuple[str, float]:

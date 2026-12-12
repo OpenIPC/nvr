@@ -28,6 +28,7 @@ PLATE_MM2_MODEL_URL ensure_mm2_model качает файлы в фоне
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -60,7 +61,9 @@ YEAR_OUTPUT = "year"             # [mu, log_sigma] — см. decode_year
 COLOR_CLASSES = ("black", "blue", "brown", "green", "red",
                  "silver", "white", "yellow", "unknown")
 ORIENTATION_CLASSES = ("Front", "Rear", "Unknown")
-# Запас года: mu ± K·sigma в индексах таблицы лет.
+# Запас года: mu ± K·sigma в индексах таблицы лет. 2.0 — как в
+# эталонной реализации: 2σ на сторону. Оценка года при этом меряет
+# другое — массу в клетке mu, а не в этом диапазоне (см. decode_year).
 YEAR_RANGE_K = 2.0
 # В событие уходит одна пара: марка в событии одна, списки кандидатов
 # (как у OCR) тут не нужны.
@@ -83,20 +86,29 @@ def letterbox(crop: np.ndarray, size: int = INPUT_SIZE) -> np.ndarray:
         cv2.BORDER_CONSTANT, value=(0, 0, 0))
 
 
+def check_pairs_table(pairs: list, width: int) -> None:
+    """Таблица пар по ширине совпадает с софтмаксом.
+
+    Рассинхрон значит, что веса и model_ids.json от разных версий
+    mm2: любое чтение выйдет за пределы таблицы. Вызывается на
+    загрузке — по статической ширине выходного порта, пока ни один
+    инференс не потрачен, — и перед разбором софтмакса, как
+    подстраховка на случай динамической ширины порта.
+    """
+    if len(pairs) != width:
+        raise RuntimeError(
+            f"таблица пар ({len(pairs)}) не совпадает с софтмаксом "
+            f"({width}): веса и model_ids.json от разных версий mm2")
+
+
 def top_make_model(probs: np.ndarray,
                    pairs: list[list]) -> list[tuple[str, str, str, float]]:
     """Лучшие пары (марка, модель, тип кузова, уверенность).
 
     pairs — таблица из model_ids.json: записи [id, марка, модель, тип].
-    Число пар обязано совпадать с шириной софтмакса: рассинхрон значит,
-    что веса и таблица от разных версий модели, и это ошибка загрузки,
-    а не плохое чтение.
+    Ширину таблицы с софтмаксом сверяет check_pairs_table.
     """
-    if len(pairs) != len(probs):
-        raise RuntimeError(
-            f"таблица пар ({len(pairs)}) не совпадает с софтмаксом "
-            f"({len(probs)}): "
-            "веса и model_ids.json от разных версий mm2")
+    check_pairs_table(pairs, len(probs))
     order = np.argsort(probs)[::-1][:TOP_N]
     # Оценку не округляем: 0.4996 после округления до трёх знаков
     # превращается в 0.5 и проходит порог, который должен браковать.
@@ -123,10 +135,14 @@ def decode_direction(raw) -> tuple[int, float]:
 def decode_year(raw, years: list) -> tuple[int, int, float]:
     """[mu, log_sigma] → (год от, год до, уверенность).
 
-    mu и sigma живут в индексах таблицы лет model_ids.json; диапазон —
-    mu ± YEAR_RANGE_K·sigma, уверенность — вероятность нормального
-    закона попасть в диапазон. Год 0 — служебное значение таблицы,
-    означает «до 2000». Как направление, предварительное.
+    mu и sigma живут в индексах таблицы лет model_ids.json:
+    диапазон — mu ± YEAR_RANGE_K·sigma, а уверенность — масса
+    нормального закона в одной клетке таблицы (mu ± 0.5), то есть
+    кучность вокруг ближайшего года. Это не вероятность попасть в
+    диапазон: при K=2 она почти одна и та же для любого
+    невырожденного sigma (~0.95), и потребитель принял бы пустую
+    меру за точную оценку. Год 0 — служебное значение таблицы,
+    означает «до 2000». Как направление, оценка предварительная.
     """
     mu, log_sigma = float(raw[0]), float(raw[1])
     sigma = math.exp(log_sigma)
@@ -163,26 +179,31 @@ class VehicleAttrs:
         """Поля для метаданных события: только определённые.
 
         Округление оценок — здесь, на публикации: ридер обязан отдавать
-        сырые значения, чтобы порог срабатывал до округления.
+        сырые значения, чтобы порог срабатывал до округления. Группа с
+        нечёткой оценкой (NaN, бесконечность) не публикуется: JSON
+        выдал бы её литералами NaN/Infinity, и строгий парсер на
+        стороне потребителя отбросил бы всё событие, а не один атрибут.
         """
         out: dict = {}
-        if self.make:
+        if self.make and math.isfinite(self.make_confidence):
             out["make"] = self.make
             out["model"] = self.model
             out["body_type"] = self.body_type
             out["make_confidence"] = round(self.make_confidence, 4)
-        if self.color:
+        if self.color and math.isfinite(self.color_confidence):
             out["color"] = self.color
             out["color_confidence"] = round(self.color_confidence, 4)
-        if self.orientation:
+        if self.orientation and math.isfinite(self.orientation_confidence):
             out["orientation"] = self.orientation
             out["orientation_confidence"] = round(
                 self.orientation_confidence, 4)
-        if self.direction is not None:
+        if self.direction is not None and \
+                math.isfinite(self.direction_confidence):
             out["direction"] = self.direction
             out["direction_confidence"] = round(
                 self.direction_confidence, 4)
-        if self.year_from is not None:
+        if self.year_from is not None and \
+                math.isfinite(self.year_confidence):
             out["year_from"] = self.year_from
             out["year_to"] = self.year_to
             out["year_confidence"] = round(self.year_confidence, 4)
@@ -209,6 +230,13 @@ class MakeModelReader:
             ids = json.load(f)
         self.pairs = ids["models"]
         self.years = ids.get("years") or [0] + list(range(2000, 2027))
+        # Ширину таблицы сверяем на загрузке, по статической ширине
+        # выходного порта: рассинхрон ломает любое чтение, и без
+        # проверки каждый инференс тратился бы впустую. Динамическая
+        # ширина ловится на чтении, в top_make_model.
+        dims = list(ports[OUTPUT_NAME].partial_shape)
+        if dims and dims[-1].is_static:
+            check_pairs_table(self.pairs, dims[-1].get_length())
         self.net = net
         self.mm_port = ports[OUTPUT_NAME]
         # Остальные головы не требуются жёстко: чтение переживёт веса
@@ -321,20 +349,41 @@ def _fetch(url: str, path: str, sha256: str | None) -> bool:
     только внутри одной файловой системы, а обрывок прошлой попытки
     перезаписывается, а не копится.
     """
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".part"
     digest = hashlib.sha256()
     try:
+        # Создание каталога — внутри попытки: сетевой сбой и проблема на
+        # диске обрабатываются одинаково, как неудачная попытка с
+        # последующей паузой, а не как смерть закачивающего потока.
+        # Голое имя файла даёт пустой dirname — создавать нечего.
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
         # Таймаут на операцию чтения, а не на закачку целиком: канал
-        # может быть медленным, но живым.
+        # может быть медленным, но живым. 30 секунд без байта —
+        # мёртвый канал: наш источник (CDN релизов) отдаёт 21 МБ
+        # единицами секунд, а торговаться с молчащим сокетом дольше
+        # нет смысла.
         with urllib.request.urlopen(url, timeout=30) as src, \
                 open(tmp, "wb") as dst:
+            # Заявленная длина проверяется на EOF: обрыв без пина
+            # иначе выглядел бы успешной закачкой — и неполный файл
+            # навсегда занял бы место полного. При чанковой отдаче
+            # длины нет, и короткий обрыв ловится только пином.
+            length = src.headers.get("Content-Length")
+            expected = int(length) if str(length).isdigit() else None
+            written = 0
             while True:
                 chunk = src.read(65536)
                 if not chunk:
                     break
                 dst.write(chunk)
                 digest.update(chunk)
+                written += len(chunk)
+            if expected is not None and expected != written:
+                raise ValueError(
+                    f"канал закрылся рано: записано {written} "
+                    f"из {expected} байтов")
         if sha256 and digest.hexdigest() != sha256:
             # Несовпавший хеш — не сетевой сбой: источник отдаёт не те
             # файлы, повторять бессмысленно. Файл не публикуем,
@@ -345,9 +394,29 @@ def _fetch(url: str, path: str, sha256: str | None) -> bool:
         logger.info(f"mm2: загружен {os.path.basename(path)}")
         return True
     except Exception as e:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        # Уборка временного файла — без гарантий: неудачное удаление
+        # хвоста не должно завалить паузы повтора, остаток перезапишется
+        # следующей попыткой.
+        with contextlib.suppress(OSError):
+            if os.path.exists(tmp):
+                os.unlink(tmp)
         logger.warning(f"mm2: не удалось скачать {url}: {e}")
+        return False
+
+
+def _file_matches(path: str, sha256: str) -> bool:
+    """Кэш совпадает со своим хешем?
+
+    Нечитаемый файл считаем несовпадением: перекачка при живом
+    источнике дешевле, чем вечное ожидание чинить руками.
+    """
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest() == sha256
+    except OSError:
         return False
 
 
@@ -359,17 +428,22 @@ def download_missing() -> bool:
     """
     url = os.getenv("PLATE_MM2_MODEL_URL", "").rstrip("/")
     plan = mm2_plan()
-    if all(os.path.exists(path) for _, path in plan):
-        return True
-    if not url:
-        # Источник не задан — это настройка «файлы принесут руками»,
-        # а не сбой.
-        return False
     digests = _digest_map()
     for name, path in plan:
-        if os.path.exists(path):
+        pin = digests.get(name)
+        # Кэш годен, только пока совпадает со своим хешем: пины могли
+        # смениться — новый релиз или свои веса, — и файл, взятый
+        # просто по наличию, оставил бы в деле старое содержимое.
+        # Без пина сверять нечем: файлы могли принести руками, и их
+        # принимаем по наличию, как раньше.
+        if os.path.exists(path) and \
+                (pin is None or _file_matches(path, pin)):
             continue
-        if not _fetch(f"{url}/{name}", path, digests.get(name)):
+        if not url:
+            # Источник не задан — это настройка «файлы принесут
+            # руками», а не сбой.
+            return False
+        if not _fetch(f"{url}/{name}", path, pin):
             return False
     return True
 
