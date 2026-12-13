@@ -1140,7 +1140,7 @@ func (s *DetectionSubscriber) Close() {
 // значение пришло от движка атрибутики, а не посчитано по гистограмме.
 var attributeNames = []string{"color", "color_top", "color_bottom", "plate_text",
 	"vehicle_make", "vehicle_model", "vehicle_body", "vehicle_color",
-	"vehicle_orientation"}
+	"vehicle_orientation", "vehicle_kind"}
 
 // VehicleAttributePolicy отвечает, принимать ли атрибуты машины.
 //

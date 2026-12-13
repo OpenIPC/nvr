@@ -50,6 +50,19 @@ var (
 		"convertible": "кабриолет",
 		"liftback":    "лифтбек",
 	}
+	// vehicleKindNames — словарь IR-детектора номеров (vehicle_kind в
+	// метаданных). Отличается от mm2: там свой список кузовов, здесь
+	// грубее и есть «мотоцикл» и «большой грузовик». «unknown» не
+	// переводится вовсе — это «не понял», а не признак.
+	vehicleKindNames = map[string]string{
+		"sedan":      "седан",
+		"suv":        "внедорожник",
+		"van":        "фургон",
+		"pickup":     "пикап",
+		"big_truck":  "большой грузовик",
+		"bus":        "автобус",
+		"motorcycle": "мотоцикл",
+	}
 	vehicleOrientationNames = map[string]string{
 		"front":     "видна спереди",
 		"rear":      "видна сзади",
@@ -83,6 +96,15 @@ func VehicleFacts(meta map[string]any) []string {
 	makeName := vehicleText(meta, "vehicle_make")
 	model := vehicleText(meta, "vehicle_model")
 	body := translateVehicleWord(vehicleBodyNames, vehicleText(meta, "vehicle_body"))
+	if body == "" {
+		// Движок атрибутики выключен или не смог — тип кузова всё
+		// равно говорит IR-детектор номеров, и подпись не должна
+		// терять признак из-за того, что он с другой модели.
+		// «unknown» — это «не понял», а не признак.
+		if kind := strings.ToLower(vehicleText(meta, "vehicle_kind")); kind != "" && kind != "unknown" {
+			body = translateVehicleWord(vehicleKindNames, kind)
+		}
+	}
 	orientation := translateVehicleWord(vehicleOrientationNames, vehicleText(meta, "vehicle_orientation"))
 	yearFrom := vehicleNumber(meta, "vehicle_year_from")
 	yearTo := vehicleNumber(meta, "vehicle_year_to")
