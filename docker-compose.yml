@@ -625,14 +625,32 @@ services:
       # Уровень логов детектора: DEBUG показывает, почему кадр с номером
       # отброшен (не подтверждён кадрами, номер уже сообщён и т.п.).
       AI_LOG_LEVEL: "${AI_LOG_LEVEL:-INFO}"
-      # Нейросетевой детектор области номера. Файл весов лежит в томе
-      # plate_models и скачивается при первом старте (PLATE_MODEL_URL),
+      # Нейросетевой детектор области номера. Движок выбирает
+      # расширение файла в PLATE_DETECTOR_MODEL:
+      #
+      # .pt (по умолчанию) — YOLOv8: один файл весов в томе
+      # plate_models, качается при первом старте (PLATE_MODEL_URL),
       # если его там нет. Без файла детектор работает морфологией —
       # раньше она принимала доски паллета за номер.
+      #
+      # .xml — OpenVINO IR (см. ai-detector/plate_detector_ov.py):
+      # номера и машины одним проходом, к событию добавляется тип
+      # кузова (vehicle_kind). Файлов ДВА — xml и bin; PLATE_MODEL_URL
+      # здесь базовый URL каталога с ними, а не ссылка на файл.
+      # Включение: путь с расширением .xml, например
+      # PLATE_DETECTOR_MODEL=/app/models/yolox_multi.xml.
       PLATE_DETECTOR_MODEL: "/app/models/plate_yolov8n.pt"
       PLATE_MODEL_URL: "${AI_PLATE_MODEL_URL:-https://huggingface.co/Koushim/yolov8-license-plate-detection/resolve/main/best.pt}"
-      # Порог уверенности модели: ниже — больше находок и больше мусора.
-      PLATE_MODEL_CONF: "${AI_PLATE_MODEL_CONF:-0.35}"
+      # Сверка закачки IR-модели: карта «имя=хеш» через пробел для
+      # yolox_multi.xml и yolox_multi.bin. Пусто — проверки нет
+      # (файлы принесены руками); закачке .pt не нужна — там прежний
+      # путь без хешей.
+      PLATE_MODEL_SHA256: "${AI_PLATE_MODEL_SHA256:-}"
+      # Порог уверенности модели: ниже — больше находок и больше
+      # мусора. Дефолт зависит от движка (0.35 у YOLOv8, 0.2 у
+      # IR-модели: её оценки-сигмоиды ниже), поэтому при пустой
+      # переменной порог выбирает код, а не compose.
+      PLATE_MODEL_CONF: "${AI_PLATE_MODEL_CONF:-}"
       # Размер входа модели поиска номера (Ultralytics imgsz).
       #
       # По умолчанию 640, и этого не хватает: кадр зоны приходит шириной 960,
@@ -640,24 +658,28 @@ services:
       # находит область вовсе. Замер на 192.168.1.117: 640 — 0 областей,
       # 960 — одна (0.48), 1280 — одна с уверенностью 0.92.
       PLATE_DETECT_IMGSZ: "${PLATE_DETECT_IMGSZ:-1280}"
-      # OCR номеров нейросетью. На живом проезде tesseract прочитал номер
-      # как «TYAB5KK78», а модель — «Y185KK77» (верный — У185КК178).
-      # Пустое значение возвращает старый путь на tesseract.
+      # Модель движка fast-plate-ocr (cct) — работает при явном
+      # PLATE_OCR_ENGINE=fast-plate-ocr (см. ниже): движком по
+      # умолчанию теперь ocr3.
       #
-      # По умолчанию cct-xs-v2-global: на четырёх кадрах одной машины она
+      # На живом проезде tesseract прочитал номер как «TYAB5KK78», а
+      # эта модель — «Y185KK77» (верный — У185КК178). Из cct-линейки
+      # выбрана cct-xs-v2-global: на четырёх кадрах одной машины она
       # дала «K136TK147» три раза из четырёх с уверенностью 0.94-0.99,
-      # тогда как european-plates-mobile-vit выдавала «K136K116» (теряла
-      # букву «Т») и на этом не проходила проверку длины. cct-модели ждут
-      # ЦВЕТНОЙ кадр — см. PlateRecognizer._neural_read_text.
+      # тогда как european-plates-mobile-vit выдавала «K136K116»
+      # (теряла букву «Т») и на этом не проходила проверку длины.
+      # cct-модели ждут ЦВЕТНОЙ кадр — см. PlateRecognizer._neural_read_text.
       PLATE_OCR_MODEL: "${AI_PLATE_OCR_MODEL:-cct-xs-v2-global-model}"
-      # Второй движок OCR — модель OCR3 (см. ai-detector/plate_ocr3.py):
-      # для трёхзначных регионов (116/154/190) cct-xs-v2-global почти
-      # не читает девятый символ. Включается значением «ocr3»; при
-      # пустом — стек прежний. Файлы движка первый старт качает из
-      # релиза OpenIPC/models; свои — том plate_models (/app/models/ocr3/)
-      # или AI_PLATE_OCR3_MODEL_URL (базовый каталог с этими тремя
+      # Движок нейро-OCR номеров. По умолчанию ocr3: на корпусе 600
+      # кадров 86.0% точных чтений против 63.5% у cct, а главный
+      # разрыв — номера с трёхзначным регионом, где cct почти не
+      # читает девятый символ. Явное «fast-plate-ocr» возвращает
+      # стек на cct и не качает файлы ocr3.
+      # Файлы движка первый старт качает из релиза OpenIPC/models;
+      # свои — том plate_models (/app/models/ocr3/) или
+      # AI_PLATE_OCR3_MODEL_URL (базовый каталог с этими тремя
       # файлами, имена фиксированы).
-      PLATE_OCR_ENGINE: "${AI_PLATE_OCR_ENGINE:-}"
+      PLATE_OCR_ENGINE: "${AI_PLATE_OCR_ENGINE:-ocr3}"
       PLATE_OCR3_MODEL: "${AI_PLATE_OCR3_MODEL:-/app/models/ocr3/saved_model.xml}"
       PLATE_OCR3_PATTERNS: "${AI_PLATE_OCR3_PATTERNS:-/app/models/ocr3/patterns_data.json}"
       PLATE_OCR3_MODEL_URL: "${AI_PLATE_OCR3_MODEL_URL:-https://github.com/OpenIPC/models/releases/download/plate-ocr3}"

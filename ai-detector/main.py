@@ -57,7 +57,7 @@ from detection_config import (
     LineCrossingTracker,
     bbox_center,
 )
-from recognition import FaceRecognizer, PlateRecognizer
+from recognition import FaceRecognizer, PlateRecognizer, plate_ocr_engine
 from plate_format import PlateFormat
 from plate_zone import has_plate_zone, zone_box
 from plate_confirm import PlateConfirm
@@ -433,7 +433,15 @@ def ensure_plate_model() -> None:
     Сети может не быть — тогда детектор просто работает без модели, и
     запуск из-за этого падать не должен.
     """
+    # IR-модель детектора (.xml) качает свой модуль: два файла, повторы
+    # и сверка sha256 не умещаются в один urlretrieve. Импорт внутри
+    # функции, как у mm2: тесты не должны тянуть openvino.
     path = os.getenv("PLATE_DETECTOR_MODEL", "/app/models/plate_yolov8n.pt")
+    if path.lower().endswith(".xml"):
+        import plate_detector_ov
+
+        plate_detector_ov.ensure_model()
+        return
     url = os.getenv("PLATE_MODEL_URL", "")
     if not url or os.path.exists(path):
         return
@@ -631,9 +639,10 @@ async def main():
     # морфологией, и это не должно задерживать приём кадров.
     if enable_plates:
         threading.Thread(target=ensure_plate_model, daemon=True).start()
-        # Файлы OCR3 качаем только при включённом движке: иначе 8 МБ
-        # качает каждый контейнер, которому движок не нужен.
-        if os.getenv("PLATE_OCR_ENGINE", "") == "ocr3":
+        # Файлы OCR3 (~8 МБ) качает движок ocr3 — он теперь базовый
+        # (см. plate_ocr_engine); явный выбор другого движка закачку
+        # отключает: контейнеру без ocr3 эти файлы не нужны.
+        if plate_ocr_engine() == "ocr3":
             # Закачка с повторами живёт в plate_ocr3, вместе с
             # контрактом файлов движка; импорт не нужен установкам
             # без движка.
@@ -1212,6 +1221,12 @@ async def main():
                 # хранит их как есть, без отдельной схемы.
                 if probe.vehicle is not None:
                     ev["metadata"].update(probe.vehicle.metadata())
+                # Грубый тип кузова (sedan, bus, ...) даёт IR-детектор
+                # номеров тем же проходом; getattr — распознаватели,
+                # которые поле не заполняют (NPU-камера), не должны
+                # ломать публикацию.
+                if getattr(probe, "vehicle_kind", None):
+                    ev["metadata"]["vehicle_kind"] = probe.vehicle_kind
                 # Направление движения номера в кадре — само по себе,
                 # не путать с vehicle_direction (ракурс машины).
                 if plate_directions and probe.text in plate_directions:
