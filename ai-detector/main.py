@@ -57,7 +57,7 @@ from detection_config import (
     LineCrossingTracker,
     bbox_center,
 )
-from recognition import FaceRecognizer, PlateRecognizer
+from recognition import FaceRecognizer, PlateRecognizer, plate_ocr_engine
 from plate_format import PlateFormat
 from plate_zone import has_plate_zone, zone_box
 from plate_confirm import PlateConfirm
@@ -433,7 +433,29 @@ def ensure_plate_model() -> None:
     Сети может не быть — тогда детектор просто работает без модели, и
     запуск из-за этого падать не должен.
     """
+    # IR-модель детектора (.xml) качает свой модуль: два файла, повторы
+    # и сверка sha256 не умещаются в один urlretrieve. Импорт внутри
+    # функции, как у mm2: тесты не должны тянуть openvino.
     path = os.getenv("PLATE_DETECTOR_MODEL", "/app/models/plate_yolov8n.pt")
+    if path.lower().endswith(".xml"):
+        # Ссылка на .pt — настройка старой установки, дотянувшая до
+        # IR-дефолта апгрейдом. IR-закачка дописывает имена файлов к
+        # базовому URL, и прямая ссылка на чекпоинт означала бы
+        # вечные 404 и морфологию: молчать об этом нельзя.
+        old_url = os.getenv("PLATE_MODEL_URL", "")
+        if old_url.lower().endswith(".pt"):
+            logger.warning(
+                "PLATE_MODEL_URL указывает на .pt-файл, а детектор "
+                "выбран IR (.xml): паре xml+bin нужен базовый URL "
+                "релиза (например, https://github.com/OpenIPC/models/"
+                "releases/download/plate-yolox-multi), не прямая "
+                "ссылка на чекпоинт — уберите устаревший override "
+                "или верните .pt в AI_PLATE_DETECTOR_MODEL")
+            return
+        import plate_detector_ov
+
+        plate_detector_ov.ensure_model()
+        return
     url = os.getenv("PLATE_MODEL_URL", "")
     if not url or os.path.exists(path):
         return
@@ -572,8 +594,12 @@ async def main():
     # Что выйдет на самом деле для моделей onnxruntime (лица и OCR номеров):
     # их провайдер свой, и CUDA в нём появляется только со сборкой onnxruntime-gpu.
     faces_real, faces_real_note = onnx_device(faces_device)
-    plates_real, plates_real_note = onnx_device(plates_device)
-    plate_ocr_model = os.getenv("PLATE_OCR_MODEL", "")
+    # Распознавание номеров — две стадии в разных рантаймах: детектор
+    # — torch с YOLOv8 (.pt) или OpenVINO на CPU (IR, .xml), OCR —
+    # OpenVINO (ocr3), onnxruntime (fast-plate-ocr) или tesseract.
+    # Общего устройства у них нет, поэтому отчёт внизу (report_runtime)
+    # собирает устройство каждой стадии отдельно и не выдаёт наличие
+    # CUDA за доказательство, что какая-то из них считает на карте.
 
     if engines.source == "настройки сервера":
         model_path = engines.model_path or model_path
@@ -631,9 +657,10 @@ async def main():
     # морфологией, и это не должно задерживать приём кадров.
     if enable_plates:
         threading.Thread(target=ensure_plate_model, daemon=True).start()
-        # Файлы OCR3 качаем только при включённом движке: иначе 8 МБ
-        # качает каждый контейнер, которому движок не нужен.
-        if os.getenv("PLATE_OCR_ENGINE", "") == "ocr3":
+        # Файлы OCR3 (~8 МБ) качает движок ocr3 — он теперь базовый
+        # (см. plate_ocr_engine); явный выбор другого движка закачку
+        # отключает: контейнеру без ocr3 эти файлы не нужны.
+        if plate_ocr_engine() == "ocr3":
             # Закачка с повторами живёт в plate_ocr3, вместе с
             # контрактом файлов движка; импорт не нужен установкам
             # без движка.
@@ -1212,6 +1239,20 @@ async def main():
                 # хранит их как есть, без отдельной схемы.
                 if probe.vehicle is not None:
                     ev["metadata"].update(probe.vehicle.metadata())
+                # Грубый тип кузова (sedan, bus, ...) даёт IR-детектор
+                # номеров тем же проходом; getattr — распознаватели,
+                # которые поле не заполняют (NPU-камера), не должны
+                # ломать публикацию. Уверенность — оценка той же рамки
+                # машины: бэкенд хранит тип и оценку одной группой,
+                # без неё приём не отличит уверенный тип от находки
+                # наугад.
+                if getattr(probe, "vehicle_kind", None):
+                    ev["metadata"]["vehicle_kind"] = probe.vehicle_kind
+                    kind_conf = getattr(
+                        probe, "vehicle_kind_confidence", None)
+                    if kind_conf is not None:
+                        ev["metadata"]["vehicle_kind_confidence"] = \
+                            round(float(kind_conf), 4)
                 # Направление движения номера в кадре — само по себе,
                 # не путать с vehicle_direction (ракурс машины).
                 if plate_directions and probe.text in plate_directions:
@@ -2176,6 +2217,39 @@ async def main():
         )
         audio_task = asyncio.create_task(pipeline.run())
 
+    plates_report_device = ""
+    plates_model_report = ""
+    plates_warning = ""
+    if plate_holder is not None:
+        # Две стадии — два устройства: IR-детектор всегда считает
+        # OpenVINO на CPU (видеокарта им не пользуется), .pt-детектор
+        # живёт в torch с выбором оператора, у OCR свой рантайм по
+        # движку. Модель в отчёте тоже называется честно: раньше там
+        # стояла запасная модель OCR даже при выключенном cct.
+        detector_path = os.getenv(
+            "PLATE_DETECTOR_MODEL", "/app/models/plate_yolov8n.pt")
+        detector_name = os.path.basename(detector_path)
+        ocr_name = plate_ocr_engine()
+        if detector_path.lower().endswith(".xml"):
+            det_device = "cpu"
+            if plates_device == "cuda":
+                plates_warning = ("IR-детектор номеров считает на "
+                                  "процессоре (OpenVINO), видеокарта им "
+                                  "не используется")
+        else:
+            det_device = plates_device
+            plates_warning = plates_note or ""
+        if ocr_name == "ocr3":
+            ocr_device = "cpu"  # OpenVINO CPU-плагин; запасной tesseract тоже процессорный
+        else:
+            ocr_device, ocr_note = onnx_device(plates_device)
+            if ocr_note:
+                plates_warning = "; ".join(
+                    n for n in (plates_warning, ocr_note) if n)
+        plates_report_device = (det_device if det_device == ocr_device
+                               else f"{det_device} (детектор), {ocr_device} (OCR)")
+        plates_model_report = f"{detector_name} + {ocr_name}"
+
     # Отчёт о том, что удалось поднять на самом деле. Пишем в базу: страница
     # «Детекция» показывает его рядом с выбором оператора, чтобы настройка
     # «считать на видеокарте» не выглядела исполненной, когда исполнить её
@@ -2201,10 +2275,11 @@ async def main():
             },
             "plates": {
                 "enabled": plate_holder is not None,
-                "device": plates_real if plate_holder is not None else "",
-                "model": plate_ocr_model,
-                "detail": (plates_real_note or plates_note
-                           or ("" if plate_holder is not None else "выключено в настройках")),
+                "device": plates_report_device,
+                "model": plates_model_report,
+                "detail": (plates_warning
+                           or ("" if plate_holder is not None
+                               else "выключено в настройках")),
             },
             "audio": {
                 "enabled": audio_task is not None,
@@ -2215,7 +2290,7 @@ async def main():
                 "detail": "" if audio_task is not None else "выключено в настройках",
             },
         },
-        "warnings": [n for n in (objects_note, faces_note, plates_note) if n],
+        "warnings": [n for n in (objects_note, faces_note, plates_warning) if n],
     })
 
     logger.info("AI Detector running. Ctrl+C to stop.")

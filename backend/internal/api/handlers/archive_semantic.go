@@ -156,6 +156,9 @@ type VehicleDescription struct {
 	Body        string `json:"body,omitempty"`
 	Color       string `json:"color,omitempty"`
 	Orientation string `json:"orientation,omitempty"`
+	// Kind — тип кузова по IR-детектору номеров (sedan, suv, van).
+	// В отличие от остальных полей есть и без движка атрибутики.
+	Kind string `json:"kind,omitempty"`
 	// Год выпуска — диапазоном: оценка модели, а не точная дата.
 	YearFrom int `json:"year_from,omitempty"`
 	YearTo   int `json:"year_to,omitempty"`
@@ -192,6 +195,7 @@ func vehicleFromMetadata(raw []byte) *VehicleDescription {
 		Body:        text("vehicle_body"),
 		Color:       text("vehicle_color"),
 		Orientation: text("vehicle_orientation"),
+		Kind:        text("vehicle_kind"),
 		YearFrom:    number("vehicle_year_from"),
 		YearTo:      number("vehicle_year_to"),
 	}
