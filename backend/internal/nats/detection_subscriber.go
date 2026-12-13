@@ -1270,6 +1270,13 @@ var vehicleAttributeGroups = [][]string{
 	{"vehicle_orientation", "vehicle_orientation_confidence"},
 	{"vehicle_direction", "vehicle_direction_confidence"},
 	{"vehicle_year_from", "vehicle_year_to", "vehicle_year_confidence"},
+	// Тип кузова приходит не от движка атрибутики, а от IR-детектора
+	// номеров (ai-detector/plate_detector_ov.py) — тем же проходом,
+	// что и рамка номера. Без своей группы фильтр вырезал бы его из
+	// метаданных события о номере. Оценка — уверенность найденной
+	// рамки машины: без неё приём не отличит уверенный тип от находки
+	// наугад.
+	{"vehicle_kind", "vehicle_kind_confidence"},
 }
 
 // filterVehicleAttributes применяет настройку приёма к метаданным события.

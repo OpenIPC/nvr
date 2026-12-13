@@ -62,7 +62,10 @@ class PlateProbe:
     Грубый тип машины (sedan, bus, ...) — отдельное поле vehicle_kind:
     его даёт IR-детектор номеров в том же проходе, что и рамки (см.
     plate_detector_ov.py), отдельная модель и движок mm2 не нужны.
-    None — тип в этом кадре не искали.
+    None — тип в этом кадре не искали. Рядом идёт уверенность рамки
+    машины vehicle_kind_confidence: бэкенд принимает тип и его оценку
+    одной группой, и без оценки приём не отличит уверенный тип от
+    находки наугад.
     """
 
     text: str
@@ -70,6 +73,7 @@ class PlateProbe:
     bbox: dict[str, float] = field(default_factory=dict)
     vehicle: "VehicleAttrs | None" = None
     vehicle_kind: str | None = None
+    vehicle_kind_confidence: float | None = None
 
 
 def plate_ocr_engine() -> str:
@@ -280,6 +284,9 @@ class PlateRecognizer:
         # не нужен.
         self._ov = None
         self._ov_tried_at = 0.0
+        # Момент последнего предупреждения о сбое инференса: сбой
+        # повторяется на каждом кадре, а журнал не должен.
+        self._ov_warn_at = 0.0
         # Путь модели детектора и пороги перепричитываем на экземпляре:
         # класс разобрал их при импорте модуля, а окружение меняется
         # позже (compose — на старте, тесты — и вовсе после импорта).
@@ -435,22 +442,25 @@ class PlateRecognizer:
         # детектор не доступен), и атрибутика просто не считается.
         vehicle_of: dict[tuple[int, int, int, int],
                          tuple[int, int, int, int]] = {}
-        # Грубый тип машины (sedan, bus, ...) — только у IR-детектора:
-        # он даёт рамки машин тем же проходом, что и номера.
+        # Грубый тип машины (sedan, bus, ...) и его уверенность —
+        # только у IR-детектора: он даёт рамки машин тем же проходом,
+        # что и номера.
         kind_of: dict[tuple[int, int, int, int], str] = {}
+        kind_conf_of: dict[tuple[int, int, int, int], float] = {}
         if self.uses_ir_model:
             # IR-модель ищет номера на любом кадре сразу (на корпусе —
             # 599 кадров из 600), а рамки машин даёт тот же проход:
             # запроса к отдельному детектору машин не нужно.
             dets = self._ov_detections(work)
             if dets is None:
-                # Модели нет — работаем старым морфологическим поиском.
+                # Модели нет или она сбойнула — работаем старым
+                # морфологическим поиском.
                 candidates = self._find_plate_areas(work)
             else:
                 candidates = self._plate_rows(dets)
                 if work.shape[1] >= self.VEHICLE_MODE_MIN_WIDTH:
                     rows = self._ir_vehicle_rows(dets, work.shape)
-                    vehicle_of, kind_of = self._ir_vehicles(
+                    vehicle_of, kind_of, kind_conf_of = self._ir_vehicles(
                         candidates, rows)
                 candidates = self._outside_osd(candidates, work.shape)
         else:
@@ -534,6 +544,7 @@ class PlateRecognizer:
                 bbox={"x": float(x + offset_x), "y": float(y + offset_y),
                       "w": float(bw), "h": float(bh)},
                 vehicle_kind=kind_of.get((x, y, bw, bh)),
+                vehicle_kind_confidence=kind_conf_of.get((x, y, bw, bh)),
             ))
             if do_vehicle:
                 vehicle = vehicle_of.get((x, y, bw, bh))
@@ -872,16 +883,18 @@ class PlateRecognizer:
         Отдельный метод, а не часть поиска номера, потому что нужен и там,
         где номера ищет не наш OCR: камера с NPU читает знак сама и
         присылает только текст, а атрибутику (марку, цвет, кузов) всё равно
-        надо считать по рамке машины. Модель та же — обычный детектор
-        объектов. У IR-детектора рамки машин берутся из его же прохода:
-        отдельная модель не нужна.
+        надо считать по рамке машины. У IR-детектора рамки машин берутся
+        из его же прохода — но только пока он отвечает: до готовности
+        пары xml+bin и при сбое инференса (None из _ov_detections)
+        выручает запасной YOLOv8, как в пути .pt. Пустой же список —
+        «модель прошла и машин не нашла»: гонять из-за него второй
+        детектор незачем.
         """
         if self.uses_ir_model:
             dets = self._ov_detections(img)
-            if not dets:
-                return []
-            return [box for box, _ in
-                    self._ir_vehicle_rows(dets, img.shape)]
+            if dets is not None:
+                return [box for box, _, _ in
+                        self._ir_vehicle_rows(dets, img.shape)]
         if self._vehicle_model is None and not self._vehicle_model_tried:
             self._vehicle_model_tried = True
             path = self.VEHICLE_MODEL_PATH
@@ -1042,7 +1055,11 @@ class PlateRecognizer:
         """Прямой проход IR-детектора. None — модели нет (морфология).
 
         Список — без рабочих порогов: их применяют отборы по меткам в
-        зависимости от класса (номер, машина).
+        зависимости от класса (номер, машина). None — и когда модель
+        не грузится, и когда инференс сбойнул: это «ответа нет», а не
+        «машин в кадре нет», и запасные пути (морфология номеров,
+        YOLOv8 машин) обязаны включаться. Пустой список — честный
+        «чистый ноль» работающей модели.
         """
         if self._ov is None and time.monotonic() - self._ov_tried_at > 60:
             self._ov_tried_at = time.monotonic()
@@ -1064,8 +1081,21 @@ class PlateRecognizer:
         try:
             return self._ov.detect(img)
         except Exception as e:
-            logger.debug(f"сбой IR-детектора номеров: {e}")
-            return []
+            # Раньше сбой молчал в DEBUG и приравнивался к пустому
+            # кадру: детектор «находил ноль номеров», пока деградация
+            # не вскрывалась по пустым событиям. Теперь это тот же
+            # None, что и у отсутствующей модели, с видимым
+            # предупреждением — сбой повторяется на каждом кадре, он
+            # теперь не поминутный.
+            now = time.monotonic()
+            if now - self._ov_warn_at > 300:
+                self._ov_warn_at = now
+                logger.warning(
+                    "сбой инференса IR-детектора номеров — до перезапуска "
+                    f"работает морфология: {e}")
+            else:
+                logger.debug(f"сбой IR-детектора номеров: {e}")
+            return None
 
     def _plate_rows(
             self, dets: list[tuple[tuple[int, int, int, int], float, int]]
@@ -1079,14 +1109,16 @@ class PlateRecognizer:
     def _ir_vehicle_rows(
             self, dets: list[tuple[tuple[int, int, int, int], float, int]],
             shape: tuple[int, ...]
-    ) -> list[tuple[tuple[int, int, int, int], str]]:
+    ) -> list[tuple[tuple[int, int, int, int], str, float]]:
         """Рамки машин из прохода IR-детектора, крупнейшие первыми.
 
         Запас и границы — как у пути YOLOv8 (см. _vehicle_boxes): кроп
         атрибутики по обрезанной рамке считался бы с чужого края.
+        Оценка рамки пригодится типу кузова (vehicle_kind_confidence):
+        она и есть его уверенность.
         """
         from plate_detector_ov import LABELS
-        out: list[tuple[tuple[int, int, int, int], str]] = []
+        out: list[tuple[tuple[int, int, int, int], str, float]] = []
         for (x, y, w, h), score, label in dets:
             if label == 0 or score < self.VEHICLE_CONF:
                 continue
@@ -1096,35 +1128,40 @@ class PlateRecognizer:
             vy2 = min(shape[0], y + h + pad)
             if vx2 <= vx1 or vy2 <= vy1:
                 continue
-            out.append(((vx1, vy1, vx2 - vx1, vy2 - vy1), LABELS[label]))
+            out.append(((vx1, vy1, vx2 - vx1, vy2 - vy1),
+                        LABELS[label], float(score)))
         out.sort(key=lambda r: r[0][2] * r[0][3], reverse=True)
         return out
 
     def _ir_vehicles(
             self, plates: list[tuple[int, int, int, int]],
-            rows: list[tuple[tuple[int, int, int, int], str]]
+            rows: list[tuple[tuple[int, int, int, int], str, float]]
     ) -> tuple[dict[tuple[int, int, int, int], tuple[int, int, int, int]],
-               dict[tuple[int, int, int, int], str]]:
-        """Пары «номер → машина» и тип кузова каждой пары.
+               dict[tuple[int, int, int, int], str],
+               dict[tuple[int, int, int, int], float]]:
+        """Пары «номер → машина», тип кузова пары и его уверенность.
 
         Достаточно центра номера в рамке машины: кадр зоны вырезан по
         границе зоны, и машина в нём обрезана — рамка номера целиком
         внутрь не помещается, хотя номер именно этой машины. При
         пересечении нескольких машин выигрывает крупнейшая (rows идут
-        по убыванию площади).
+        по убыванию площади): разметки типов на корпусе нет, и отдать
+        приоритет «более уверенной» рамке нет основания.
         """
         vehicle_of: dict[tuple[int, int, int, int],
                          tuple[int, int, int, int]] = {}
         kind_of: dict[tuple[int, int, int, int], str] = {}
+        kind_conf_of: dict[tuple[int, int, int, int], float] = {}
         for box in plates:
             px = box[0] + box[2] / 2
             py = box[1] + box[3] / 2
-            for (vx, vy, vw, vh), kind in rows:
+            for (vx, vy, vw, vh), kind, score in rows:
                 if vx <= px < vx + vw and vy <= py < vy + vh:
                     vehicle_of[box] = (vx, vy, vw, vh)
                     kind_of[box] = kind
+                    kind_conf_of[box] = score
                     break
-        return vehicle_of, kind_of
+        return vehicle_of, kind_of, kind_conf_of
 
     def _outside_osd(
             self, candidates: list[tuple[int, int, int, int]],

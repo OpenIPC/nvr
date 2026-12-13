@@ -7,10 +7,12 @@ test_plate_ocr3.py), нужны только numpy и opencv.
 """
 import glob
 import hashlib
+import logging
 import os
 import sys
 import tempfile
 import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -253,6 +255,16 @@ try:
 except RuntimeError:
     check("кривая размерность выхода — ошибка, а не мусор", True)
 
+short = object.__new__(pov.OvDetector)
+short.net = FakeNet(np.zeros((1, 100, pov.OUTPUT_COLUMNS), np.float32))
+short.out = "raw"
+short.lock = threading.Lock()
+try:
+    short.detect(img)
+    check("чужое число клеток — ошибка, а не мусорные рамки", False)
+except RuntimeError:
+    check("чужое число клеток — ошибка, а не мусорные рамки", True)
+
 print("\n=== план и закачка файлов модели ===")
 work = tempfile.mkdtemp()
 src_dir = os.path.join(work, "src")
@@ -286,8 +298,8 @@ try:
     os.environ["PLATE_MODEL_SHA256"] = good_sha
     check("карта хешей: «имя=хеш» через пробел, мусор пропускается",
           pov._digest_map() ==
-          {"yolox_multi.xml": sha["yolox_multi.xml"],
-           "yolox_multi.bin": sha["yolox_multi.bin"]},
+          ({"yolox_multi.xml": sha["yolox_multi.xml"],
+            "yolox_multi.bin": sha["yolox_multi.bin"]}, ""),
           f"{pov._digest_map()}")
     check("набор не полон, пока нет пары файлов",
           not pov.files_complete(dst_xml))
@@ -298,6 +310,23 @@ try:
           and open(dst_xml, "rb").read() == b"XML")
     check("полный набор — повторная закачка не нужна",
           pov.download_missing() and pov.files_complete(dst_xml))
+
+    # Лежащий файл сверяется с картой, а не «есть — значит готов»:
+    # релиз может заменить пару под прежними именами, и несверенное
+    # старьё жило бы вечно.
+    with open(dst_bin, "wb") as f:
+        f.write(b"OLD")
+    check("файл на месте, но хеш не тот — перекачивается",
+          pov.download_missing() and open(dst_bin, "rb").read() == b"BIN")
+    with open(dst_xml, "wb") as f:
+        f.write(b"OLD")
+    os.environ["PLATE_MODEL_URL"] = ""
+    check("несходство без источника — закачки нет, предупреждение оператору",
+          not pov.download_missing() and open(dst_xml, "rb").read() == b"OLD")
+    os.environ["PLATE_MODEL_URL"] = "file://" + src_dir
+    check("источник вернулся — не сошедший с хешем файл выправлен закачкой",
+          pov.download_missing() and open(dst_xml, "rb").read() == b"XML")
+
     check("xml без парного bin — набор неполный",
           not pov.files_complete(dst_xml + ".solo"))
 
@@ -327,6 +356,19 @@ try:
           not ok and os.path.exists(dst_bin) and open(dst_bin, "rb").read() == b"BIN"
           and not os.path.exists(dst_xml)
           and not glob.glob(os.path.join(dst_dir, "*.part")))
+
+    # Неполная карта — ошибка настройки, а не «качаем что сверяется»:
+    # половина пары без сверки открывала бы дорогу любому файлу.
+    os.environ["PLATE_MODEL_SHA256"] = f"yolox_multi.bin={sha['yolox_multi.bin']}"
+    check("карта без xml-хеша — закачка запрещена целиком",
+          not pov.download_missing() and not os.path.exists(dst_xml))
+    os.environ["PLATE_MODEL_SHA256"] = (
+        f"yolox_multi.bin={sha['yolox_multi.bin']} yolox_multi.xml=beef")
+    check("хеш не из 64 знаков — закачка запрещена до полной карты",
+          not pov.download_missing() and not os.path.exists(dst_xml))
+    os.environ["PLATE_MODEL_SHA256"] = good_sha
+    check("полная карта снова разрешает закачку",
+          pov.download_missing() and open(dst_xml, "rb").read() == b"XML")
 finally:
     env_restore(saved)
 
@@ -336,6 +378,64 @@ try:
           not pov.download_missing())
 finally:
     env_restore(saved)
+
+# Заглавное .XML — та же IR-модель (путь пишет оператор), bin
+# строится от базового имени, а пустой dirname не должен ронять
+# makedirs в _fetch.
+bare_dir = tempfile.mkdtemp()
+old_cwd = os.getcwd()
+os.chdir(bare_dir)
+saved = env_set(PLATE_DETECTOR_MODEL="детектор.XML",
+                PLATE_MODEL_URL="file://" + src_dir,
+                PLATE_MODEL_SHA256=good_sha)
+try:
+    check("заглавное .XML и имя без каталога — закачка работает",
+          pov.model_plan() == [("yolox_multi.bin", "детектор.bin"),
+                               ("yolox_multi.xml", "детектор.XML")]
+          and pov.download_missing()
+          and open("детектор.bin", "rb").read() == b"BIN"
+          and open("детектор.XML", "rb").read() == b"XML"
+          and pov.files_complete("детектор.XML"))
+finally:
+    env_restore(saved)
+    os.chdir(old_cwd)
+
+
+class _ShortHandler(BaseHTTPRequestHandler):
+    """Сервер-обманщик: Content-Length больше тела ответа."""
+
+    def do_GET(self):
+        body = b"truncated on purpose"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body) + 99))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+short_srv = HTTPServer(("127.0.0.1", 0), _ShortHandler)
+threading.Thread(target=short_srv.serve_forever, daemon=True).start()
+try:
+    trunc_dir = tempfile.mkdtemp()
+    trunc_xml = os.path.join(trunc_dir, "t.xml")
+    saved = env_set(PLATE_DETECTOR_MODEL=trunc_xml,
+                    PLATE_MODEL_URL=(f"http://127.0.0.1:"
+                                     f"{short_srv.server_address[1]}"),
+                    PLATE_MODEL_SHA256=None,
+                    no_proxy="127.0.0.1", NO_PROXY="127.0.0.1")
+    try:
+        # Карта пуста — сверять нечем, обрыв обязан поймать сам _fetch:
+        # «готовый» наполовину bin так же опасен, как отсутствующий.
+        check("обрыв по Content-Length: файл не опубликован, обрывков нет",
+              not pov.download_missing()
+              and not os.path.exists(trunc_xml)
+              and not glob.glob(os.path.join(trunc_dir, "*.part")))
+    finally:
+        env_restore(saved)
+finally:
+    short_srv.shutdown()
 
 print("\n=== движок OCR по умолчанию ===")
 saved = env_set(PLATE_OCR_ENGINE=None)
@@ -432,6 +532,10 @@ try:
     check("номер вне машины — без типа",
           probes[1].vehicle_kind is None
           and probes[1].bbox == {"x": 100.0, "y": 300.0, "w": 60.0, "h": 20.0})
+    check("тип кузова несёт уверенность рамки машины",
+          near(probes[0].vehicle_kind_confidence, 0.25)
+          and probes[1].vehicle_kind_confidence is None,
+          f"{[p.vehicle_kind_confidence for p in probes]}")
     check("инференс один на кадр",
           len(rec._ov.calls) == 1, f"{rec._ov.calls}")
 
@@ -447,9 +551,36 @@ try:
     probes = rec.detect(wide)
     check("номера в полосах OSD отбрасываются", probes == [], f"{probes}")
 
+    # Сбой инференса — «ответа нет», а не «кадр чист»: морфология
+    # обязана включиться, предупреждение — выйти один раз, не на
+    # каждый кадр.
     rec._ov = BoomOv()
-    probes = rec.detect(wide)
-    check("сбой инференса — тихий пустой список", probes == [])
+    rec._ov_warn_at = 0.0
+    morph_called = []
+    rec._find_plate_areas = (
+        lambda work: morph_called.append(work.shape[1])
+        or [(200, 200, 60, 20)])
+    warned = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            warned.append(record.getMessage())
+
+    rec_logger = logging.getLogger("ai-detector.recognition")
+    capture = _Capture()
+    rec_logger.addHandler(capture)
+    try:
+        got = rec._ov_detections(wide)
+        probes = rec.detect(wide)
+        again = rec._ov_detections(wide)
+    finally:
+        rec_logger.removeHandler(capture)
+    check("сбой инференса — None и морфология вместо «чистого нуля»",
+          got is None and again is None
+          and len(probes) == 1 and probes[0].text == "А123БВ45"
+          and morph_called == [1280], f"{got} {probes} {morph_called}")
+    check("предупреждение о сбое — одно, а не на каждый кадр",
+          len(warned) == 1 and "морфолог" in warned[0], f"{warned}")
 
     # Файлов модели нет — распознаватель живёт морфологией; тип кузова
     # морфологии неоткуда взять.
@@ -472,6 +603,39 @@ try:
     check("рамки машин — из прохода детектора, с запасом и границами",
           vehicle_boxes == [(530, 230, 220, 170)] and len(rec3._ov.calls) == 1,
           f"{vehicle_boxes}")
+
+    class FakeVehicleYolo:
+        """Заглушка YOLOv8 машин: помнит вызовы, отвечает рамками xyxy."""
+
+        def __init__(self, xyxy):
+            self.xyxy = [np.array(x, dtype=float) for x in xyxy]
+            self.calls = 0
+
+        def predict(self, img, **kw):
+            self.calls += 1
+            row = type("row", (), {})()
+            row.boxes = [type("box", (), {"xyxy": [b]})() for b in self.xyxy]
+            return [row]
+
+    # Пустой IR-проход — честный ноль работающей модели: будить из-за
+    # него запасной детектор незачем.
+    rec_clean = recognition.PlateRecognizer(region="ru")
+    rec_clean._ov = FakeOv([plate1])
+    fake_clean = FakeVehicleYolo([(0, 0, 1, 1)])
+    rec_clean._vehicle_model = fake_clean
+    check("пустой IR-проход машин — запасной YOLO не заводится",
+          rec_clean._vehicle_boxes(wide) == [] and fake_clean.calls == 0
+          and len(rec_clean._ov.calls) == 1)
+
+    # None (файлов нет / сбой) — атрибутику машин спасает YOLOv8:
+    # рамки берутся с тем же запасом и границами, что в пути .pt.
+    rec_none = recognition.PlateRecognizer(region="ru")
+    fake_yolo = FakeVehicleYolo([(100, 100, 200, 200)])
+    rec_none._vehicle_model = fake_yolo
+    boxes_fallback = rec_none._vehicle_boxes(wide)
+    check("IR молчит (None) — рамки машин от запасного YOLO",
+          fake_yolo.calls == 1 and boxes_fallback == [(95, 95, 110, 110)],
+          f"{boxes_fallback}")
 finally:
     env_restore(saved)
 

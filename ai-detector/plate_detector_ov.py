@@ -20,7 +20,9 @@ sedan, suv, van, unknown.
 plate_models. При заданном PLATE_MODEL_URL (базовый URL каталога
 релиза) ensure_model качает их в фоне с повторами и сверкой sha256 —
 раздел «авто-доставка» внизу модуля; имена файлов в источнике
-фиксированы.
+фиксированы. Сверка идёт и для уже лежащих файлов: хеш в настройке —
+обещание оператора, и несовпавший файл перекачивается или сдаётся
+оператору с предупреждением.
 """
 from __future__ import annotations
 
@@ -43,6 +45,10 @@ INPUT_SIZE = 512
 OUTPUT_COLUMNS = 14
 # Шаги решёток трёх масштабов.
 STRIDES = (8, 16, 32)
+# Клеток выхода: 64×64 + 32×32 + 16×16. Заодно контракт для сверки
+# на инференсе — модель с другим числом клеток к этой решётке не
+# привязана, и её «рамки» были бы мусором, а не детекциями.
+OUTPUT_CELLS = sum((INPUT_SIZE // s) ** 2 for s in STRIDES)
 
 # Метки модели.
 PLATE_LABEL = 0
@@ -259,6 +265,13 @@ class OvDetector:
             raise RuntimeError(
                 f"выход модели детектора {raw.shape}, "
                 f"ожидался [n, m, {OUTPUT_COLUMNS}]")
+        if raw.shape[1] != OUTPUT_CELLS:
+            # Число клеток — часть контракта: решётки 8/16/32 зашиты
+            # в декодер, и модель с другим выходом не «другая», а
+            # чужая — координаты из неё считались бы от пустого места.
+            raise RuntimeError(
+                f"у модели детектора {raw.shape[1]} клеток, "
+                f"ожидалось {OUTPUT_CELLS} (шаги 8/16/32)")
         scores, boxes = decode(raw)
         return frame_detections(nms(scores, boxes), scores, boxes,
                                 img.shape[1], img.shape[0])
@@ -283,29 +296,63 @@ def model_plan() -> list[tuple[str, str]]:
     отдаёт канонические yolox_multi.xml / yolox_multi.bin, а локальный
     путь задаётся переменной окружения и оператором может быть
     переименован — переименование локальных файлов не должно искать
-    под собой переименованные удалённые. xml — последним: частично
-    укомплектованный каталог без xml не выглядит готовым ни для
-    человека, ни для загрузчика.
+    под собой переименованные удалённые. bin получается через
+    splitext: расширение xml сверяется без учёта регистра, и «.XML»
+    — тоже IR-модель. xml — последним: частично укомплектованный
+    каталог без xml не выглядит готовым ни для человека, ни для
+    загрузчика.
     """
     xml = os.getenv("PLATE_DETECTOR_MODEL", "")
     return [
-        ("yolox_multi.bin", xml[:-4] + ".bin"),
+        ("yolox_multi.bin", os.path.splitext(xml)[0] + ".bin"),
         ("yolox_multi.xml", xml),
     ]
 
 
-def _digest_map() -> dict[str, str]:
-    """PLATE_MODEL_SHA256 в виде {имя файла в источнике: хеш}.
+def _digest_map() -> tuple[dict[str, str], str]:
+    """PLATE_MODEL_SHA256 в виде {имя файла: хеш} и текст ошибки.
 
-    Формат — «имя=хеш» через пробел. Пустая переменная — проверка
-    выключена: файлы, принесённые руками, идут без хешей.
+    Формат — «имя=хеш» через пробел; куски без «=» пропускаются.
+    Пустая переменная — проверка выключена: файлы, принесённые
+    руками, идут без хешей.
+
+    Непустая карта обязана покрывать все файлы закачки и содержать
+    только sha256 (64 шестнадцатеричных знака). Карта, покрывающая
+    лишь часть файлов, означала бы закачку пары, где половина идёт
+    без сверки; ошибка — не исключение, закачку просто прекращают,
+    а текст уходит в предупреждение (один раз на проход, а не на
+    каждый файл).
     """
+    items = os.getenv("PLATE_MODEL_SHA256", "").split()
     digests: dict[str, str] = {}
-    for item in os.getenv("PLATE_MODEL_SHA256", "").split():
+    for item in items:
         name, sep, value = item.partition("=")
         if sep:
-            digests[name] = value
-    return digests
+            digests[name] = value.strip().lower()
+    if not items:
+        return digests, ""
+    hex_digits = set("0123456789abcdef")
+    for name in ("yolox_multi.bin", "yolox_multi.xml"):
+        value = digests.get(name, "")
+        if len(value) != 64 or not set(value) <= hex_digits:
+            what = "некорректен" if name in digests else "не задан"
+            return digests, (
+                f"PLATE_MODEL_SHA256: хеш файла {name} {what} ({value!r}); "
+                "закачка выключена, карта обязана покрывать оба файла "
+                "64-разрядным sha256")
+    return digests, ""
+
+
+def _file_digest(path: str) -> str:
+    """sha256 файла; пустая строка — файл не читается."""
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 16), b""):
+                digest.update(chunk)
+    except OSError:
+        return ""
+    return digest.hexdigest()
 
 
 def _fetch(url: str, path: str, sha256: str | None) -> bool:
@@ -316,21 +363,42 @@ def _fetch(url: str, path: str, sha256: str | None) -> bool:
     «скачано» и докачивать не будет. Временное имя фиксированное и в
     том же каталоге: os.replace атомарен только внутри одной файловой
     системы, а обрывок прошлой попытки перезаписывается, а не копится.
+
+    Обрыв виден по Content-Length, когда источник его объявляет:
+    прочитано меньше заявленного — файл не публикуется, «готовый»
+    наполовину xml так же опасен, как отсутствующий. Хеш шума не
+    ловит: пустая карта оставляла бы обрезанный bin готовым.
     """
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".part"
     digest = hashlib.sha256()
     try:
-        # Таймаут на операцию чтения, а не на закачку целиком: канал
-        # может быть медленным, но живым.
-        with urllib.request.urlopen(url, timeout=30) as src, \
-                open(tmp, "wb") as dst:
-            while True:
-                chunk = src.read(65536)
-                if not chunk:
-                    break
-                dst.write(chunk)
-                digest.update(chunk)
+        # Каталог создаём здесь же, а не до try: сбой создания —
+        # та же история, что и сбой сети — предупреждение и повтор,
+        # а не падение фонового потока. Имени без каталога быть
+        # может: пустой dirname — не ошибка, makedirs("") падает.
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with urllib.request.urlopen(url, timeout=30) as src:
+            # Таймаут на операцию чтения, а не на закачку целиком:
+            # канал может быть медленным, но живым.
+            header = src.headers.get("Content-Length", "")
+            try:
+                expected = int(header) if header else None
+            except ValueError:
+                expected = None
+            written = 0
+            with open(tmp, "wb") as dst:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    digest.update(chunk)
+                    written += len(chunk)
+        if expected is not None and written != expected:
+            raise ValueError(
+                f"закачка оборвана: получено {written} из {expected} байт")
         if sha256 and digest.hexdigest() != sha256:
             # Несовпавший хеш — не сетевой сбой: источник отдаёт не те
             # файлы, повторять бессмысленно. Файл не публикуем,
@@ -350,25 +418,49 @@ def _fetch(url: str, path: str, sha256: str | None) -> bool:
 def download_missing() -> bool:
     """Один заход закачки недостающих файлов. True — полный набор.
 
-    Установкам с моделью .pt (по умолчанию) закачка не нужна: их
-    файлы ведёт ensure_plate_model в main.py, и пустая переменная
-    модели здесь означает «не просили».
+    Расширение .xml сверяется без учёта регистра: путь детектора
+    пишет оператор, и «.XML» — тоже IR-модель. Другое расширение —
+    .pt по умолчанию — означает «не просили»: их файлы ведёт
+    ensure_plate_model в main.py.
+
+    Хеши проверяются и у уже лежащих файлов, не только у свежих:
+    релиз может заменить пары под прежними именами, и несверенный
+    старый файл выдавал бы себя за новый вечно. Сверка идёт раз на
+    проход фонового потока — не на каждый кадр. Несовпавший файл
+    перекачивается: слово источника (объявленный хеш) весит больше,
+    чем молчание файла.
     """
     xml = os.getenv("PLATE_DETECTOR_MODEL", "")
-    if not xml.endswith(".xml"):
+    if not xml.lower().endswith(".xml"):
         return False
-    if all(os.path.exists(path) for _, path in model_plan()):
-        return True
+    digests, config_error = _digest_map()
+    if config_error:
+        logger.warning(f"детектор номеров: {config_error}")
+        return False
     url = os.getenv("PLATE_MODEL_URL", "").rstrip("/")
-    if not url:
-        # Источник не задан — это настройка «файлы принесут руками»,
-        # а не сбой.
-        return False
-    digests = _digest_map()
     for name, path in model_plan():
+        pinned = digests.get(name)
         if os.path.exists(path):
-            continue
-        if not _fetch(f"{url}/{name}", path, digests.get(name)):
+            if not pinned:
+                continue
+            actual = _file_digest(path)
+            if actual == pinned:
+                continue
+            # actual == "": файл не читается — считаем несовпадением.
+            if not url:
+                logger.warning(
+                    f"детектор номеров: {name} не сходится с заданным "
+                    "хешем, а PLATE_MODEL_URL не задан — исправить "
+                    "файл может только оператор")
+                return False
+            logger.warning(
+                f"детектор номеров: {name} не сходится с заданным "
+                f"хешем ({actual or 'не читается'}), перекачивается")
+        elif not url:
+            # Источник не задан и файла нет — это настройка «файлы
+            # принесут руками», а не сбой.
+            return False
+        if not _fetch(f"{url}/{name}", path, pinned):
             return False
     return True
 
@@ -380,11 +472,21 @@ def ensure_model() -> None:
     детектор остался бы на морфологии до перезапуска контейнера.
     Пауза растёт от минуты до десяти, чтобы надолго упавший источник
     не писал в журнал поминутно.
+
+    Без источника поводы повторяться кончились (файлы принесут
+    руками), но один проход всё равно нужен: заданная карта хешей —
+    обещание оператора, и молча принять под ней чужой файл нельзя.
     """
-    if not os.getenv("PLATE_MODEL_URL", "") or \
-            not os.getenv("PLATE_DETECTOR_MODEL", "").endswith(".xml"):
+    if not os.getenv("PLATE_DETECTOR_MODEL", "").lower().endswith(".xml"):
+        return
+    url = os.getenv("PLATE_MODEL_URL", "")
+    if not url and not os.getenv("PLATE_MODEL_SHA256", ""):
         return
     delay = 60
     while not download_missing():
+        if not url:
+            # Файлы неполные или не сходятся с хешами, а докачать
+            # нечем: предупреждение уже вышло, повторять нечего.
+            return
         time.sleep(delay)
         delay = min(delay * 2, 600)
