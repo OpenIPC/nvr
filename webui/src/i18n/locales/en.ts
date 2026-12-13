@@ -3733,7 +3733,7 @@ export default {
     retentionDays: 'Retention, days',
     retentionHint: 'Files older than this are deleted automatically. 0 — keep forever.',
     maxUsedPercent: 'Use no more than % of disk',
-    maxUsedPercentHint: 'When the archive partition is fuller than this, the oldest recordings are deleted. 0 — no limit. 85 is recommended: it leaves room for the database and logs.',
+    maxUsedPercentHint: 'When the archive partition is fuller than this, the oldest recordings are deleted one by one, like a recorder does. 0 — no limit. 85 is recommended: it leaves room for the database and logs. If something else filled the disk, recordings are left alone and a warning is logged.',
     diskState: 'Section usage {{percent}}%: {{used}} of {{total}} GB, {{free}} GB free.',
     archiveState: 'The archive takes {{size}} GB.',
     diskOverLimit: 'Threshold reached: old recordings are deleted until usage drops below the limit.',

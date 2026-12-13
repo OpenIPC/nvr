@@ -18,6 +18,21 @@ func NewRetentionRepo(db *pgxpool.Pool) *RetentionRepo {
 	return &RetentionRepo{db: db}
 }
 
+// ArchiveBytes возвращает суммарный размер архива по данным о записях.
+//
+// Нужен очистке по месту: прежде чем удалять записи, надо знать, сколько
+// занимает сам архив. Иначе не отличить «диск заполнил архив» от «диск
+// заполнило что-то другое», и архив вычищается впустую (случай 13.12.2026:
+// место занял кеш сборки Docker, а удалились все записи).
+func (r *RetentionRepo) ArchiveBytes(ctx context.Context) (int64, error) {
+	var n int64
+	if err := r.db.QueryRow(ctx,
+		`SELECT COALESCE(SUM(file_size), 0) FROM recordings`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("sum recordings size: %w", err)
+	}
+	return n, nil
+}
+
 // ExpiredRecordings возвращает завершённые записи старше cutoff.
 func (r *RetentionRepo) ExpiredRecordings(ctx context.Context, cutoff time.Time) ([]domain.ExpiredItem, error) {
 	const q = `

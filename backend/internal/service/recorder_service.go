@@ -215,8 +215,16 @@ func (r *RecorderService) StartWriting(cameraID uuid.UUID, rtspURL, mode string)
 // кадра (width=0, height=0). ffmpeg в таком случае падает с «dimensions not
 // set», поэтому такие камеры лучше не записывать вовсе — иначе ffmpeg
 // перезапускается по кругу на каждое событие детекции.
+//
+// Таймаут — 25 секунд, а не 8: если камеру никто не смотрит, go2rtc
+// поднимает поток по требованию, и первый кадр приходит не сразу
+// (на стенде холодный старт 5 с, а когда после перезапуска бэкенда
+// одновременно поднимаются девять камер — заметно дольше). С прежними
+// 8 секундами камера помечалась «поток нечитаем», и запись откладывалась
+// на пять минут, хотя поток исправен: так у четырёх камер архива не было
+// вовсе.
 func StreamReadable(rtspURL string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
 	out, err := exec.CommandContext(ctx, "ffprobe",

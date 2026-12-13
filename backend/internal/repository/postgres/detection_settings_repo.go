@@ -106,16 +106,44 @@ func (r *DetectionSettingsRepo) GetIfExists(ctx context.Context, cameraID uuid.U
 // ListEnabled возвращает настройки всех включённых камер.
 // Нужно детектору, чтобы фильтровать объекты по настройкам.
 func (r *DetectionSettingsRepo) ListEnabled(ctx context.Context) ([]domain.DetectionSettings, error) {
-	const q = `
-		SELECT camera_id, enabled, object_classes, min_confidence, detect_types,
-		       zone, ignore_zones, line, line_direction, save_snapshots, record_mode,
-		       prebuffer_sec, postbuffer_sec, cooldown_sec,
-		       plate_zone, plate_min_length, plate_max_length, plate_pattern,
-		       plate_min_confidence, plate_source, detect_source,
-		       min_object_area, max_object_area, max_aspect_ratio, static_seconds,
-		       face_min_confidence, face_requires_person, class_thresholds,
-		       vehicle_attributes, updated_at
-		FROM detection_settings WHERE enabled = true`
+	return r.listSettings(ctx, `WHERE d.enabled = true`)
+}
+
+// ListRecording возвращает настройки камер, которым нужна запись видео.
+//
+// Отдельный запрос, а не ListEnabled, потому что запись и детекция —
+// разные переключатели. Камеру с выключенной детекцией ставят на
+// непрерывную запись, когда видеоаналитика на ней не нужна или не тянет
+// процессор; раньше такая камера в интерфейсе показывала «всегда», а в
+// архиве было пусто — менеджер записи спрашивал только включённые для
+// детекции камеры.
+//
+// Саму камеру всё-таки проверяем (cameras.enabled): у выключенной камеры
+// нет потока, и попытка записи только засоряла бы журнал каждые пять
+// минут.
+func (r *DetectionSettingsRepo) ListRecording(ctx context.Context) ([]domain.DetectionSettings, error) {
+	return r.listSettings(ctx, `
+		JOIN cameras c ON c.id = d.camera_id
+		WHERE d.record_mode IN ('always', 'event') AND c.enabled`)
+}
+
+// listSettings читает настройки по произвольному условию.
+//
+// Колонки везде с префиксом d: запрос с JOIN к cameras иначе неоднозначен
+// — enabled и updated_at есть в обеих таблицах.
+func (r *DetectionSettingsRepo) listSettings(ctx context.Context, filter string) ([]domain.DetectionSettings, error) {
+	const selectCols = `
+		SELECT d.camera_id, d.enabled, d.object_classes, d.min_confidence, d.detect_types,
+		       d.zone, d.ignore_zones, d.line, d.line_direction, d.save_snapshots, d.record_mode,
+		       d.prebuffer_sec, d.postbuffer_sec, d.cooldown_sec,
+		       d.plate_zone, d.plate_min_length, d.plate_max_length, d.plate_pattern,
+		       d.plate_min_confidence, d.plate_source, d.detect_source,
+		       d.min_object_area, d.max_object_area, d.max_aspect_ratio, d.static_seconds,
+		       d.face_min_confidence, d.face_requires_person, d.class_thresholds,
+		       d.vehicle_attributes, d.updated_at
+		FROM detection_settings d `
+
+	q := selectCols + filter
 
 	rows, err := r.db.Query(ctx, q)
 	if err != nil {
