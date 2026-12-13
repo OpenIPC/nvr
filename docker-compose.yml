@@ -628,24 +628,30 @@ services:
       # Нейросетевой детектор области номера. Движок выбирает
       # расширение файла в PLATE_DETECTOR_MODEL:
       #
-      # .pt (по умолчанию) — YOLOv8: один файл весов в томе
-      # plate_models, качается при первом старте (PLATE_MODEL_URL),
-      # если его там нет. Без файла детектор работает морфологией —
-      # раньше она принимала доски паллета за номер.
+      # .xml (по умолчанию) — OpenVINO IR (см. ai-detector/
+      # plate_detector_ov.py): номера и машины одним проходом, к
+      # событию добавляется тип кузова (vehicle_kind). Файлов ДВА —
+      # xml и bin; PLATE_MODEL_URL здесь базовый URL каталога
+      # релиза, а не ссылка на файл; первый старт качает пару в фоне
+      # с повторами (пауза 60 с растёт до 600) и сверкой sha256.
       #
-      # .xml — OpenVINO IR (см. ai-detector/plate_detector_ov.py):
-      # номера и машины одним проходом, к событию добавляется тип
-      # кузова (vehicle_kind). Файлов ДВА — xml и bin; PLATE_MODEL_URL
-      # здесь базовый URL каталога с ними, а не ссылка на файл.
-      # Включение: путь с расширением .xml, например
-      # PLATE_DETECTOR_MODEL=/app/models/yolox_multi.xml.
-      PLATE_DETECTOR_MODEL: "/app/models/plate_yolov8n.pt"
-      PLATE_MODEL_URL: "${AI_PLATE_MODEL_URL:-https://huggingface.co/Koushim/yolov8-license-plate-detection/resolve/main/best.pt}"
-      # Сверка закачки IR-модели: карта «имя=хеш» через пробел для
-      # yolox_multi.xml и yolox_multi.bin. Пусто — проверки нет
-      # (файлы принесены руками); закачке .pt не нужна — там прежний
-      # путь без хешей.
-      PLATE_MODEL_SHA256: "${AI_PLATE_MODEL_SHA256:-}"
+      # .pt — YOLOv8, прежний движок: один файл весов, PLATE_MODEL_URL
+      # — ссылка на файл, без хешей. Явный откат оператора:
+      # AI_PLATE_DETECTOR_MODEL=/app/models/plate_yolov8n.pt и
+      # AI_PLATE_MODEL_URL=https://huggingface.co/Koushim/
+      # yolov8-license-plate-detection/resolve/main/best.pt.
+      #
+      # Пока модель не скачана, детектор ищет морфологией —
+      # раньше она принимала доски паллета за номер.
+      PLATE_DETECTOR_MODEL: "${AI_PLATE_DETECTOR_MODEL:-/app/models/yolox_multi.xml}"
+      PLATE_MODEL_URL: "${AI_PLATE_MODEL_URL:-https://github.com/OpenIPC/models/releases/download/plate-yolox-multi}"
+      # Хеши пары файлов релиза: закачка не публикует файл, не
+      # прошедший сверку. Свои веса или другой источник — замените
+      # хеши или объявите переменную пустой. Пустое и правда
+      # выключает проверку: запас «-» берёт перечисленное только при
+      # не заданной переменной, «:-» съел бы и пустое значение.
+      # Закачке .pt карта не нужна — там путь без хешей.
+      PLATE_MODEL_SHA256: "${AI_PLATE_MODEL_SHA256-yolox_multi.xml=672a9773eef4b34f7ea76b52bceabe6b7e3ee6a5be59fb1ecd066a241bd1605b yolox_multi.bin=e79b3722981d4617f0f7a04e0320e59918dcb22d842db3947ac65763f60e697d}"
       # Порог уверенности модели: ниже — больше находок и больше
       # мусора. Дефолт зависит от движка (0.35 у YOLOv8, 0.2 у
       # IR-модели: её оценки-сигмоиды ниже), поэтому при пустой
