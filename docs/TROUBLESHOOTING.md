@@ -762,18 +762,28 @@ curl -s "http://localhost:8080/api/v1/cameras/<ID>/preview?w=480" \
 
 **Симптом:** ссылки на записи не открываются или пустой список.
 
-**Проверка MinIO:**
+**Проверка S3-хранилища (SeaweedFS 3.80):**
 
 ```bash
-curl -s -o /dev/null -w "health: %{http_code}\n" http://localhost:9000/minio/health/live
+# Контейнер жив и S3 API поднялся
+docker compose ps minio
+docker compose logs minio | grep "S3 API"
+# Порт отвечает: без ключей хранилище отдаёт 403 — значит оно живо
+curl -s -o /dev/null -w "s3: %{http_code}\n" http://localhost:9000/
+# Что видит сама NVR
 docker compose logs backend | grep -i minio
 ```
+
+Полная настройка хранилища — в [S3-STORAGE.md](S3-STORAGE.md).
 
 **Если в логах `minio init failed`:**
 
 - Проверьте, что контейнер запущен: `docker compose ps minio`
 - Убедитесь, что в `.env` указан `MINIO_ENDPOINT=localhost:9000`
   (бэкенд в host-сети, имя `minio` не резолвится)
+- Сверьте ключи: `docker exec nvr-backend-1 printenv MINIO_ACCESS_KEY` и
+  `docker exec nvr-minio-1 cat /tmp/s3.json` — они должны совпадать. Если
+  старые `MINIO_*` экспортированы в оболочке, они перекрывают `.env`
 
 **Если ссылки ведут на localhost и не открываются с другого компьютера:**
 
@@ -788,8 +798,8 @@ MINIO_PUBLIC_ENDPOINT=192.168.1.111:9000
 
 **Если записей нет вообще:** видеозапись выключена у самой камеры. Архив
 пишет бэкенд (`recorder_service.go`): он запускает ffmpeg на поток камеры
-и складывает готовые отрезки в MinIO. Включите запись в карточке камеры
-в интерфейсе.
+и складывает готовые отрезки в выбранное хранилище — локальный каталог или
+S3. Включите запись в карточке камеры в интерфейсе.
 
 **Записи есть, но клипов событий нет.** В журнале ищите:
 
