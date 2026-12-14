@@ -12,6 +12,7 @@ import EventsPage from './pages/EventsPage'
 import WatchTasksPage from './pages/WatchTasksPage'
 import SecurityPage from './pages/SecurityPage'
 import DetectionStatsPage from './pages/DetectionStatsPage'
+import VisitorsPage from './pages/VisitorsPage'
 import AudioEventsPage from './pages/AudioEventsPage'
 import RecordingsPage from './pages/RecordingsPage'
 import LogsPage from './pages/LogsPage'
@@ -159,6 +160,17 @@ export default function App() {
                   element={
                     <RequirePermission perm="events.view">
                       <DetectionStatsPage />
+                    </RequirePermission>
+                  }
+                />
+                {/* Посетители — рядом со статистикой: там нагрузка и
+                    причины срабатываний, здесь итог по людям. Право то же:
+                    число проходов — такая же информация о камере. */}
+                <Route
+                  path="/visitors"
+                  element={
+                    <RequirePermission perm="events.view">
+                      <VisitorsPage />
                     </RequirePermission>
                   }
                 />

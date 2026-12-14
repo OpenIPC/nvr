@@ -1372,6 +1372,13 @@ export interface StorageStat {
   data_gb: number
   files: number
   retention_days: number
+  /**
+   * Доступно ли внешнее хранилище. Не задано для локального диска:
+   * там ответ «доступно» даёт сам раздел, а не сетевой сервис.
+   */
+  online?: boolean
+  /** Адрес внешнего хранилища — куда именно пишется архив. */
+  endpoint?: string
   error?: string
 }
 
@@ -3313,6 +3320,77 @@ export const detectionAPI = {
   crossings: (cameraId: string, hours = 24) =>
     api.get<{ hours: number; forward: number; backward: number; total: number }>(
       `/cameras/${cameraId}/crossings?hours=${hours}`),
+}
+
+/**
+ * Один интервал подсчёта посетителей.
+ *
+ * entered/exited, а не одно число: по разнице видно, ушёл ли тот, кто вошёл.
+ * Направление задаёт линия на камере — «вперёд» и «назад» по её нормали,
+ * поэтому в интерфейсе они подписаны как вход и выход.
+ */
+export interface VisitorPoint {
+  at: string
+  entered: number
+  exited: number
+}
+
+/** Итог подсчёта за период: сумма по всем камерам или по одной. */
+export interface VisitorSeries {
+  hours: number
+  group: 'hour' | 'day'
+  from: string
+  to: string
+  entered: number
+  exited: number
+  total: number
+  points: VisitorPoint[]
+}
+
+/** Счётчик одной камеры в сводке. */
+export interface VisitorCameraStat {
+  camera_id: string
+  camera_name: string
+  status: string
+  enabled: boolean
+  /** false — на камере не настроена линия, считать нечего. */
+  enabled_line: boolean
+  entered: number
+  exited: number
+}
+
+export interface VisitorSummary {
+  hours: number
+  from: string
+  to: string
+  entered: number
+  exited: number
+  total: number
+  cameras: VisitorCameraStat[]
+}
+
+export const visitorsAPI = {
+  /**
+   * Ряды по интервалам для графика.
+   *
+   * class=all нужен, когда на линии считают машины: по умолчанию сервер
+   * считает только людей.
+   */
+  series: (params: { hours?: number; group?: 'hour' | 'day'; cameraId?: string; class?: 'person' | 'all' }) => {
+    const q = new URLSearchParams()
+    q.set('hours', String(params.hours ?? 24))
+    if (params.group) q.set('group', params.group)
+    if (params.cameraId) q.set('camera_id', params.cameraId)
+    if (params.class) q.set('class', params.class)
+    return api.get<VisitorSeries>(`/visitors?${q.toString()}`)
+  },
+  /** Сводка по камерам за период. */
+  summary: (params: { hours?: number; class?: 'person' | 'all' } = {}) => {
+    const q = new URLSearchParams()
+    q.set('hours', String(params.hours ?? 24))
+    if (params.class) q.set('class', params.class)
+    return api.get<VisitorSummary>(`/visitors/summary?${q.toString()}`)
+  },
 }
 
 export const settingsAPI = {
