@@ -29,7 +29,7 @@ flowchart TB
 
     subgraph DATA["Данные и устройства"]
         pg[("PostgreSQL<br/>метаданные")]
-        s3[("MinIO<br/>видеоархив")]
+        s3[("SeaweedFS<br/>видеоархив")]
         acs["СКУД<br/>Hikvision · Dahua · Promwad<br/>ESP32 · Z-5R WEB BT"]
     end
 
