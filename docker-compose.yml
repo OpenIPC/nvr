@@ -90,8 +90,12 @@ services:
         # хранения нет четырёх сервисов, которые надо запускать по порядку.
         # -dir принимает список каталогов через запятую: тома раскладываются
         # по свободным местам, и все диски машины работают на одно хранилище.
+        # -volume.max=0 снимает предел числа томов: по умолчанию сервер томов
+        # держит 32 тома на каталог, и на четырёх дисках это упиралось бы в
+        # ~128 ГБ при томе 1 ГБ — то есть в десятую часть диска.
         exec weed server -dir="$${S3_DATA_DIR}" -s3 -s3.port=9000 \
-          -s3.config=/tmp/s3.json -master.volumeSizeLimitMB=$${S3_VOLUME_MB}
+          -s3.config=/tmp/s3.json -master.volumeSizeLimitMB=$${S3_VOLUME_MB} \
+          -volume.max=0
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-}
