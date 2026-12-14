@@ -757,10 +757,13 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 	}
 	triggersJSON, _ := json.Marshal(triggers)
 
+	// Тип события: вычисляем здесь, а не полагаемся на класс объекта —
+	// иначе фильтр «покажи пересечения линии» не находил бы их в журнале.
+	eventKind := domain.EventKindFor(ev.ObjectClass, meta)
 	_, err = s.db.Exec(ctx, `
-		INSERT INTO detection_events (id, camera_id, timestamp, object_class, confidence, bbox, track_id, snapshot_path, metadata, match_type, matched_id, matched_name, triggers)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-	`, eventID, cameraID, eventTime, ev.ObjectClass, ev.Confidence, bboxJSON, ev.TrackID,
+		INSERT INTO detection_events (id, camera_id, timestamp, object_class, event_kind, confidence, bbox, track_id, snapshot_path, metadata, match_type, matched_id, matched_name, triggers)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+	`, eventID, cameraID, eventTime, ev.ObjectClass, eventKind, ev.Confidence, bboxJSON, ev.TrackID,
 		nullIfEmpty(snapshotPath), metaJSON, string(match.Type),
 		nullIfZeroUUID(match.ID), nullIfEmpty(match.Name), triggersJSON)
 

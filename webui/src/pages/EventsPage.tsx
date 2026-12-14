@@ -32,6 +32,14 @@ const classColors: Record<string, string> = {
 ///
 /// Подписи лежат в переводах, а не рядом с кодом: класс — часть протокола
 /// распознавания, а текст должен быть на языке оператора.
+/** Типы событий: то, чем событие является, а не какой объект в кадре. */
+const KIND_OPTIONS: { value: string; key: string }[] = [
+  { value: 'object', key: 'eventsPage.kindObject' },
+  { value: 'line', key: 'eventsPage.kindLine' },
+  { value: 'face', key: 'eventsPage.kindFace' },
+  { value: 'plate', key: 'eventsPage.kindPlate' },
+]
+
 const OBJECT_OPTIONS: { value: string; key: string }[] = [
   { value: 'person', key: 'eventsPage.objPerson' },
   { value: 'car', key: 'eventsPage.objCar' },
@@ -79,6 +87,9 @@ export default function EventsPage() {
   const [onlySnapshots, setOnlySnapshots] = useState(false)
   // Класс объекта для фильтра: лицо, номер, человек...
   const [objectClass, setObjectClass] = useState('')
+  // Тип события: «пересечения линии» и «люди» — разные вопросы, и одним
+  // классом объекта их не задать (линия у человека и у машины одна).
+  const [kind, setKind] = useState('')
   // Снимок, открытый на весь экран
   const [preview, setPreview] = useState<DetectionEvent | null>(null)
   // Поиск по распознанному номеру и по имени из справочника. Ищем на сервере:
@@ -117,11 +128,12 @@ export default function EventsPage() {
       page,
       page_size: 20,
       object_class: objectClass || undefined,
+      kind: kind || undefined,
       camera_id: cameraId || undefined,
       from,
       search: searchQuery || undefined,
     }),
-    [page, objectClass, cameraId, periodHours, searchQuery],
+    [page, objectClass, kind, cameraId, periodHours, searchQuery],
   )
 
   /**
@@ -214,6 +226,20 @@ export default function EventsPage() {
           />
           {t('eventsPage.onlySnapshots')}
         </label>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <label style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{t('eventsPage.kindLabel')}</label>
+          <select
+            className="input"
+            style={{ width: 170 }}
+            value={kind}
+            onChange={(e) => { setKind(e.target.value); setPage(1) }}
+          >
+            <option value="">{t('eventsPage.all')}</option>
+            {KIND_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>{t(o.key)}</option>
+            ))}
+          </select>
+        </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <label style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{t('eventsPage.objectLabel')}</label>
           <select

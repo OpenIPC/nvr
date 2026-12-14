@@ -655,6 +655,8 @@ export interface DetectionEvent {
   camera_name?: string
   timestamp: string
   object_class: string
+  /** Тип события: object, line, face, plate. Отдельно от класса объекта. */
+  event_kind?: string
   confidence: number
   bbox?: { x: number; y: number; w: number; h: number }
   track_id?: number
@@ -2343,7 +2345,7 @@ export const scannerAPI = {
 export const eventsAPI = {
   // from/to ограничивают период (ISO). Нужны архиву: детекции запрашиваются
   // за время записи, а не за всю историю камеры.
-  list: (params?: { camera_id?: string; object_class?: string; from?: string; to?: string; search?: string; page?: number; page_size?: number }) =>
+  list: (params?: { camera_id?: string; object_class?: string; kind?: string; from?: string; to?: string; search?: string; page?: number; page_size?: number }) =>
     api.get<PaginatedResponse<DetectionEvent> & { events: DetectionEvent[] }>('/events', { params }),
   get: (id: string) => api.get<DetectionEvent>(`/events/${id}`),
 }

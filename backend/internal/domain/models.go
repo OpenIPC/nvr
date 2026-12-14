@@ -203,11 +203,16 @@ type Site struct {
 
 // DetectionEvent — событие AI-детекции
 type DetectionEvent struct {
-	ID            uuid.UUID          `json:"id"`
-	CameraID      uuid.UUID          `json:"camera_id"`
-	CameraName    string             `json:"camera_name,omitempty"`
-	Timestamp     time.Time          `json:"timestamp"`
-	ObjectClass   string             `json:"object_class"` // person, car, truck, dog...
+	ID          uuid.UUID `json:"id"`
+	CameraID    uuid.UUID `json:"camera_id"`
+	CameraName  string    `json:"camera_name,omitempty"`
+	Timestamp   time.Time `json:"timestamp"`
+	ObjectClass string    `json:"object_class"` // person, car, truck, dog...
+	// EventKind — что это за событие: object, line, face, plate (далее
+	// abandoned, removed, smoke). Отдельно от ObjectClass: «person» — это
+	// класс, а «line» и «plate» — тип события, и в одной колонке они путали
+	// фильтры.
+	EventKind     string             `json:"event_kind,omitempty"`
 	Confidence    float64            `json:"confidence"`
 	BBox          map[string]float64 `json:"bbox,omitempty"` // x, y, w, h
 	TrackID       *int               `json:"track_id,omitempty"`
