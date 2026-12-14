@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import CameraAssistant from '../components/CameraAssistant'
 import { useParams, useNavigate } from 'react-router-dom'
-import { camerasAPI, logsAPI, majesticAPI, eventsAPI, type Camera, type DetectionEvent, type StreamInfo, type NTPStatus, type LogRemoteState, type MajesticWatchState } from '../api/client'
+import { camerasAPI, logsAPI, majesticAPI, eventsAPI, detectionAPI, detectionEnginesAPI, type Camera, type DetectionEvent, type StreamInfo, type NTPStatus, type LogRemoteState, type MajesticWatchState } from '../api/client'
 import { useAsync } from '../hooks/useApi'
 import { useToast } from '../context/ToastContext'
 import { usePermissions } from '../context/PermissionsContext'
@@ -112,11 +112,45 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
     ? `/api/v1/cameras/${id}/snapshot${snapshotToken ? `?jwt=${encodeURIComponent(snapshotToken)}` : ''}`
     : undefined
 
-  // Зона номеров применяется к СУБпотоку (детектор разбирает именно его),
-  // а снимок камеры по HTTP отдаёт основной поток. У камер парка пропорции
-  // разные (1920×1080 и 704×576), поэтому зону надо рисовать по тому же
-  // кадру, к которому она применяется — иначе выделенная область смещается.
-  const zoneSnapshotUrl = snapshotUrl ? `${snapshotUrl}&stream=sub` : undefined
+  // Каждую зону надо рисовать по тому же кадру, к которому она применяется:
+  // у камер парка поля субпотока и основного потока различаются, и зона,
+  // нарисованная по одному потоку, при применении к другому смещается —
+  // проверено на камере «на гараже».
+  //
+  // Потоков два и они независимы:
+  //   • детекция объектов, линия и чёрные зоны — из потока камеры
+  //     (detect_source: main/sub/auto);
+  //   • зона номеров — из потока номеров (PLATE_SOURCE_STREAM у публикатора
+  //     кадров), его сообщает сервер.
+  // Пока ответы не пришли, считаем, что субпоток — прежнее поведение.
+  const [plateStream, setPlateStream] = useState<'main' | 'sub'>('sub')
+  const [detectStream, setDetectStream] = useState<'main' | 'sub'>('sub')
+  useEffect(() => {
+    detectionEnginesAPI.get()
+      .then((res) => {
+        const s = res.data?.settings?.plate_source_stream
+        setPlateStream(s === 'main' ? 'main' : 'sub')
+      })
+      .catch(() => {
+        /* Ответ не пришёл — остаётся прежнее поведение (субпоток). */
+      })
+    if (id) {
+      detectionAPI.get(id)
+        .then((res) => {
+          setDetectStream(res.data?.detect_source === 'main' ? 'main' : 'sub')
+        })
+        .catch(() => {
+          /* То же: при неудаче остаётся субпоток. */
+        })
+    }
+  }, [id])
+
+  // Основной поток — это и есть обычный снимок камеры, поэтому параметр
+  // stream=sub нужен только для субпотока.
+  const streamUrl = (stream: 'main' | 'sub') =>
+    snapshotUrl ? (stream === 'main' ? snapshotUrl : `${snapshotUrl}&stream=sub`) : undefined
+  const zoneSnapshotUrl = streamUrl(detectStream)
+  const plateSnapshotUrl = streamUrl(plateStream)
 
   const {
     data: camera,
@@ -688,7 +722,7 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
 
             {tab === 'detection' && (
               <div>
-                <DetectionSettingsPanel cameraId={camera.id} snapshotUrl={snapshotUrl} zoneSnapshotUrl={zoneSnapshotUrl} />
+                <DetectionSettingsPanel cameraId={camera.id} snapshotUrl={snapshotUrl} zoneSnapshotUrl={zoneSnapshotUrl} plateSnapshotUrl={plateSnapshotUrl} />
                 {/* Наложение на видео: что показывать и где. Настройка на
                     камеру — стена, телефон и браузер показывают одно и то же. */}
                 <CameraOsdPanel camera={camera} onSaved={refetch} />

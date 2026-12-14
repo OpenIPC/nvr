@@ -90,6 +90,49 @@ def plate_ocr_engine() -> str:
     return os.getenv("PLATE_OCR_ENGINE", "") or "ocr3"
 
 
+def available_ocr_models() -> list[str]:
+    """Какие модели OCR номеров реально лежат на диске.
+
+    Список нужен странице «Детекция»: в выпадающем списке показываем
+    только загруженное. Предложить незагруженную модель нельзя — выбор
+    молча ушёл бы на запасной tesseract, и качество чтения упало бы без
+    единой ошибки в журнале.
+    """
+    models: list[str] = []
+    # ocr3 — IR-модель под РФ/КЗ (OpenVINO, процессор). Показываем, только
+    # когда веса на месте.
+    ocr3_path = os.getenv("PLATE_OCR3_MODEL",
+                          "/app/models/ocr3/saved_model.xml")
+    if os.path.exists(ocr3_path):
+        models.append("ocr3")
+    # Модели fast-plate-ocr лежат в кэше хаба: каталог на модель.
+    cache = os.path.expanduser(
+        os.getenv("FAST_PLATE_OCR_CACHE", "~/.cache/fast-plate-ocr"))
+    try:
+        models.extend(
+            name for name in sorted(os.listdir(cache))
+            if os.path.isdir(os.path.join(cache, name))
+        )
+    except OSError:
+        pass
+    return models
+
+
+def available_plate_detectors() -> list[str]:
+    """Модели поиска области номера, которые есть на диске.
+
+    Расширение решает, каким рантаймом считать: .xml — OpenVINO
+    (только процессор), .pt — torch (может пойти на видеокарту).
+    """
+    default = "/app/models"
+    found: list[str] = []
+    for name in ("yolox_multi.xml", "plate_yolov8n.pt"):
+        path = os.path.join(default, name)
+        if os.path.exists(path):
+            found.append(path)
+    return found
+
+
 def _env_float(name: str, default: float) -> float:
     """Число из переменной окружения; пустая строка — как незаданная.
 
@@ -259,7 +302,8 @@ class PlateRecognizer:
     # прочитано, и ждём следующий кадр.
     OCR_BUDGET_MS = 1000
 
-    def __init__(self, region: str = "ru", device: str = "auto"):
+    def __init__(self, region: str = "ru", device: str = "auto",
+                 ocr_engine: str = "", detector_model: str = ""):
         self.available = False
         self.region = region
         # Устройство для нейросетевого OCR. Строка chosen на странице
@@ -292,8 +336,12 @@ class PlateRecognizer:
         # позже (compose — на старте, тесты — и вовсе после импорта).
         # Дальше по __init__ выбор движка (расширение .xml) и движковые
         # дефолты подменяют пусто-не-заданные значения.
-        self.MODEL_PATH = os.getenv("PLATE_DETECTOR_MODEL",
-                                     self.MODEL_PATH)
+        # Модель детектора области номера: выбор оператора (со страницы
+        # «Детекция») важнее переменной окружения — так же, как устройства
+        # вычислений. Расширение файла выбирает движок: .xml — OpenVINO
+        # (только CPU), .pt — Ultralytics/torch (может считать на видеокарте).
+        self.MODEL_PATH = (detector_model
+                           or os.getenv("PLATE_DETECTOR_MODEL", self.MODEL_PATH))
         self.CROP_PAD = _env_float("PLATE_CROP_PAD", self.CROP_PAD)
         self.MODEL_CONF = _env_float("PLATE_MODEL_CONF", self.MODEL_CONF)
         self.VEHICLE_CONF = _env_float("PLATE_VEHICLE_CONF",
@@ -324,7 +372,17 @@ class PlateRecognizer:
         # или «fast-plate-ocr» — см. plate_ocr3.py. Строка, а не объект:
         # контейнер без весов движка обязан стартовать и работать на
         # tesseract, а не падать.
-        self.ocr_engine = plate_ocr_engine()
+        # Выбор оператора: «ocr3» — модель под РФ/КЗ (точнее), любое другое
+        # имя — модель fast-plate-ocr (универсальная, но хуже на российских
+        # номерах с трёхзначным регионом). Пусто — значение установки.
+        chosen = (ocr_engine or "").strip()
+        if chosen and chosen != "ocr3":
+            self.ocr_engine = "fast-plate-ocr"
+            self.ocr_model_name = chosen
+        else:
+            self.ocr_engine = plate_ocr_engine()
+            if chosen == "ocr3":
+                self.ocr_engine = "ocr3"
         self._ocr3 = None
         self._ocr3_tried_at = 0.0
         # Ставится только когда загрузка точно не самоисправится:

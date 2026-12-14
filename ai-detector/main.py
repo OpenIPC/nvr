@@ -57,9 +57,11 @@ from detection_config import (
     LineCrossingTracker,
     bbox_center,
 )
-from recognition import FaceRecognizer, PlateRecognizer, plate_ocr_engine
+from recognition import (FaceRecognizer, PlateRecognizer, plate_ocr_engine,
+                         available_ocr_models, available_plate_detectors)
 from plate_format import PlateFormat
 from plate_zone import has_plate_zone, zone_box
+from abandoned import AbandonedTracker, abandoned_classes
 from plate_confirm import PlateConfirm
 from audio_pipeline import AudioPipeline
 from embeddings import crop_with_padding
@@ -639,7 +641,11 @@ async def main():
     # но не при старте: пока они грузятся, конвейер уже работает (см.
     # DeferredModel — иначе скачивание весов блокировало всю детекцию).
     face_holder = DeferredModel(lambda: FaceRecognizer(device=faces_device)) if enable_faces else None
-    plate_holder = DeferredModel(lambda: PlateRecognizer(region=plate_region, device=plates_device)) if enable_plates else None
+    plate_holder = DeferredModel(lambda: PlateRecognizer(
+        region=plate_region, device=plates_device,
+        ocr_engine=engines.plate_ocr_engine,
+        detector_model=engines.plate_detector_model,
+    )) if enable_plates else None
 
     # CLIP для поиска по архиву «по смыслу»: кадр события и текстовый
     # запрос попадают в одно векторное пространство.
@@ -707,6 +713,10 @@ async def main():
     # Эпизоды: пока объект в кадре, повторных событий не пишем — иначе одна
     # машина у подъезда дает десятки записей за вечер (см. EpisodeTracker).
     episodes = EpisodeTracker(float(os.getenv("EPISODE_GAP_SEC", "60")))
+    # Забытые и пропавшие предметы: считаются по неподвижности предмета без
+    # человека рядом (см. abandoned.py). Состояние живёт в памяти — после
+    # перезапуска предмет, который уже лежит в кадре, отсчитывается заново.
+    abandoned_tracker = AbandonedTracker()
     # Время последнего предупреждения «линия не считается» по камерам
     line_warn_at: dict[str, float] = {}
     # Последний кадр основного потока по камере.
@@ -1665,6 +1675,31 @@ async def main():
                 note(ev, "accepted", "episode_new")
                 events.append(ev)
 
+            # Забытые и пропавшие предметы считаем по всем объектам кадра, а не
+            # по `events`: неподвижный предмет как раз отсеивается фильтром
+            # «static» выше, а здесь он и нужен.
+            if cfg.abandoned_seconds > 0:
+                try:
+                    abandoned_events = abandoned_tracker.update(
+                        camera_id, raw_events, w, h, time.time(),
+                        abandoned_classes(cfg, cfg.object_classes),
+                        float(cfg.abandoned_seconds),
+                    )
+                except Exception as e:
+                    logger.debug(f"[{camera_id[:8]}] забытые предметы: {e}")
+                    abandoned_events = []
+                for aev in abandoned_events:
+                    reason = "abandoned" if aev["metadata"].get("abandoned") else "removed"
+                    note(aev, "accepted", reason)
+                    print_abandoned = (
+                        f"забытый предмет: {aev['object_class']} "
+                        f"(трек {aev.get('track_id')}, {aev['metadata'].get('static_sec', 0)} с)"
+                        if reason == "abandoned" else
+                        f"предмет пропал: {aev['object_class']} (трек {aev.get('track_id')})"
+                    )
+                    logger.info(f"[{camera_id[:8]}] {print_abandoned}")
+                    events.append(aev)
+
         # dt_ms — это только детекция объектов (YOLO). Распознавание лиц и
         # номеров идёт ниже и меряется отдельно, иначе цифра в журнале
         # выглядела бы как полное время кадра, не будучи им.
@@ -2226,10 +2261,12 @@ async def main():
         # живёт в torch с выбором оператора, у OCR свой рантайм по
         # движку. Модель в отчёте тоже называется честно: раньше там
         # стояла запасная модель OCR даже при выключенном cct.
-        detector_path = os.getenv(
-            "PLATE_DETECTOR_MODEL", "/app/models/plate_yolov8n.pt")
+        # В отчёте называем то, что действительно выбрано, — иначе страница
+        # показывала бы одно, а считало другое.
+        detector_path = (engines.plate_detector_model or os.getenv(
+            "PLATE_DETECTOR_MODEL", "/app/models/plate_yolov8n.pt"))
         detector_name = os.path.basename(detector_path)
-        ocr_name = plate_ocr_engine()
+        ocr_name = engines.plate_ocr_engine or plate_ocr_engine()
         if detector_path.lower().endswith(".xml"):
             det_device = "cpu"
             if plates_device == "cuda":
@@ -2280,6 +2317,10 @@ async def main():
                 "detail": (plates_warning
                            or ("" if plate_holder is not None
                                else "выключено в настройках")),
+                # Что можно выбрать в интерфейсе: только то, что есть на
+                # диске у детектора (он один видит свои каталоги моделей).
+                "ocr_models": available_ocr_models(),
+                "detector_models": available_plate_detectors(),
             },
             "audio": {
                 "enabled": audio_task is not None,

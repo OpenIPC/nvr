@@ -1229,6 +1229,9 @@ func main() {
 		Scanner:          scanner,
 		VideoRepo:        videoRepo,
 		StorageSvc:       storageSvc,
+		// Поток, из которого вырезается зона номеров: интерфейс рисует зону
+		// по тому же кадру, иначе она сдвигается.
+		PlateSourceStream: cfg.PlateSourceStream,
 		// Адрес хранилища берём из настройки NVR, а не из публичного:
 		// оператору нужен тот адрес, по которому пишет сервер.
 		S3Endpoint:        cfg.MinioEndpoint,

@@ -35,6 +35,7 @@ func (r *DetectionSettingsRepo) Get(ctx context.Context, cameraID uuid.UUID) (*d
 		          plate_zone, plate_min_length, plate_max_length, plate_pattern,
 		          plate_min_confidence, plate_source, detect_source,
 		          min_object_area, max_object_area, max_aspect_ratio, static_seconds,
+		          abandoned_seconds, abandoned_classes,
 		          face_min_confidence, face_requires_person, class_thresholds,
 		          vehicle_attributes, updated_at`
 
@@ -47,6 +48,7 @@ func (r *DetectionSettingsRepo) Get(ctx context.Context, cameraID uuid.UUID) (*d
 		&plateZoneRaw, &s.PlateMinLength, &s.PlateMaxLength, &s.PlatePattern,
 		&s.PlateMinConfidence, &s.PlateSource, &s.DetectSource,
 		&s.MinObjectArea, &s.MaxObjectArea, &s.MaxAspectRatio, &s.StaticSeconds,
+		&s.AbandonedSeconds, &s.AbandonedClasses,
 		&s.FaceMinConfidence, &s.FaceRequiresPerson, &classThresholdsRaw,
 		&s.VehicleAttributes, &s.UpdatedAt,
 	)
@@ -72,6 +74,7 @@ func (r *DetectionSettingsRepo) GetIfExists(ctx context.Context, cameraID uuid.U
 		       plate_zone, plate_min_length, plate_max_length, plate_pattern,
 		       plate_min_confidence, plate_source, detect_source,
 		       min_object_area, max_object_area, max_aspect_ratio, static_seconds,
+		       abandoned_seconds, abandoned_classes,
 			       face_min_confidence, face_requires_person, class_thresholds,
 			       vehicle_attributes, updated_at
 		FROM detection_settings WHERE camera_id = $1`
@@ -85,6 +88,7 @@ func (r *DetectionSettingsRepo) GetIfExists(ctx context.Context, cameraID uuid.U
 		&plateZoneRaw, &s.PlateMinLength, &s.PlateMaxLength, &s.PlatePattern,
 		&s.PlateMinConfidence, &s.PlateSource, &s.DetectSource,
 		&s.MinObjectArea, &s.MaxObjectArea, &s.MaxAspectRatio, &s.StaticSeconds,
+		&s.AbandonedSeconds, &s.AbandonedClasses,
 		&s.FaceMinConfidence, &s.FaceRequiresPerson, &classThresholdsRaw,
 		&s.VehicleAttributes, &s.UpdatedAt,
 	)
@@ -139,6 +143,7 @@ func (r *DetectionSettingsRepo) listSettings(ctx context.Context, filter string)
 		       d.plate_zone, d.plate_min_length, d.plate_max_length, d.plate_pattern,
 		       d.plate_min_confidence, d.plate_source, d.detect_source,
 		       d.min_object_area, d.max_object_area, d.max_aspect_ratio, d.static_seconds,
+		       d.abandoned_seconds, d.abandoned_classes,
 		       d.face_min_confidence, d.face_requires_person, d.class_thresholds,
 		       d.vehicle_attributes, d.updated_at
 		FROM detection_settings d `
@@ -162,6 +167,7 @@ func (r *DetectionSettingsRepo) listSettings(ctx context.Context, filter string)
 			&plateZoneRaw, &s.PlateMinLength, &s.PlateMaxLength, &s.PlatePattern,
 			&s.PlateMinConfidence, &s.PlateSource, &s.DetectSource,
 			&s.MinObjectArea, &s.MaxObjectArea, &s.MaxAspectRatio, &s.StaticSeconds,
+			&s.AbandonedSeconds, &s.AbandonedClasses,
 			&s.FaceMinConfidence, &s.FaceRequiresPerson, &classThresholdsRaw,
 			&s.VehicleAttributes, &s.UpdatedAt,
 		); err != nil {
@@ -212,6 +218,8 @@ func (r *DetectionSettingsRepo) Update(ctx context.Context, cameraID uuid.UUID, 
 			face_requires_person = COALESCE($24, detection_settings.face_requires_person),
 			class_thresholds     = COALESCE($25::jsonb, detection_settings.class_thresholds),
 			vehicle_attributes   = COALESCE($29, detection_settings.vehicle_attributes),
+			abandoned_seconds    = COALESCE($30, detection_settings.abandoned_seconds),
+			abandoned_classes    = COALESCE($31, detection_settings.abandoned_classes),
 			updated_at     = now()
 		RETURNING camera_id, enabled, object_classes, min_confidence, detect_types,
 		          zone, ignore_zones, line, line_direction, save_snapshots, record_mode,
@@ -219,6 +227,7 @@ func (r *DetectionSettingsRepo) Update(ctx context.Context, cameraID uuid.UUID, 
 		          plate_zone, plate_min_length, plate_max_length, plate_pattern,
 		          plate_min_confidence, plate_source, detect_source,
 		          min_object_area, max_object_area, max_aspect_ratio, static_seconds,
+		          abandoned_seconds, abandoned_classes,
 		          face_min_confidence, face_requires_person, class_thresholds,
 		          vehicle_attributes, updated_at`
 
@@ -266,6 +275,7 @@ func (r *DetectionSettingsRepo) Update(ctx context.Context, cameraID uuid.UUID, 
 		req.MinObjectArea, req.MaxObjectArea, req.MaxAspectRatio, req.StaticSeconds,
 		req.FaceMinConfidence, req.FaceRequiresPerson, classThresholdsJSON, ignoreZonesJSON,
 		req.PlateSource, req.DetectSource, req.VehicleAttributes,
+		req.AbandonedSeconds, req.AbandonedClasses,
 	).Scan(
 		&s.CameraID, &s.Enabled, &s.ObjectClasses, &s.MinConfidence, &s.DetectTypes,
 		&zoneRaw, &ignoreZonesRaw, &lineRaw, &s.LineDirection, &s.SaveSnapshots, &s.RecordMode,
@@ -273,6 +283,7 @@ func (r *DetectionSettingsRepo) Update(ctx context.Context, cameraID uuid.UUID, 
 		&plateZoneRaw, &s.PlateMinLength, &s.PlateMaxLength, &s.PlatePattern,
 		&s.PlateMinConfidence, &s.PlateSource, &s.DetectSource,
 		&s.MinObjectArea, &s.MaxObjectArea, &s.MaxAspectRatio, &s.StaticSeconds,
+		&s.AbandonedSeconds, &s.AbandonedClasses,
 		&s.FaceMinConfidence, &s.FaceRequiresPerson, &classThresholdsRaw,
 		&s.VehicleAttributes, &s.UpdatedAt,
 	)

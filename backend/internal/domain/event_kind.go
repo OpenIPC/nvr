@@ -12,6 +12,10 @@ const (
 	EventKindFace = "face"
 	// EventKindPlate — чтение номера.
 	EventKindPlate = "plate"
+	// EventKindAbandoned — предмет оставлен на месте и «забыт».
+	EventKindAbandoned = "abandoned"
+	// EventKindRemoved — предмет исчез (его унесли).
+	EventKindRemoved = "removed"
 )
 
 // EventKindFor определяет тип события по классу объекта и метаданным.
@@ -35,6 +39,15 @@ func EventKindFor(objectClass string, metadata map[string]any) string {
 	if metadata != nil {
 		if _, ok := metadata["crossing"]; ok {
 			return EventKindLine
+		}
+		// Забытый предмет и его пропажа — тоже события объекта: класс
+		// остаётся классом предмета (рюкзак, сумка), а тип отличает их от
+		// обычной детекции того же рюкзака, стоящего в кадре.
+		if _, ok := metadata["abandoned"]; ok {
+			return EventKindAbandoned
+		}
+		if _, ok := metadata["removed"]; ok {
+			return EventKindRemoved
 		}
 	}
 	return EventKindObject

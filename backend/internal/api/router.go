@@ -100,6 +100,9 @@ type RouterConfig struct {
 	Scanner          *service.CameraScanner
 	VideoRepo        *miniorepo.VideoRepo
 	StorageSvc       *service.StorageService
+	// PlateSourceStream — поток, из которого публикатор кадров вырезает зону
+	// номеров (main/sub). Нужно интерфейсу: зону рисуют по тому же кадру.
+	PlateSourceStream string
 	// S3Endpoint, S3StatsURL и S3VolumeMB — сведения о внешнем хранилище для
 	// панели: куда пишется архив, сколько там места и где об этом спрашивать.
 	// Пустые значения означают локальный диск — тогда они не нужны.
@@ -421,7 +424,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	// доступа к docker намеренно (см. handlers/updates.go).
 	detEnginesH := handlers.NewDetectionEnginesHandler(
 		postgres.NewDetectionSettingsRepo(cfg.DB), cfg.HostAgent, cfg.InstallDir,
-	)
+	).WithPlateStream(cfg.PlateSourceStream)
 
 	recogH := handlers.NewRecognitionHandler(postgres.NewRecognitionRepo(cfg.DB))
 	if cfg.StorageSvc != nil {

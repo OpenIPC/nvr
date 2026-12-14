@@ -587,6 +587,14 @@ type DetectionSettings struct {
 	// Класс без своей записи считается по MinConfidence.
 	ClassThresholds map[string]float64 `json:"class_thresholds"`
 
+	// AbandonedSeconds — сколько секунд предмет должен пролежать на месте,
+	// чтобы считаться забытым. 0 — режим выключен (значение по умолчанию:
+	// обновление сервера не должно включать новое поведение само).
+	AbandonedSeconds int `json:"abandoned_seconds"`
+	// AbandonedClasses — какие классы предметов считаются «забываемыми».
+	// Пусто при включённом режиме — все классы из ObjectClasses.
+	AbandonedClasses []string `json:"abandoned_classes"`
+
 	// VehicleAttributes — считать ли атрибуты машины для номеров этой
 	// камеры (марка, модель, кузов, цвет, ракурс, направление, год).
 	//
@@ -646,6 +654,12 @@ type UpdateDetectionSettingsRequest struct {
 	// VehicleAttributes — считать ли атрибуты машины по номерам этой
 	// камеры. nil = не менять.
 	VehicleAttributes *bool `json:"vehicle_attributes,omitempty"`
+
+	// Забытые предметы. nil = не менять; 0 — выключить режим.
+	AbandonedSeconds *int `json:"abandoned_seconds,omitempty"`
+	// Пустой массив — осознанное «все классы камеры», поэтому nil
+	// (не передано) и [] (очистить) различаем.
+	AbandonedClasses *[]string `json:"abandoned_classes,omitempty"`
 }
 
 // StorageConfig — куда складывать записи и снимки.

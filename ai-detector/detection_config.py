@@ -73,6 +73,12 @@ class DetectionConfig:
     # Сколько секунд объект должен простоять на месте, чтобы перестать
     # считаться целью. 0 — проверка выключена.
     static_seconds: float = 0.0
+    # Забытые предметы: сколько секунд предмет должен простоять без человека
+    # рядом, чтобы считаться забытым. 0 — режим выключен.
+    abandoned_seconds: int = 0
+    # Какие классы предметов считаются «забываемыми». Пусто при включённом
+    # режиме — все классы из object_classes.
+    abandoned_classes: list[str] = field(default_factory=list)
     # Порог уверенности человека в кадре для запуска распознавания лиц.
     face_min_confidence: float = 0.6
     # Требовать ли человека в кадре перед распознаванием лиц.
@@ -220,6 +226,8 @@ class DetectionConfigStore:
                            COALESCE(d.ignore_zones, '[]'::jsonb) AS ignore_zones,
                            d.min_object_area, d.max_object_area,
                            d.max_aspect_ratio, d.static_seconds,
+                           COALESCE(d.abandoned_seconds, 0) AS abandoned_seconds,
+                           COALESCE(d.abandoned_classes, ARRAY[]::text[]) AS abandoned_classes,
                            d.face_min_confidence, d.face_requires_person,
                            COALESCE(d.class_thresholds, '{}'::jsonb) AS class_thresholds,
                            COALESCE(d.vehicle_attributes, false) AS vehicle_attributes,
@@ -256,6 +264,8 @@ class DetectionConfigStore:
                         max_object_area=float(row.get("max_object_area") or 0.9),
                         max_aspect_ratio=float(row.get("max_aspect_ratio") or 5.0),
                         static_seconds=float(row.get("static_seconds") or 0.0),
+                        abandoned_seconds=int(row.get("abandoned_seconds") or 0),
+                        abandoned_classes=list(row.get("abandoned_classes") or []),
                         face_min_confidence=float(row.get("face_min_confidence") or 0.6),
                         face_requires_person=bool(
                             row.get("face_requires_person", True)

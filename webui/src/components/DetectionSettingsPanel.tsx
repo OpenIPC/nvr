@@ -37,7 +37,19 @@ const CLASS_KEYS: Record<string, string> = {
   cat: 'detectionPanel.classCat',
   backpack: 'detectionPanel.classBackpack',
   suitcase: 'detectionPanel.classSuitcase',
+  handbag: 'detectionPanel.classHandbag',
+  laptop: 'detectionPanel.classLaptop',
+  bottle: 'detectionPanel.classBottle',
+  book: 'detectionPanel.classBook',
 }
+
+/**
+ * Какие классы можно «забыть».
+ *
+ * Не все классы камеры: человек или машина в кадре — это не забытый предмет.
+ * Список — только предметы, которые человек носит и может оставить.
+ */
+const ABANDONED_CLASSES = ['backpack', 'suitcase', 'handbag', 'laptop', 'bottle', 'book']
 
 const PATTERN_KEYS: Record<string, string> = {
   ru: 'detectionPanel.patternRu',
@@ -51,14 +63,22 @@ interface Props {
   /** URL снапшота для отрисовки линии (обычно /api/v1/cameras/{id}/snapshot?jwt=...) */
   snapshotUrl?: string
   /**
-   * Кадр дополнительного потока для зоны номеров.
+   * Кадр потока детекции — для линии, зоны объектов и чёрных зон.
    *
-   * Зона применяется к субпотоку (детектор читает номера именно с него), а
-   * обычный снимок камеры — это основной поток. Пропорции у них разные
-   * (например 16:9 и 1.22), и зона, нарисованная по основному кадру,
-   * смещается относительно того, что видит детектор.
+   * Зона применяется к тому потоку, который разбирает детектор (main/sub/auto),
+   * а обычный снимок камеры — всегда основной поток. Пропорции и поля у них
+   * разные (проверено на камере «на гараже»), и зона, нарисованная по одному
+   * кадру, смещается относительно другого.
    */
   zoneSnapshotUrl?: string
+  /**
+   * Кадр потока номеров — для зоны номеров.
+   *
+   * Отдельный поток: публикатор кадров вырезает зону номеров из того, что
+   * задано переменной PLATE_SOURCE_STREAM (по умолчанию — основной поток), и
+   * это не обязательно то же, что поток детекции.
+   */
+  plateSnapshotUrl?: string
 }
 
 /** Разворачивает настройки с сервера в локальное состояние формы. */
@@ -96,6 +116,9 @@ function toForm(s: DetectionSettings) {
     max_object_area: s.max_object_area ?? 0.9,
     max_aspect_ratio: s.max_aspect_ratio ?? 5.0,
     static_seconds: s.static_seconds ?? 0,
+    // Забытые предметы: 0 — режим выключен.
+    abandoned_seconds: s.abandoned_seconds ?? 0,
+    abandoned_classes: s.abandoned_classes ?? [],
     face_min_confidence: s.face_min_confidence ?? 0.5,
     face_requires_person: s.face_requires_person ?? true,
     // Пороги по классам: пусто — все классы считаются по общему порогу.
@@ -103,7 +126,7 @@ function toForm(s: DetectionSettings) {
   }
 }
 
-export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnapshotUrl }: Props) {
+export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnapshotUrl, plateSnapshotUrl }: Props) {
   const { success, error } = useToast()
   const { t } = useTranslation()
   const [loading, setLoading] = useState(true)
@@ -427,8 +450,13 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
   // (1920×1080 против 704×576), и линия на живой камере оказывалась не там,
   // где её нарисовали.
   const detectFrameUrl = zoneSnapshotUrl || snapshotUrl
+  // Кадр для зоны номеров. Отдельный от кадра детекции: публикатор вырезает
+  // зону номеров из потока, заданного PLATE_SOURCE_STREAM, а детекция может
+  // работать с другим потоком. Без этого зона, нарисованная по одному кадру,
+  // применялась к другому и попадала не на место.
+  const plateFrameUrl = plateSnapshotUrl || detectFrameUrl
   const hasLineImage = Boolean(detectFrameUrl) && form.detect_types.includes('line')
-  const hasPlateImage = Boolean(detectFrameUrl) && form.detect_types.includes('plate')
+  const hasPlateImage = Boolean(plateFrameUrl) && form.detect_types.includes('plate')
   const hasIgnoreImage = Boolean(detectFrameUrl)
 
   return (
@@ -764,7 +792,7 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
               onClick={handleZoneClick}
               style={{ position: 'relative', marginBottom: 10, borderRadius: 8, overflow: 'hidden', cursor: 'crosshair', border: '1px solid var(--border)', lineHeight: 0 }}
             >
-              <img ref={zoneImgRef} src={detectFrameUrl} alt={t('detectionPanel.frameAlt')} style={{ width: '100%', display: 'block', userSelect: 'none' }} draggable={false} />
+              <img ref={zoneImgRef} src={plateFrameUrl} alt={t('detectionPanel.frameAlt')} style={{ width: '100%', display: 'block', userSelect: 'none' }} draggable={false} />
               <svg
                 viewBox="0 0 100 100"
                 preserveAspectRatio="none"
@@ -1083,6 +1111,47 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
         onChange={(e) => patch('static_seconds', parseFloat(e.target.value))}
         style={{ width: '100%', marginBottom: 18, accentColor: 'var(--accent)' }}
       />
+
+      {/* Забытые предметы: предмет, который долго лежит без человека рядом. */}
+      <h4 style={{ fontSize: 13, margin: '0 0 4px', fontWeight: 500 }}>
+        {t('detectionPanel.abandonedTitle', {
+          value: form.abandoned_seconds === 0
+            ? t('detectionPanel.abandonedOff')
+            : t('detectionPanel.abandonedAfter', { sec: form.abandoned_seconds }),
+        })}
+      </h4>
+      <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 6px' }}>
+        {t('detectionPanel.abandonedHint')}
+      </p>
+      <input
+        type="range" min="0" max="600" step="10"
+        value={form.abandoned_seconds}
+        onChange={(e) => patch('abandoned_seconds', parseFloat(e.target.value))}
+        style={{ width: '100%', marginBottom: 8, accentColor: 'var(--accent)' }}
+      />
+      {form.abandoned_seconds > 0 && (
+        <>
+          <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 6px' }}>
+            {t('detectionPanel.abandonedClassesHint')}
+          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 18 }}>
+            {ABANDONED_CLASSES.map((c) => {
+              const active = form.abandoned_classes.includes(c)
+              return (
+                <button
+                  key={c}
+                  onClick={() => patch('abandoned_classes', toggleArrayItem(form.abandoned_classes, c))}
+                  className={`btn btn-sm ${active ? 'btn-primary' : 'btn-outline'}`}
+                  style={{ fontSize: 12, padding: '4px 10px' }}
+                >
+                  {active && <CheckCircle2 size={12} />}
+                  {CLASS_KEYS[c] ? t(CLASS_KEYS[c]) : c}
+                </button>
+              )
+            })}
+          </div>
+        </>
+      )}
 
       {/* Условия запуска распознавания лиц */}
       {form.detect_types.includes('face') && (

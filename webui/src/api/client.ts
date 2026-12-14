@@ -3207,6 +3207,11 @@ export interface DetectionSettings {
   // static_seconds — время неподвижности, после которого объект перестаёт
   // считаться целью. 0 = проверка выключена.
   static_seconds: number
+  // Забытые предметы: секунд неподвижности предмета без человека рядом.
+  // 0 = режим выключен.
+  abandoned_seconds?: number
+  // Классы предметов для режима; пусто — все классы камеры.
+  abandoned_classes?: string[]
   // face_min_confidence — порог уверенности человека для запуска поиска лиц.
   face_min_confidence: number
   // class_thresholds — порог уверенности по классам: {"person": 0.6}.
@@ -3880,6 +3885,16 @@ export interface PlateEngineSettings {
   region: string
   interval: number
   confirm_frames: number
+  /**
+   * Чем читать номер: `ocr3` (модель под РФ/КЗ) или имя модели
+   * fast-plate-ocr. Пусто — значение установки (PLATE_OCR_ENGINE).
+   */
+  ocr?: string
+  /**
+   * Файл модели поиска области номера (.xml — OpenVINO/процессор,
+   * .pt — torch/видеокарта). Пусто — значение установки.
+   */
+  detector_model?: string
 }
 
 /**
@@ -3900,6 +3915,12 @@ export interface DetectionEnginesSettings {
   faces: FaceEngineSettings
   plates: PlateEngineSettings
   audio: AudioEngineSettings
+  /**
+   * Из какого потока камеры вырезается зона номеров: main или sub.
+   * По этому значению выбирается кадр, на котором рисуется зона: иначе
+   * зона из субпотока применяется к основному и попадает не на место.
+   */
+  plate_source_stream?: 'main' | 'sub' | string
   updated_at?: string
 }
 
@@ -3909,6 +3930,10 @@ export interface EngineRuntime {
   device: string
   model: string
   detail: string
+  /** Какие модели OCR номеров есть на диске у детектора (для выбора). */
+  ocr_models?: string[]
+  /** Какие модели детектора области номера есть на диске у детектора. */
+  detector_models?: string[]
 }
 
 /**

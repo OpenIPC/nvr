@@ -560,6 +560,11 @@ class FramePublisher:
         # смена настройки в карточке применялась без перезапуска сервиса:
         # задача камеры пересоздаётся, когда источник меняется.
         self.sources: dict[str, str] = {}
+        # Применённая зона номеров по камерам: по ней видно, что оператор
+        # перерисовал зону и поток вырезки надо пересоздать. Без этого новая
+        # зона действовала только после перезапуска сервиса — и выглядело
+        # это как «поправил зону, а номера не читаются».
+        self.plate_zones: dict[str, tuple[float, float, float, float] | None] = {}
         self.ffmpeg_timeout = ffmpeg_timeout
         # Снимки событий «по запросу»: детектор просит кадр основного
         # потока, а мы отдаём его отдельным сообщением.
@@ -758,6 +763,7 @@ class FramePublisher:
             if cam_id not in wanted:
                 self.tasks.pop(key).cancel()
                 self.sources.pop(cam_id, None)
+                self.plate_zones.pop(cam_id, None)
                 logger.info(f"[{cam_id[:8]}] камера удалена — публикация остановлена")
 
         # Запускаем воркеры для новых камер.
@@ -807,14 +813,27 @@ class FramePublisher:
         # номер занимает в таком кадре заметно больше места.
         for cam_id, cam in wanted.items():
             key = f"{cam_id}:plate"
+            now_zone = zone_box(cam.get("plate_zone") or [])
+            applied_zone = self.plate_zones.get(cam_id)
+            # Оператор перерисовал зону номеров — вырезка ffmpeg строится по
+            # ней один раз при запуске, поэтому поток пересоздаём: иначе до
+            # перезапуска сервиса кадры режутся по старой зоне.
+            if key in self.tasks and applied_zone is not None and applied_zone != now_zone:
+                self.tasks.pop(key).cancel()
+                logger.info(
+                    f"[{cam_id[:8]}] {cam['name']}: зона номеров изменена, "
+                    f"поток перезапускается"
+                )
             if cam.get("wants_plates") and key not in self.tasks:
                 self.tasks[key] = asyncio.create_task(self._plate_loop(cam))
+                self.plate_zones[cam_id] = now_zone
                 logger.info(
                     f"[{cam_id[:8]}] {cam['name']}: быстрый поток номеров запущен "
                     f"({self.plate_fps:.0f} кадров/с)"
                 )
             elif not cam.get("wants_plates") and key in self.tasks:
                 self.tasks.pop(key).cancel()
+                self.plate_zones.pop(cam_id, None)
 
         self.cameras = cameras
         logger.info(f"камер в работе: {len(wanted)}, потоков: {len(self.tasks)}")

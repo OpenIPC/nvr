@@ -91,6 +91,11 @@ type Config struct {
 	// «доступно/недоступно» и размер архива. Это нормальное значение по
 	// умолчанию: не каждое внешнее хранилище разрешает опрос своего API.
 	S3StatsURL string
+	// PlateSourceStream — из какого потока камеры вырезается зона номеров:
+	// "main" или "sub". Должно совпадать с PLATE_SOURCE_STREAM публикатора
+	// кадров: по этому значению интерфейс выбирает кадр, на котором оператор
+	// рисует зону номеров, и расхождение сдвигает зону.
+	PlateSourceStream string
 	// S3VolumeMB — размер файла тома в хранилище. Нужен, чтобы перевести
 	// количество свободных томов в гигабайты; должен совпадать со значением
 	// на машине-хранилище.
@@ -257,11 +262,12 @@ func Load() (*Config, error) {
 		// localhost и соединение не установится.
 		Go2rtcPublicHost: envStr("GO2RTC_PUBLIC_HOST", ""),
 		MinioEndpoint:    envStr("MINIO_ENDPOINT", ""), MinioPublicEndpoint: envStr("MINIO_PUBLIC_ENDPOINT", ""),
-		MinioUseSSL:    envBool("MINIO_USE_SSL", false),
-		MinioAccessKey: envStr("MINIO_ACCESS_KEY", "minioadmin"),
-		MinioSecretKey: envStr("MINIO_SECRET_KEY", "minioadmin"),
-		MinioBucket:    envStr("MINIO_BUCKET", "nvr-recordings"),
-		S3StatsURL:     envStr("S3_STATS_URL", ""),
+		MinioUseSSL:       envBool("MINIO_USE_SSL", false),
+		MinioAccessKey:    envStr("MINIO_ACCESS_KEY", "minioadmin"),
+		MinioSecretKey:    envStr("MINIO_SECRET_KEY", "minioadmin"),
+		MinioBucket:       envStr("MINIO_BUCKET", "nvr-recordings"),
+		PlateSourceStream: envStr("PLATE_SOURCE_STREAM", "main"),
+		S3StatsURL:        envStr("S3_STATS_URL", ""),
 		// Значение по умолчанию 1024 совпадает с S3_VOLUME_MB в
 		// docker-compose.yml — иначе свободное место в интерфейсе
 		// разойдётся с реальным в разы.
