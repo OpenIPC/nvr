@@ -147,6 +147,42 @@ for CRED in "root:ПАРОЛЬ1" "admin:ПАРОЛЬ2" "admin:12345" "admin:admi
 done
 ```
 
+### Одна камера перестала попадать в архив (нет клипов событий)
+
+Признак: события и детекции по камере идут, другие камеры пишут, а по этой
+в архиве пусто. В журнале бэкенда каждые пять минут:
+
+```
+WRN поток камеры нечитаем — запись приостановлена на 5 минут camera_id=…
+```
+
+Значит камера не отдаёт поток, и пребуферу не из чего собирать клип. Проверить:
+
+```bash
+# 1. Открывается ли поток вообще (по очереди по TCP и по UDP)
+ffprobe -v error -rtsp_transport tcp -i "rtsp://root:ПАРОЛЬ@192.168.1.117/stream=1" \
+  -show_entries stream=codec_name,width,height -of csv=p=0
+ffprobe -v error -rtsp_transport udp -i "rtsp://root:ПАРОЛЬ@192.168.1.117/stream=1" \
+  -show_entries stream=codec_name,width,height -of csv=p=0
+
+# 2. Есть ли сегменты пребуфера (появляются каждые несколько секунд)
+docker compose exec backend ls -t /nvr/video/buffer/<id-камеры> | head -1
+```
+
+Если `453 Live memory budget is full` — у камеры кончилась память на
+TCP-сессии (у 192.168.1.117 всего 29 МБ ОЗУ). Порядок действий: перевести
+парк на UDP (`RTSP_TRANSPORT=udp` в `.env`, затем `docker compose up -d
+--force-recreate backend` и перезапуск go2rtc — пути потоков живут в его
+памяти), перезагрузить саму камеру, если сессии уже висят (`POST
+/api/v1/cameras/{id}/restart`), и уменьшить буфер камеры (`system.buffer`),
+если памяти совсем мало. После этого в `/nvr/video/buffer/<id>` снова
+появляются `seg_*.mp4`, и клипы собираются.
+
+Обратите внимание: значение `RTSP_TRANSPORT`, экспортированное в оболочке,
+перекрывает `.env`. Если после правки `.env` сервис всё равно стартует с
+`tcp` — проверьте `echo $RTSP_TRANSPORT` и `docker compose config | grep
+RTSP_TRANSPORT`.
+
 ---
 
 ## Номер машины не распознаётся, хотя виден на кадре
