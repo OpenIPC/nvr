@@ -3371,6 +3371,34 @@ export interface VisitorSummary {
   cameras: VisitorCameraStat[]
 }
 
+/** Клетка тепловой карты: hits — сколько кадров центр объекта был в клетке. */
+export interface HeatmapCell {
+  x: number
+  y: number
+  hits: number
+}
+
+export interface HeatmapData {
+  camera_id: string
+  hours: number
+  grid_w: number
+  grid_h: number
+  cells: HeatmapCell[]
+  max: number
+  total: number
+}
+
+export const heatmapAPI = {
+  /**
+   * Тепловая карта камеры за период.
+   *
+   * hours ограничен 90 днями на сервере: дальше сводка перестаёт быть
+   * полезной, а запрос растёт без нужды.
+   */
+  get: (cameraId: string, hours = 24) =>
+    api.get<HeatmapData>(`/heatmap?camera_id=${cameraId}&hours=${hours}`),
+}
+
 export const visitorsAPI = {
   /**
    * Ряды по интервалам для графика.

@@ -13,6 +13,7 @@ import WatchTasksPage from './pages/WatchTasksPage'
 import SecurityPage from './pages/SecurityPage'
 import DetectionStatsPage from './pages/DetectionStatsPage'
 import VisitorsPage from './pages/VisitorsPage'
+import HeatmapPage from './pages/HeatmapPage'
 import AudioEventsPage from './pages/AudioEventsPage'
 import RecordingsPage from './pages/RecordingsPage'
 import LogsPage from './pages/LogsPage'
@@ -171,6 +172,17 @@ export default function App() {
                   element={
                     <RequirePermission perm="events.view">
                       <VisitorsPage />
+                    </RequirePermission>
+                  }
+                />
+                {/* Горячие зоны камеры: где подолгу стоят люди. Право то
+                    же, что у событий и посетителей — это та же информация
+                    о поведении на объекте. */}
+                <Route
+                  path="/heatmap"
+                  element={
+                    <RequirePermission perm="events.view">
+                      <HeatmapPage />
                     </RequirePermission>
                   }
                 />

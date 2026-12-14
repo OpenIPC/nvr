@@ -14,6 +14,12 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// heatmapRetentionDays — сколько хранить тепловую карту.
+//
+// Отдельно от глубины хранения записей: карта — это сводка, а не запись, и
+// её срок не должен зависеть от того, сколько дней хранится архив.
+const heatmapRetentionDays = 90
+
 // RetentionService удаляет устаревшие снимки и записи по глубине хранения
 // из настроек сервера. Работает и с MinIO, и с локальным диском.
 type RetentionService struct {
@@ -39,6 +45,8 @@ type RetentionDB interface {
 	ArchiveBytes(ctx context.Context) (int64, error)
 	// DeleteRecordings удаляет записи по id.
 	DeleteRecordings(ctx context.Context, ids []string) error
+	// PruneHeatmap удаляет клетки тепловой карты старше cutoff.
+	PruneHeatmap(ctx context.Context, cutoff time.Time) (int64, error)
 	// ClearEventSnapshots обнуляет ссылки на снимки у событий.
 	ClearEventSnapshots(ctx context.Context, ids []string) error
 }
@@ -101,6 +109,16 @@ func (r *RetentionService) RunOnce(ctx context.Context, settings *domain.ServerS
 			log.Info().Int("count", len(ids)).Int("days", settings.Snapshots.RetentionDays).
 				Msg("очистка: удалены устаревшие снимки")
 		}
+	}
+
+	// Тепловая карта: клетки старше heatmapRetentionDays. Срок свой, а не из
+	// настроек: карта — это сводка, а не запись, и хранить её столько же,
+	// сколько архив, незачем; но и терять через неделю жалко.
+	if n, err := r.db.PruneHeatmap(ctx, time.Now().AddDate(0, 0, -heatmapRetentionDays)); err != nil {
+		log.Warn().Err(err).Msg("очистка: не удалось удалить старые тепловые карты")
+	} else if n > 0 {
+		deleted++ // считаем как удалённую единицу: отчёт «что убрано» общий
+		log.Info().Int64("rows", n).Msg("очистка: удалены старые тепловые карты")
 	}
 
 	// Предел заполнения диска проверяем последним: сначала убираем то, у чего

@@ -170,6 +170,12 @@ func main() {
 	// Последние рамки кадра по камерам: наложение в просмотре рисуется
 	// по ним, а не по событиям (события пишутся эпизодами).
 	trackStore := live.NewTrackStore()
+	// Тепловая карта: где и сколько времени стоят люди. Считается по тем же
+	// рамкам кадра, что и наложение, — других данных со всеми объектами нет,
+	// а события прорежены фильтрами. Периодический сброс в базу отдельной
+	// горутиной: на горячем пути обработчика треков поход в базу недопустим.
+	heatmapCollector := live.NewHeatmapCollector()
+	go live.RunHeatmapFlusher(context.Background(), heatmapCollector, db, 30*time.Second)
 
 	// Слежение PTZ: читает последние рамки и ведёт человека короткими
 	// RelativeMove. Запускается только после создания хранилища треков.
@@ -208,6 +214,7 @@ func main() {
 			// Живые рамки кадра: наложение в просмотре рисуется по ним.
 			detSubscriber.WithTracks(trackStore)
 			detSubscriber.WithDecisions(decisionStore)
+			detSubscriber.WithHeatmap(heatmapCollector)
 		}
 	}
 

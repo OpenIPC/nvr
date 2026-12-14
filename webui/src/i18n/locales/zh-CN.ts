@@ -18,6 +18,7 @@ export default {
     watchTasks: '关注任务',
     security: '安防',
     visitors: '访客',
+    heatmap: '热点区域',
     audioEvents: '声音',
     recordings: '录像库',
     logs: '日志',
@@ -162,6 +163,24 @@ export default {
     'settings.manage': '修改服务器设置',
     'logs.view': '查看日志',
     'users.manage': '管理用户',
+  },
+
+  heatmapPage: {
+    title: '热点区域',
+    subtitle: '人们停留时间最长的地方：按期逐帧累计。',
+    periodHour: '最近 1 小时',
+    periodDay: '最近 24 小时',
+    periodWeek: '最近一周',
+    periodMonth: '最近一个月',
+    selectCamera: '选择摄像头',
+    frameAlt: '摄像头画面',
+    noData: '该时段没有数据：摄像头未开启检测，或画面中没有出现人。',
+    legendMax: '最热的格子 — {{max}}',
+    legendTotal: '累计命中：{{total}}',
+    legendCold: '冷',
+    legendHot: '热',
+    hint: '统计的是停留时间：站着的人累计多，路过的人少。忽略区域和检测区域之外不计入。',
+    loadFailed: '无法获取热力图',
   },
 
   visitorsPage: {

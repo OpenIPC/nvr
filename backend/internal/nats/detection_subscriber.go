@@ -95,6 +95,9 @@ type DetectionSubscriber struct {
 	// tracks — последние рамки кадра по камерам. Из них рисуется наложение
 	// поверх видео: события пишутся эпизодами и для наложения не годятся.
 	tracks *live.TrackStore
+	// heatmap накапливает попадания объектов в клетки сетки. nil — тепловые
+	// карты выключены (например, в тестах).
+	heatmap *live.HeatmapCollector
 	// decisions — последние решения детектора: что прошло фильтры, что
 	// отклонено и почему. Без них «камера видит машину, а события нет»
 	// неотличимо от поломки.
@@ -502,6 +505,15 @@ func (s *DetectionSubscriber) saveDecisions(msg *nats.Msg) {
 	s.decisions.Put(payload.CameraID, out)
 }
 
+// WithHeatmap подключает сбор тепловой карты.
+//
+// Отдельным методом, а не аргументом: сборщик нужен только работающему
+// серверу, а тесты подписчика обходятся без него.
+func (s *DetectionSubscriber) WithHeatmap(c *live.HeatmapCollector) *DetectionSubscriber {
+	s.heatmap = c
+	return s
+}
+
 func (s *DetectionSubscriber) saveTracks(msg *nats.Msg) {
 	var frame struct {
 		CameraID  string  `json:"camera_id"`
@@ -551,6 +563,14 @@ func (s *DetectionSubscriber) saveTracks(msg *nats.Msg) {
 		FrameH:   frame.FrameH,
 		Boxes:    boxes,
 	})
+	// Тепловая карта считается здесь же: другой точки, где есть все рамки
+	// кадра, нет, а события для неё не годятся — они прорежены фильтрами и
+	// показывают один объект одним событием.
+	if s.heatmap != nil {
+		if id, err := uuid.Parse(frame.CameraID); err == nil {
+			s.heatmap.Collect(id, boxes, frame.FrameW, frame.FrameH, timestamp)
+		}
+	}
 }
 
 // AudioEventMessage — событие от детектора звука.

@@ -17,6 +17,7 @@ export default {
     security: 'Security',
     stats: 'Statistics',
     visitors: 'Visitors',
+    heatmap: 'Hot zones',
     audioEvents: 'Sounds',
     recordings: 'Archive',
     logs: 'Logs',
@@ -262,6 +263,24 @@ export default {
     'users.manage': 'Manage users',
     'sip.view': 'View intercom',
     'sip.manage': 'Configure intercom and accounts',
+  },
+
+  heatmapPage: {
+    title: 'Hot zones',
+    subtitle: 'Where people spend the most time: accumulated per frame over the period.',
+    periodHour: 'Last hour',
+    periodDay: 'Last 24 hours',
+    periodWeek: 'Last week',
+    periodMonth: 'Last month',
+    selectCamera: 'Select a camera',
+    frameAlt: 'Camera frame',
+    noData: 'No data for the period: detection is off on this camera or no people were seen.',
+    legendMax: 'Hottest cell — {{max}}',
+    legendTotal: 'Total hits: {{total}}',
+    legendCold: 'cold',
+    legendHot: 'hot',
+    hint: 'Dwell time is counted: a standing person gives many hits, a passing one gives few. Ignored zones and areas outside the detection zone are excluded.',
+    loadFailed: 'Could not load the heatmap',
   },
 
   visitorsPage: {

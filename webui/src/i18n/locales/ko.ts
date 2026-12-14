@@ -22,6 +22,7 @@ export default {
     watchTasks: '알림 작업',
     security: '보안',
     visitors: '방문자',
+    heatmap: '핫스팟',
     audioEvents: '소리',
     recordings: '녹화 목록',
     logs: '로그',
@@ -167,6 +168,24 @@ export default {
     'settings.manage': '서버 설정 변경',
     'logs.view': '로그 보기',
     'users.manage': '사용자 관리',
+  },
+
+  heatmapPage: {
+    title: '핫스팟',
+    subtitle: '사람들이 가장 오래 머무는 위치입니다. 기간 동안 프레임별로 누적합니다.',
+    periodHour: '최근 1시간',
+    periodDay: '최근 24시간',
+    periodWeek: '최근 1주',
+    periodMonth: '최근 1개월',
+    selectCamera: '카메라 선택',
+    frameAlt: '카메라 화면',
+    noData: '이 기간에 데이터가 없습니다. 카메라 감지가 꺼져 있거나 화면에 사람이 없었습니다.',
+    legendMax: '가장 뜨거운 셀 — {{max}}',
+    legendTotal: '총 누적: {{total}}',
+    legendCold: '차가움',
+    legendHot: '뜨거움',
+    hint: '머문 시간을 셉니다. 서 있는 사람은 누적이 많고 지나가는 사람은 적습니다. 제외 구역과 감지 영역 밖은 계산하지 않습니다.',
+    loadFailed: '히트맵을 불러오지 못했습니다',
   },
 
   visitorsPage: {

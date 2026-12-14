@@ -154,3 +154,16 @@ func (r *RetentionRepo) StorageUsage(ctx context.Context) (recordingsBytes, snap
 	}
 	return recordingsBytes, snapshotsCount, nil
 }
+
+// PruneHeatmap удаляет клетки тепловой карты старше cutoff.
+//
+// Возвращает число удалённых строк: по нему видно в журнале, работала ли
+// очистка, — иначе «карта не растёт» и «очистка молча ничего не делает»
+// неотличимы.
+func (r *RetentionRepo) PruneHeatmap(ctx context.Context, cutoff time.Time) (int64, error) {
+	tag, err := r.db.Exec(ctx, `DELETE FROM heatmap_cells WHERE bucket < $1`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}

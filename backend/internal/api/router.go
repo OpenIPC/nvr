@@ -388,6 +388,8 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	acsAccessH = acsAccessH.WithGuard(accessGuard)
 	statsH := handlers.NewStatsHandler(cfg.DB, cfg.SysReader, cfg.HostAgent, cfg.SipStatus).
 		WithObjectStorage(cfg.StorageSvc, cfg.S3Endpoint, cfg.S3StatsURL, cfg.S3VolumeMB)
+	// Тепловая карта: где и сколько времени находятся люди.
+	heatmapH := handlers.NewHeatmapHandler(cfg.DB).WithGuard(accessGuard)
 	// Статистика детекции — отдельный обработчик: здесь не железо, а работа
 	// системы (что сработало, где и почему). Ограничение по камерам то же,
 	// что у журнала событий: нагрузку скрытых камер оператор видеть не должен.
@@ -808,6 +810,8 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// разбивка по часам/дням для графика.
 			r.Get("/visitors", eventH.Visitors)
 			r.Get("/visitors/summary", eventH.VisitorsSummary)
+			// Тепловая карта камеры: где подолгу стоят люди.
+			r.Get("/heatmap", heatmapH.Get)
 			// Запись, внутри которой произошло событие: приложение по
 			// нажатию на событие сразу открывает видео этого момента.
 			r.Get("/events/{id}/recording", recH.ByEvent)
