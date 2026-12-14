@@ -1780,6 +1780,10 @@ type VisitorCameraStat struct {
 	Status      string    `json:"status"`
 	Enabled     bool      `json:"enabled"`
 	EnabledLine bool      `json:"enabled_line"`
-	Entered     int       `json:"entered"`
-	Exited      int       `json:"exited"`
+	// LineDirection — что камера считает: both, forward (только вход) или
+	// backward (только выход). Без этого признака ноль в одной из колонок
+	// выглядит одинаково и при «не считаем», и при «никто не проходил».
+	LineDirection string `json:"line_direction"`
+	Entered       int    `json:"entered"`
+	Exited        int    `json:"exited"`
 }

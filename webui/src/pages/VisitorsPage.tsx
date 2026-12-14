@@ -241,6 +241,7 @@ export default function VisitorsPage() {
                 <th>{t('visitorsPage.entered')}</th>
                 <th>{t('visitorsPage.exited')}</th>
                 <th>{t('visitorsPage.lineState')}</th>
+                <th>{t('visitorsPage.mode')}</th>
               </tr>
             </thead>
             <tbody>
@@ -264,6 +265,13 @@ export default function VisitorsPage() {
                   <td>{c.exited}</td>
                   <td style={{ color: c.enabled_line ? undefined : 'var(--text-secondary)' }}>
                     {c.enabled_line ? t('visitorsPage.lineOn') : t('visitorsPage.lineOff')}
+                  </td>
+                  {/* Режим линии: ноль в колонке «выход» у камеры с «только
+                      вход» — это настройка, а не отсутствие людей. */}
+                  <td style={{ color: 'var(--text-secondary)' }}>
+                    {c.enabled_line
+                      ? t(`visitorsPage.mode_${c.line_direction || 'both'}`)
+                      : '—'}
                   </td>
                 </tr>
               ))}

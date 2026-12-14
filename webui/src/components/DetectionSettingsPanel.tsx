@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Save, Loader2, Video, AlertCircle, Crosshair,
-  CheckCircle2, Trash2, SlidersHorizontal, ScanFace,
+  CheckCircle2, Trash2, SlidersHorizontal, ScanFace, ArrowLeftRight,
 } from 'lucide-react'
 import {
   detectionAPI, OBJECT_CLASSES, DETECT_TYPES, PLATE_PATTERNS, detectPatternKey,
@@ -130,6 +130,13 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
   // нельзя было нарисовать вообще ни на одной камере, где включены номера:
   // внешне это выглядело как «точки не ставятся», без единой ошибки.
   const lineImgRef = useRef<HTMLImageElement>(null)
+  // Пропорции кадра для стрелки направления.
+  //
+  // Без них нормаль линии приходится считать в долях кадра, а кадр не
+  // квадратный: стрелка выглядела наклонной и не указывала перпендикуляр.
+  // Отношение берём у самой картинки, а не из настроек: превью может быть
+  // субпотоком с другими пропорциями, чем основной поток камеры.
+  const [lineAspect, setLineAspect] = useState(16 / 9)
   const zoneImgRef = useRef<HTMLImageElement>(null)
   // Кадр для разметки чёрных зон. Отдельный ref: картинка своя, потому что
   // разметка идёт по основному потоку (как и у зоны номеров).
@@ -522,7 +529,15 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
               onClick={handleImageClick}
               style={{ position: 'relative', marginBottom: 10, borderRadius: 8, overflow: 'hidden', cursor: 'crosshair', border: '1px solid var(--border)', lineHeight: 0 }}
             >
-              <img ref={lineImgRef} src={detectFrameUrl} alt={t('detectionPanel.frameAlt')} style={{ width: '100%', display: 'block', userSelect: 'none' }} draggable={false} />
+              <img ref={lineImgRef} src={detectFrameUrl} alt={t('detectionPanel.frameAlt')} style={{ width: '100%', display: 'block', userSelect: 'none' }} draggable={false} onLoad={(e) => {
+                // Пропорции берём у загруженного кадра: от них зависит вид
+                // стрелки направления, и без перерисовки после загрузки она
+                // рисовалась бы по значению по умолчанию.
+                const img = e.currentTarget
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                  setLineAspect(img.naturalWidth / img.naturalHeight)
+                }
+              }} />
               <svg
                 viewBox="0 0 100 100"
                 preserveAspectRatio="none"
@@ -535,6 +550,53 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
                     stroke="var(--accent)" strokeWidth="0.6" vectorEffect="non-scaling-stroke"
                   />
                 )}
+                {/* Стрелка «вход». Детектор считает входом переход объекта с
+                    отрицательной стороны линии на положительную (векторное
+                    произведение line_side), то есть движение по нормали
+                    (-dy, dx). Без стрелки оператор не знал, где у линии
+                    «внутрь», и половина подсчётов шла в обратную сторону.
+
+                    Все координаты — в единицах viewBox (0..100), как и у
+                    самой линии. Разные единицы в начале и конце стрелки
+                    (проценты против долей) уводили её в угол экрана, и
+                    сдвинуть её было нельзя — она рисовалась не там, где
+                    линия. */}
+                {form.line.length === 2 && (() => {
+                  const [p1, p2] = form.line
+                  // Вектор линии в пиксельных пропорциях кадра: иначе на
+                  // неквадратном кадре нормаль смотрится косой.
+                  const dx = (p2.x - p1.x) * lineAspect
+                  const dy = p2.y - p1.y
+                  const len = Math.hypot(dx, dy) || 1
+                  // Единичная нормаль в пиксельной метрике: направление входа.
+                  const nx = -dy / len
+                  const ny = dx / len
+                  const midX = ((p1.x + p2.x) / 2) * 100
+                  const midY = ((p1.y + p2.y) / 2) * 100
+                  // Длина в единицах по x; по y единица короче в lineAspect
+                  // раз (viewBox растянут на весь кадр), поэтому вертикаль
+                  // масштабируется отдельно.
+                  const step = 7
+                  const tipX = midX + nx * step
+                  const tipY = midY + ny * step * lineAspect
+                  // Плечи стрелки — перпендикуляр к её направлению.
+                  const bx = -ny * 2.2
+                  const by = nx * 2.2 * lineAspect
+                  return (
+                    <g>
+                      <line
+                        x1={midX} y1={midY}
+                        x2={tipX} y2={tipY}
+                        stroke="var(--success, #34c759)" strokeWidth="0.6"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                      <polygon
+                        points={`${tipX},${tipY} ${tipX - nx * step * 0.3 + bx},${tipY - ny * step * 0.3 * lineAspect + by} ${tipX - nx * step * 0.3 - bx},${tipY - ny * step * 0.3 * lineAspect - by}`}
+                        fill="var(--success, #34c759)"
+                      />
+                    </g>
+                  )
+                })()}
                 {form.line.map((p: Point, i: number) => (
                   <circle
                     key={i}
@@ -554,7 +616,7 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
             </div>
           )}
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 18, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t('detectionPanel.directionLabel')}</span>
             <select
               className="input"
@@ -566,6 +628,22 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
               <option value="forward">{t('detectionPanel.dirForward')}</option>
               <option value="backward">{t('detectionPanel.dirBackward')}</option>
             </select>
+            {form.line.length === 2 && (
+              // Разворот линии, а не отдельная настройка «какая сторона
+              // вход»: детектор определяет направление по порядку точек, и
+              // поменять его местами — самый предсказуемый способ. Отдельный
+              // переключатель пришлось бы согласовывать с порядком точек,
+              // и они бы спорили друг с другом.
+              <button
+                className="btn btn-outline btn-sm"
+                onClick={() => patch('line', [form.line[1], form.line[0]] as typeof form.line)}
+                style={{ fontSize: 12, padding: '3px 8px' }}
+                title={t('detectionPanel.reverseHint')}
+              >
+                <ArrowLeftRight size={12} />
+                {t('detectionPanel.reverseDirection')}
+              </button>
+            )}
             {form.line.length > 0 && (
               <button className="btn btn-outline btn-sm" onClick={clearLine} style={{ fontSize: 12, padding: '3px 8px' }}>
                 <Trash2 size={12} />
@@ -573,6 +651,12 @@ export default function DetectionSettingsPanel({ cameraId, snapshotUrl, zoneSnap
               </button>
             )}
           </div>
+
+          {form.line.length === 2 && (
+            <p style={{ fontSize: 11, color: 'var(--text-secondary)', margin: '0 0 8px' }}>
+              {t('detectionPanel.arrowHint')}
+            </p>
+          )}
 
           {/* Счётчик пересечений: показывает, что линия действительно
               считает, а не просто нарисована. Ноль — тоже ответ: значит,

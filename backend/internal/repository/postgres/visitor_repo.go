@@ -87,6 +87,7 @@ func (r *EventRepo) VisitorByCamera(ctx context.Context, allowed []uuid.UUID,
 		       -- ноль пересечений — не поломка, а отсутствие настройки.
 		       COALESCE('line' = ANY(dc.detect_types), false)
 		           AND COALESCE(jsonb_array_length(dc.line), 0) = 2 AS has_line,
+		       COALESCE(dc.line_direction, 'both'),
 		       COUNT(e.id) FILTER (WHERE e.metadata->>'crossing' = 'forward'),
 		       COUNT(e.id) FILTER (WHERE e.metadata->>'crossing' = 'backward')
 		FROM cameras c
@@ -97,7 +98,8 @@ func (r *EventRepo) VisitorByCamera(ctx context.Context, allowed []uuid.UUID,
 		      AND e.metadata ? 'crossing'
 		      AND ($3 = '' OR e.object_class = $3)
 		WHERE ($2::uuid[] IS NULL OR c.id = ANY($2))
-		GROUP BY c.id, c.name, c.status, c.enabled, dc.detect_types, dc.line
+		GROUP BY c.id, c.name, c.status, c.enabled, dc.detect_types, dc.line,
+		         dc.line_direction
 		ORDER BY c.name
 	`, since, allowed, objectClass, until)
 	if err != nil {
@@ -109,7 +111,7 @@ func (r *EventRepo) VisitorByCamera(ctx context.Context, allowed []uuid.UUID,
 	for rows.Next() {
 		var s domain.VisitorCameraStat
 		if err := rows.Scan(&s.CameraID, &s.CameraName, &s.Status, &s.Enabled,
-			&s.EnabledLine, &s.Entered, &s.Exited); err != nil {
+			&s.EnabledLine, &s.LineDirection, &s.Entered, &s.Exited); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

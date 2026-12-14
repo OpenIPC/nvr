@@ -3355,6 +3355,8 @@ export interface VisitorCameraStat {
   enabled: boolean
   /** false — на камере не настроена линия, считать нечего. */
   enabled_line: boolean
+  /** both | forward (только вход) | backward (только выход). */
+  line_direction: 'both' | 'forward' | 'backward' | string
   entered: number
   exited: number
 }
