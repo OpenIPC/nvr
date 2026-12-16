@@ -170,6 +170,8 @@ export interface Camera {
   settings?: Record<string, any>
   /** Наложение на видео: что показывать и где. */
   osd?: CameraOSD
+  /** Часовой пояс камеры (IANA, например Asia/Yekaterinburg). Пусто — пояс сервера. */
+  timezone?: string
   created_at: string
   updated_at: string
 }
@@ -1872,6 +1874,11 @@ export interface CameraEventsSettings {
    * камеры раньше принимались все подряд. 0 — не фильтровать.
    */
   min_confidence: number
+  /**
+   * HTTP/ONVIF-порт камеры (0 означает стандартный порт 80).
+   * Нужен для камер за NAT с пробросом портов, когда в ip указан порт RTSP.
+   */
+  port?: number
 }
 
 export const camerasAPI = {
@@ -1884,6 +1891,7 @@ export const camerasAPI = {
     ip?: string; mac?: string; firmware?: string; vendor?: string;
     username?: string; password?: string;
     channel_number?: number;
+    timezone?: string;
   }) => api.post<Camera>('/cameras', data),
   update: (id: string, data: {
     name?: string; rtsp_url?: string; main_stream?: string; sub_stream?: string;
@@ -1894,6 +1902,8 @@ export const camerasAPI = {
     enabled?: boolean;
     // osd — оформление наложения на видео этой камеры.
     osd?: CameraOSD;
+    // timezone — часовой пояс камеры (IANA). Пустая строка — пояс сервера.
+    timezone?: string;
   }) => api.patch<Camera>(`/cameras/${id}`, data),
   delete: (id: string) => api.delete(`/cameras/${id}`),
   // Перезапуск стримера камеры (служба Majestic на OpenIPC)
@@ -1917,9 +1927,9 @@ export const camerasAPI = {
   // Проверка доступности звука и состояние транскодирования
   getAudioStatus: (id: string) => api.get<AudioStatus>(`/cameras/${id}/audio/status`),
 
-  // Проверка RTSP-адреса до сохранения камеры: вернёт параметры потока
-  // либо понятное объяснение (неверный пароль, нет видео, таймаут).
-  probeStream: (data: { rtsp_url: string; username?: string; password?: string }) =>
+  // Проверка RTSP-адреса до сохранения или при редактировании камеры:
+  // при передаче camera_id сервер сам подставляет скрытый пароль вместо *****.
+  probeStream: (data: { rtsp_url: string; username?: string; password?: string; camera_id?: string }) =>
     api.post<StreamProbeResult>('/cameras/probe-stream', data),
 
   // Здоровье всех камер (OpenIPC): загрузка, память, fps сенсора.
@@ -2370,6 +2380,7 @@ export const recordingsAPI = {
     month: number
     camera_id?: string
     cameras?: string
+    tz?: string
     from_time?: string
     to_time?: string
     detection_class?: string
@@ -2388,10 +2399,12 @@ export const recordingsAPI = {
     date: string
     camera_id?: string
     cameras?: string
+    tz?: string
     from_time?: string
     to_time?: string
     detection_class?: string
     q?: string
+    bucket_sec?: number
   }) =>
     api.get<TimelineData>('/recordings/timeline', { params }),
 
@@ -2704,6 +2717,13 @@ export interface TimelineItem {
 
 export interface TimelineData {
   date: string
+  /** Имя часового пояса, в котором построены сутки (камеры или сервера). */
+  timezone?: string
+  /** Смещение этого часового пояса от UTC в секундах на дату date. */
+  tz_offset_sec?: number
+  /** Точные границы суток [00:00, 24:00) в epoch ms для этого пояса. */
+  day_start_ms?: number
+  day_end_ms?: number
   items: TimelineItem[]
   // Отметки детекций: где на сутках были события. Сгруппированы по минутам,
   // иначе на дне с тысячами событий браузер не отрисовал бы столько элементов.
