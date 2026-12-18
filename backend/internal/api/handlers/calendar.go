@@ -685,7 +685,7 @@ func (h *RecordingHandler) DayTimeline(w http.ResponseWriter, r *http.Request) {
 		       floor(extract(epoch FROM (timestamp - $1)) / $3)::int AS bucket,
 		       count(*)
 		FROM (
-			SELECT camera_id, ` + kindExpr + ` AS kind, timestamp,
+			SELECT id, camera_id, ` + kindExpr + ` AS kind, timestamp,
 			       object_class, COALESCE(matched_name, '') AS matched_name, metadata
 			FROM detection_events
 			WHERE timestamp >= $1 AND timestamp < $2`
@@ -776,7 +776,7 @@ func (h *RecordingHandler) DayTimeline(w http.ResponseWriter, r *http.Request) {
 			       array_agg(DISTINCT e.object_class) AS classes,
 			       min(e.timestamp) AS first_ts, max(e.timestamp) AS last_ts
 			FROM (
-				SELECT camera_id, ` + kindExpr + ` AS kind, timestamp,
+				SELECT id, camera_id, ` + kindExpr + ` AS kind, timestamp,
 				       object_class, COALESCE(matched_name, '') AS matched_name, metadata
 				FROM detection_events
 				WHERE timestamp >= $1 AND timestamp < $2`

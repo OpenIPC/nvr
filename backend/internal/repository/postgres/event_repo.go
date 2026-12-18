@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nvr/backend/internal/domain"
+	"github.com/nvr/backend/internal/textsearch"
 	"github.com/rs/zerolog/log"
 )
 
@@ -79,8 +81,9 @@ func (r *EventRepo) List(ctx context.Context, cameraID *uuid.UUID, cameraIDs []u
 		argIdx++
 	}
 
-	// Поиск по распознанному номеру и по имени из справочника. Номер хранится
-	// в метаданных события (ключ plate_text), имя — в отдельной колонке.
+	// Поиск по распознанному номеру, по имени из справочника и по описанию
+	// кадра. Номер хранится в метаданных события (ключ plate_text), имя —
+	// в отдельной колонке, описание — в event_captions.
 	//
 	// Сравнение по шаблону «содержит»: оператор помнит фрагмент номера
 	// («147», «АА47»), а не строку целиком. На десятках тысяч записей это
@@ -89,18 +92,47 @@ func (r *EventRepo) List(ctx context.Context, cameraID *uuid.UUID, cameraIDs []u
 	// Класс объекта ищется тем же шаблоном: в архиве оператор пишет «машина»
 	// или «person», и это должно находить события, даже если точный фильтр
 	// по классу не задан.
+	//
+	// Описание кадра ищется полнотекстовым поиском (колонка ec.fts — это
+	// to_tsvector('russian', text)). ILIKE здесь не годится: человек пишет
+	// «красная машина», а в описании оно в другом падеже («Белый
+	// автомобиль, дом с башней, забор, снег»), и точное вхождение фразы
+	// не находило ничего. FTS приводит слова к основе и не зависит от падежа.
 	if search != "" {
 		pattern := "%" + search + "%"
-		where += " AND (object_class ILIKE $" + itoa(argIdx) +
-			" OR metadata->>'plate_text' ILIKE $" + itoa(argIdx) +
-			" OR COALESCE(matched_name, '') ILIKE $" + itoa(argIdx) + ")"
 		args = append(args, pattern)
+		ph := itoa(argIdx)
 		argIdx++
+		cond := " AND (object_class ILIKE $" + ph +
+			" OR metadata->>'plate_text' ILIKE $" + ph +
+			" OR COALESCE(matched_name, '') ILIKE $" + ph
+		// Запрос с цифрой — номер: к нему два особых правила.
+		//
+		// 1) Номер, набранный кириллицей («к136тк147»), в данных лежит
+		//    латиницей (K136TK147) — без второго варианта поиск не находил
+		//    ничего.
+		// 2) Описание кадра (FTS) для номера не ищем: цифры в подписи дали бы
+		//    случайные кадры («дом 136» и т. п.).
+		if strings.ContainsAny(search, "0123456789") {
+			if latin := textsearch.PlateLatin(search); latin != "" {
+				cond += " OR metadata->>'plate_text' ILIKE $" + itoa(argIdx)
+				args = append(args, "%"+latin+"%")
+				argIdx++
+			}
+		} else {
+			cond += " OR ec.fts @@ plainto_tsquery('russian', $" + ph + ")"
+		}
+		cond += ")"
+		where += cond
 	}
 
 	// Total count
+	//
+	// Соединение с event_captions нужно и здесь: условие поиска ссылается
+	// на ec.fts, а без JOIN подсчёт падал бы с «missing FROM-clause entry».
 	var total int64
-	countQuery := "SELECT COUNT(*) FROM detection_events " + where
+	countQuery := "SELECT COUNT(*) FROM detection_events e " +
+		"LEFT JOIN event_captions ec ON ec.event_id = e.id " + where
 	if err := r.db.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
