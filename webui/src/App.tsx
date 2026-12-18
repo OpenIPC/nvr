@@ -14,6 +14,7 @@ import SecurityPage from './pages/SecurityPage'
 import DetectionStatsPage from './pages/DetectionStatsPage'
 import VisitorsPage from './pages/VisitorsPage'
 import HeatmapPage from './pages/HeatmapPage'
+import FirmwarePage from './pages/FirmwarePage'
 import AudioEventsPage from './pages/AudioEventsPage'
 import RecordingsPage from './pages/RecordingsPage'
 import LogsPage from './pages/LogsPage'
@@ -183,6 +184,17 @@ export default function App() {
                   element={
                     <RequirePermission perm="events.view">
                       <HeatmapPage />
+                    </RequirePermission>
+                  }
+                />
+                {/* Прошивки камер: образы на нашем сервере и обновление
+                    устройств. Право — управление камерами: это действие над
+                    железом, а не просмотр. */}
+                <Route
+                  path="/firmware"
+                  element={
+                    <RequirePermission perm="cameras.manage">
+                      <FirmwarePage />
                     </RequirePermission>
                   }
                 />

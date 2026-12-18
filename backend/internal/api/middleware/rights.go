@@ -88,6 +88,11 @@ var routeRules = []Rule{
 	{Prefix: "/api/v1/cameras", Perm: domain.PermCamerasManage},
 	{Prefix: "/api/v1/scanner", Perm: domain.PermCamerasManage},
 	{Prefix: "/api/v1/majestic", Perm: domain.PermCamerasManage},
+	// Прошивки камер: список образов смотреть может тот, кому доступны
+	// камеры, а загружать образы и обновлять их — тот, кому доверено ими
+	// управлять.
+	{Prefix: "/api/v1/firmware/cameras", Method: http.MethodGet, Perm: domain.PermCamerasView},
+	{Prefix: "/api/v1/firmware/cameras", Perm: domain.PermCamerasManage},
 
 	// СКУД: просмотр и управление разведены.
 	{Prefix: "/api/v1/acs", Method: http.MethodGet, Perm: domain.PermACSView},

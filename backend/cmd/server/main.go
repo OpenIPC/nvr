@@ -289,6 +289,11 @@ func main() {
 	// Выбор не догадка: на камерах парка Hikvision ONVIF не отвечает без
 	// отдельной настройки, а ISAPI работает сразу.
 	cameraAPISvc := service.NewCameraAPIService(cameraRepo)
+	// Прошивки камер OpenIPC: штатный апдейтер sysupgrade по SSH и
+	// хранилище загруженных нами образов на сервере.
+	cameraFirmwareSvc := service.NewCameraFirmwareService(cameraRepo)
+	// Резервные копии настроек камер — перед обновлением прошивки.
+	cameraBackupSvc := service.NewCameraBackupService(cameraRepo)
 
 	// Распознавание лиц и автомобильных номеров: справочники сопоставляются
 	// с событиями, результат попадает в detection_events и в триггер записи.
@@ -803,6 +808,9 @@ func main() {
 			}()
 		}
 	}
+	// SIP на камерах OpenIPC: состояние и перевод на наш сервер из карточки
+	// камеры одной кнопкой (линия в нашей станции + реквизиты в Majestic).
+	cameraSIPSvc := service.NewCameraSIPService(cameraRepo, sipRepo, sipBuilder, sipStatus, cfg.AsteriskSIPPort)
 
 	// Панель управления показывает загрузку процессора и сети. Читатель
 	// здесь свой, а не общий с монитором: обе величины считаются по
@@ -1210,23 +1218,27 @@ func main() {
 		// запросе к списку и к потоку, и обращение к базе на каждый кадр
 		// было бы лишним. Запись идёт через отдельный сервис: она меняет
 		// оба вида доступа одной транзакцией.
-		CameraAccessSvc:  cameraAccessSvc,
-		ACSUserAccessSvc: acsUserAccessSvc,
-		AccessGrantSvc:   service.NewAccessGrantService(userAccessRepo, cameraAccessSvc, acsUserAccessSvc),
-		ACSSvc:           acsSvc,
-		ACSAccessSvc:     acsAccessSvc,
-		CardCapture:      cardCapture,
-		ACSPlanSvc:       acsPlanSvc,
-		LiveHub:          liveHub,
-		TrackStore:       trackStore,
-		DecisionStore:    decisionStore,
-		SwitchSvc:        switchSvc,
-		CameraAPISvc:     cameraAPISvc,
-		FirmwareSvc:      firmwareSvc,
-		UserRepo:         userRepo,
-		JWTSecret:        cfg.JWTSecret,
-		WGManager:        wgManager,
-		DB:               db,
+		CameraAccessSvc:   cameraAccessSvc,
+		ACSUserAccessSvc:  acsUserAccessSvc,
+		AccessGrantSvc:    service.NewAccessGrantService(userAccessRepo, cameraAccessSvc, acsUserAccessSvc),
+		ACSSvc:            acsSvc,
+		ACSAccessSvc:      acsAccessSvc,
+		CardCapture:       cardCapture,
+		ACSPlanSvc:        acsPlanSvc,
+		LiveHub:           liveHub,
+		TrackStore:        trackStore,
+		DecisionStore:     decisionStore,
+		SwitchSvc:         switchSvc,
+		CameraAPISvc:      cameraAPISvc,
+		CameraFirmwareSvc: cameraFirmwareSvc,
+		CameraSIPSvc:      cameraSIPSvc,
+		CameraBackupSvc:   cameraBackupSvc,
+		FirmwareBaseURL:   cfg.FirmwareBaseURL,
+		FirmwareSvc:       firmwareSvc,
+		UserRepo:          userRepo,
+		JWTSecret:         cfg.JWTSecret,
+		WGManager:         wgManager,
+		DB:                db,
 		// nil допустим: тогда поиск по описанию отвечает «модель недоступна».
 		Embedder:         embedder,
 		FaceEmbedder:     faceEmbedder,

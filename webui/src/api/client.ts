@@ -205,6 +205,28 @@ export interface StreamRecreateResult {
  * Для закрытого контура это лишний выход наружу, поэтому их переводят
  * на наш сервер — и важно видеть, получилось ли это.
  */
+/** Состояние SIP на камере и её линия в нашей телефонной сети. */
+export interface CameraSIPStatus {
+  /** Камера OpenIPC: SIP можно прочитать и задать через API Majestic. */
+  supported: boolean
+  /** Включён ли SIP на самой камере. */
+  enabled: boolean
+  server?: string
+  port?: number
+  username?: string
+  call_target?: string
+  /** Линия, заведённая для камеры в нашей сети. */
+  account_id?: string
+  account_number?: string
+  /** Зарегистрирована ли линия на нашей станции. */
+  registered?: boolean
+  /** Прописан ли на камере наш сервер. */
+  on_our_server: boolean
+  our_address?: string
+  our_port?: number
+  error?: string
+}
+
 export interface NTPStatus {
   /** Серверы времени в порядке предпочтения, как они прописаны на камере. */
   configured: string[]
@@ -1916,6 +1938,11 @@ export const camerasAPI = {
     api.post<StreamRecreateResult>(`/cameras/${id}/recreate-stream`, {}),
   // Состояние времени камеры: какие серверы прописаны и есть ли расхождение.
   ntpStatus: (id: string) => api.get<NTPStatus>(`/cameras/${id}/ntp`),
+  // Состояние SIP на камере (OpenIPC) и её линия в нашей телефонной сети.
+  sipStatus: (id: string) => api.get<CameraSIPStatus>(`/cameras/${id}/sip`),
+  // Перевести камеру на наш SIP-сервер: завести линию, прописать реквизиты
+  // в камеру и перезапустить стример.
+  enableSip: (id: string) => api.post<CameraSIPStatus>(`/cameras/${id}/sip/enable`, {}),
   // Перевод камеры на наш сервер времени. Без списка серверов
   // применяются значения по умолчанию — так оператору не нужно вводить
   // их руками для каждой камеры.
@@ -3987,6 +4014,93 @@ export const detectionEnginesAPI = {
   restart: () =>
     api.post<{ ok: boolean; dir: string; services: string[]; output: string }>('/detection/restart'),
 }
+// --- Прошивки камер (OpenIPC) ---
+
+/** Сборка, доступная для установки на камеру. */
+export interface CameraFirmwareBuild {
+  /** Идентификатор сборки OpenIPC или имя нашего образа. */
+  build: string
+  /** Откуда брать: штатный сервер OpenIPC или наш. */
+  source: 'openipc' | 'server' | string
+  image?: string
+  installed: boolean
+  newer: boolean
+}
+
+/** Состояние прошивки камеры и что для неё доступно. */
+export interface CameraFirmwareStatus {
+  /** Штатное обновление поддерживается (камера OpenIPC). */
+  supported: boolean
+  /** Установленный идентификатор сборки. */
+  installed?: string
+  /** Версия OpenIPC. */
+  version?: string
+  /** lite / ultimate. */
+  option?: string
+  platform?: string
+  soc?: string
+  builds?: CameraFirmwareBuild[]
+  has_update: boolean
+  /** Почему не удалось спросить камеру. */
+  error?: string
+}
+
+/** Образ прошивки камеры, загруженный на сервер. */
+export interface CameraFirmwareImage {
+  name: string
+  platform?: string
+  option?: string
+  soc?: string
+  size: number
+  sha256?: string
+  uploaded_at: string
+}
+
+/** Резервная копия настроек камеры (описание, без содержимого). */
+export interface CameraBackup {
+  /** Имя копии: дата и имя камеры. */
+  name: string
+  created_at: string
+  camera_name?: string
+  build?: string
+  option?: string
+  platform?: string
+  size: number
+  files?: string[]
+}
+
+export const cameraBackupAPI = {
+  list: (cameraId: string) => api.get<CameraBackup[]>(`/cameras/${cameraId}/backups`),
+  /** Снять резервную копию настроек с камеры (по SSH). */
+  create: (cameraId: string) => api.post<CameraBackup>(`/cameras/${cameraId}/backups`, {}),
+  /** Записать настройки из копии обратно на камеру. */
+  restore: (cameraId: string, name: string) =>
+    api.post<{ restored: boolean }>(`/cameras/${cameraId}/backups/${encodeURIComponent(name)}/restore`, {}),
+  remove: (cameraId: string, name: string) =>
+    api.delete(`/cameras/${cameraId}/backups/${encodeURIComponent(name)}`),
+}
+
+export const cameraFirmwareAPI = {
+  /** Проверить: что стоит и что можно поставить (ходит на камеру по SSH). */
+  status: (cameraId: string) =>
+    api.get<CameraFirmwareStatus>(`/cameras/${cameraId}/firmware`),
+  /** Запустить обновление. build — сборка OpenIPC, image — наш образ. */
+  update: (cameraId: string, data: { build?: string; image?: string }) =>
+    api.post<{ started: boolean }>(`/cameras/${cameraId}/firmware`, data),
+  /** Образы прошивок камер, лежащие на сервере. */
+  images: () => api.get<CameraFirmwareImage[]>('/firmware/cameras'),
+  /** Загрузить образ. Тело — файл, имя — заголовком (без multipart). */
+  upload: (file: File) =>
+    api.post<CameraFirmwareImage>('/firmware/cameras', file, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Firmware-Name': file.name,
+      },
+      timeout: 300000,
+    }),
+  remove: (name: string) => api.delete(`/firmware/cameras/${encodeURIComponent(name)}`),
+}
+
 // --- Пользователи и права ---
 
 /** Учётная запись сервера. */

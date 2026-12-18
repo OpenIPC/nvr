@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Video, AlertTriangle, HardDrive,
   Shield, LogOut, Camera, Search, Settings, ScanFace, Volume2, Share2,
   LayoutGrid, Bell, Server, ScrollText, Activity, Users, Map, EthernetPort, UserCog,
-  PhoneCall, Cpu, BarChart3, Bot, BellRing, ShieldAlert, Footprints, Flame
+  PhoneCall, Cpu, BarChart3, Bot, BellRing, ShieldAlert, Footprints, Flame, ShieldCheck
 } from 'lucide-react'
 
 // Ключи перевода, а не готовые подписи: подпись берётся из словаря
@@ -43,6 +43,10 @@ const navItems = [
   // одной и той же ситуации — сначала смотрят логи, потом стример.
   { to: '/majestic', icon: Activity, key: 'nav.majestic', perm: 'cameras.manage' },
   { to: '/recognition', icon: ScanFace, key: 'nav.recognition', perm: 'events.view' },
+  // Прошивки камер: загрузка проверенных образов на сервер и обновление
+  // устройств штатным апдейтером. Право на управление камерами —
+  // обновление это действие над железом, а не просмотр.
+  { to: '/firmware', icon: ShieldCheck, key: 'nav.firmware', perm: 'cameras.manage' },
   // Детекция рядом с распознаванием: там справочники лиц и номеров,
   // здесь — движки, на которых всё это считается.
   { to: '/detection', icon: Cpu, key: 'nav.detection', perm: 'settings.manage' },

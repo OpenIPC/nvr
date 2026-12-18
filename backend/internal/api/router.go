@@ -87,6 +87,16 @@ type RouterConfig struct {
 	// Отдельно от CameraSvc: тот работает с нашей базой, этот — с самим
 	// устройством. Разные предметы и разные причины отказа.
 	CameraAPISvc *service.CameraAPIService
+	// CameraFirmwareSvc — обновление прошивок камер OpenIPC и хранилище
+	// образов. Отдельно от FirmwareSvc: тот раздаёт образы контроллерам
+	// СКУД по своему протоколу, у камер штатный апдейтер sysupgrade.
+	CameraFirmwareSvc *service.CameraFirmwareService
+	// CameraBackupSvc — резервные копии настроек камер (перед обновлением
+	// прошивки копия обязательна: обновление может сбросить настройки).
+	CameraBackupSvc *service.CameraBackupService
+	// CameraSIPSvc — SIP на камерах OpenIPC: состояние и перевод на наш
+	// сервер одной кнопкой из карточки камеры.
+	CameraSIPSvc *service.CameraSIPService
 	FirmwareSvc  *service.FirmwareService
 	UserRepo     *postgres.UserRepo
 	JWTSecret    string
@@ -198,6 +208,9 @@ type RouterConfig struct {
 	// PublicURL — адрес сервера, доступный устройствам. Он прописывается
 	// в трубках при автонастройке (см. ProvisionDevice).
 	PublicURL string
+	// FirmwareBaseURL — адрес сервера, по которому камеры скачивают
+	// загруженные нами образы прошивок (sysupgrade --url).
+	FirmwareBaseURL string
 	// AsteriskWSPort — порт SIP over WebSocket. Приложение получает его
 	// вместе со своим номером и паролем: другого способа подключиться к
 	// Asterisk у него нет.
@@ -326,6 +339,22 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	switchH := handlers.NewSwitchHandler(cfg.SwitchSvc)
 	// Доступ к камерам по их собственным протоколам.
 	cameraAPIH := handlers.NewCameraAPIHandler(cfg.CameraAPISvc)
+	// Прошивки камер: адрес для скачивания образа камерой — из настройки,
+	// PUBLIC_URL или (если ничего не задано) из адреса запроса.
+	camFwBase := cfg.FirmwareBaseURL
+	if camFwBase == "" {
+		camFwBase = cfg.PublicURL
+	}
+	camFwH := handlers.NewCameraFirmwareHandler(cfg.CameraFirmwareSvc).WithBaseURL(camFwBase)
+	// Резервные копии настроек камер: снять, посмотреть, восстановить.
+	camBkH := handlers.NewCameraBackupHandler(cfg.CameraBackupSvc)
+	var camSipH *handlers.CameraSIPHandler
+	if cfg.CameraSIPSvc != nil {
+		camSipH = handlers.NewCameraSIPHandler(cfg.CameraSIPSvc)
+	}
+	if cfg.CameraBackupSvc != nil {
+		camFwH = camFwH.WithBackups(cfg.CameraBackupSvc)
+	}
 	// Домофония: абоненты, группы вызова и правила — отдельная подсистема.
 	// Настройщик устройств нужен и без репозитория: он ходит по сети
 	// к самим трубкам, а не в базу.
@@ -523,6 +552,12 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		w.Write([]byte(`{"status":"ok"}`))
 	}
 	r.Get("/health", healthOK)
+	// Образ прошивки камеры отдаётся без проверки входа: его скачивает сама
+	// камера штатным апдейтером, у которого нет наших токенов, а сам образ
+	// секретом не является.
+	if camFwH != nil {
+		r.Get("/firmware/cameras/{name}", camFwH.DownloadImage)
+	}
 
 	// API v1
 	r.Route("/api/v1", func(r chi.Router) {
@@ -1236,6 +1271,27 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// сети на минуту с лишним. Поэтому отдельным маршрутом, а не
 			// флагом в общем запросе.
 			r.Post("/cameras/{id}/device/reboot", cameraAPIH.Reboot)
+
+			// Прошивки камер: состояние установленн ой сборки, список доступных
+			// и запуск обновления штатным апдейтером камеры (sysupgrade).
+			r.Get("/cameras/{id}/firmware", camFwH.Status)
+			r.Post("/cameras/{id}/firmware", camFwH.Update)
+			// Резервные копии настроек камеры: снять, посмотреть, вернуть из
+			// копии и удалить.
+			r.Get("/cameras/{id}/backups", camBkH.List)
+			r.Post("/cameras/{id}/backups", camBkH.Create)
+			r.Post("/cameras/{id}/backups/{name}/restore", camBkH.Restore)
+			r.Delete("/cameras/{id}/backups/{name}", camBkH.Delete)
+			// SIP на камере: что прописано и перевод на наш сервер одной кнопкой.
+			if camSipH != nil {
+				r.Get("/cameras/{id}/sip", camSipH.Status)
+				r.Post("/cameras/{id}/sip/enable", camSipH.Enable)
+			}
+			// Хранилище образов прошивок камер на нашем сервере: загрузка,
+			// список и удаление.
+			r.Get("/firmware/cameras", camFwH.ListImages)
+			r.Post("/firmware/cameras", camFwH.UploadImage)
+			r.Delete("/firmware/cameras/{name}", camFwH.DeleteImage)
 
 			// Прошивки контроллеров СКУД: образы на сервере и OTA-обновление.
 			r.Get("/acs/firmwares", fwH.ListFirmwares)
