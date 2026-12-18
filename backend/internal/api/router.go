@@ -97,6 +97,10 @@ type RouterConfig struct {
 	// CameraSIPSvc — SIP на камерах OpenIPC: состояние и перевод на наш
 	// сервер одной кнопкой из карточки камеры.
 	CameraSIPSvc *service.CameraSIPService
+	// CameraSDSvc — SD-карта в самой камере: состояние, запись и клипы на
+	// карте. Отдельно от архива на сервере: другой носитель и другой
+	// владелец файлов.
+	CameraSDSvc *service.CameraSDService
 	FirmwareSvc  *service.FirmwareService
 	UserRepo     *postgres.UserRepo
 	JWTSecret    string
@@ -352,6 +356,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	if cfg.CameraSIPSvc != nil {
 		camSipH = handlers.NewCameraSIPHandler(cfg.CameraSIPSvc)
 	}
+	// Карта памяти камеры: состояние карты, запись на неё и клипы на карте.
+	var camSDH *handlers.CameraSDHandler
+	if cfg.CameraSDSvc != nil {
+		camSDH = handlers.NewCameraSDHandler(cfg.CameraSDSvc)
+	}
 	if cfg.CameraBackupSvc != nil {
 		camFwH = camFwH.WithBackups(cfg.CameraBackupSvc)
 	}
@@ -415,6 +424,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	recH = recH.WithGuard(accessGuard)
 	snapH = snapH.WithGuard(accessGuard)
 	archiveH = archiveH.WithGuard(accessGuard)
+	if camSDH != nil {
+		camSDH = camSDH.WithGuard(accessGuard)
+	}
 	// СКУД: контроллеры, двери и журнал проходов.
 	acsH = acsH.WithGuard(accessGuard)
 	acsAccessH = acsAccessH.WithGuard(accessGuard)
@@ -636,6 +648,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		// Файл записи с локального диска: воспроизводится в теге <video>,
 		// который не передаёт заголовок Authorization — токен идёт в query.
 		r.Get("/recordings/file", recH.File)
+		// Клип с SD-карты камеры: тоже <video>, поэтому вне JWT-группы;
+		// токен и доступ к камере проверяет guard.
+		if camSDH != nil {
+			r.Get("/cameras/{id}/sdcard/file", camSDH.File)
+		}
 		// Фрагмент записи между двумя кадрами: отдаётся так же файлом,
 		// поэтому токен идёт в query, а не в заголовке.
 		r.Get("/recordings/clip", recH.Clip)
@@ -1286,6 +1303,14 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			if camSipH != nil {
 				r.Get("/cameras/{id}/sip", camSipH.Status)
 				r.Post("/cameras/{id}/sip/enable", camSipH.Enable)
+			}
+			// SD-карта камеры: состояние карты, запись на неё и клипы на
+			// карте.
+			if camSDH != nil {
+				r.Get("/cameras/{id}/sdcard", camSDH.Status)
+				r.Post("/cameras/{id}/sdcard/records", camSDH.SetRecords)
+				r.Get("/cameras/{id}/sdcard/days", camSDH.Days)
+				r.Get("/cameras/{id}/sdcard/clips", camSDH.Clips)
 			}
 			// Хранилище образов прошивок камер на нашем сервере: загрузка,
 			// список и удаление.

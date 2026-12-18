@@ -1130,6 +1130,7 @@ sudo ./scripts/install-service.sh --uninstall   # удалить автозап�
 | [docs/RELEASE-0.3.0.md](docs/RELEASE-0.3.0.md) | Что нового в 0.3.0: поиск по архиву, имена лиц и номеров, мобильный и стеновой клиенты |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | План развития: пороги на камеру, батчинг детекции, Home Assistant |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Устройство системы, схема БД, принятые решения |
+| [docs/SD-CARD.md](docs/SD-CARD.md) | Запись на SD-карту камеры OpenIPC и просмотр записей с неё |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Диагностика типовых проблем |
 
 Интерактивный список эндпоинтов доступен на работающем сервере:

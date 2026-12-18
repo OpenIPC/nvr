@@ -197,6 +197,16 @@ export default function CameraFirmwarePanel({ cameraId }: { cameraId: string }) 
           </div>
         )}
 
+        {st?.overlay_ok === false && (
+          <div style={{
+            marginTop: 12, fontSize: 13, display: 'flex', gap: 8,
+            color: 'var(--danger)', alignItems: 'flex-start',
+          }}>
+            <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>{t('cameraFirmware.overlayTmpfs')}</span>
+          </div>
+        )}
+
         {started && (
           <div style={{ marginTop: 12, fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}>
             <Loader2 size={14} className="spin" />

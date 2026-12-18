@@ -62,6 +62,13 @@ type CameraFirmwareStatus struct {
 	SoC       string                `json:"soc,omitempty"`
 	Builds    []CameraFirmwareBuild `json:"builds,omitempty"`
 	HasUpdate bool                  `json:"has_update"`
+	// OverlayOK — сохраняются ли настройки камеры между перезагрузками.
+	// nil — определить не удалось. false означает, что /overlay смонтирован
+	// как tmpfs: настройки (пароль, SIP, потоки) живут только в памяти и
+	// пропадут при первой перезагрузке. Так бывает, когда сборка занимает
+	// столько места, что под rootfs_data остаётся меньше пяти блоков, и
+	// jffs2 отказывается монтироваться («Too few erase blocks»).
+	OverlayOK *bool `json:"overlay_ok,omitempty"`
 	// Error — почему не удалось спросить камеру: нет SSH, нет доступа,
 	// не OpenIPC. Оператору нужен текст причины, а не пустой список.
 	Error string `json:"error,omitempty"`
@@ -166,7 +173,7 @@ func (s *CameraFirmwareService) Status(ctx context.Context, id uuid.UUID) (*Came
 	// В одном вызове: состав установленной сборки и список доступных.
 	// Разделитель нужен, чтобы отличить пустой список от ошибки.
 	out, err := s.ssh.WithPassword(password).Run(ctx, cam.IP, username,
-		`cat /etc/os-release; echo @@BUILDS@@; sysupgrade --list-builds 2>&1`)
+		`cat /etc/os-release; echo @@BUILDS@@; sysupgrade --list-builds 2>&1; echo @@OVERLAY@@; mount | grep " on /overlay "`)
 	if err != nil {
 		st.Error = "камера не ответила по SSH: " + err.Error()
 		return st, nil
@@ -175,6 +182,20 @@ func (s *CameraFirmwareService) Status(ctx context.Context, id uuid.UUID) (*Came
 	osPart, buildsPart := out, ""
 	if i := strings.Index(out, "@@BUILDS@@"); i >= 0 {
 		osPart, buildsPart = out[:i], out[i+len("@@BUILDS@@"):]
+	}
+	// Отдельно — чем смонтирован overlay: от этого зависит, переживут ли
+	// настройки перезагрузку.
+	if i := strings.Index(buildsPart, "@@OVERLAY@@"); i >= 0 {
+		mountLine := buildsPart[i+len("@@OVERLAY@@"):]
+		buildsPart = buildsPart[:i]
+		switch {
+		case strings.Contains(mountLine, "jffs2"):
+			ok := true
+			st.OverlayOK = &ok
+		case strings.Contains(mountLine, "tmpfs"):
+			ok := false
+			st.OverlayOK = &ok
+		}
 	}
 	info := parseOSRelease(osPart)
 	st.Version = info["OPENIPC_VERSION"]

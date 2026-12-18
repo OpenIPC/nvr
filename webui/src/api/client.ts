@@ -4041,6 +4041,8 @@ export interface CameraFirmwareStatus {
   soc?: string
   builds?: CameraFirmwareBuild[]
   has_update: boolean
+  /** Сохраняются ли настройки камеры между перезагрузками (jffs2 на overlay). */
+  overlay_ok?: boolean
   /** Почему не удалось спросить камеру. */
   error?: string
 }
@@ -4078,6 +4080,72 @@ export const cameraBackupAPI = {
     api.post<{ restored: boolean }>(`/cameras/${cameraId}/backups/${encodeURIComponent(name)}/restore`, {}),
   remove: (cameraId: string, name: string) =>
     api.delete(`/cameras/${cameraId}/backups/${encodeURIComponent(name)}`),
+}
+
+/** SD-карта в самой камере: состояние карты и настройки записи. */
+export interface CameraSDStatus {
+  /** Камера OpenIPC — её CGI-скрипты отвечают про карту. */
+  supported: boolean
+  present: boolean
+  mounted: boolean
+  mountpoint?: string
+  fs?: string
+  /** Здоровье карты (ok, degraded, ...) — пусто на старых прошивках. */
+  health?: string
+  model?: string
+  total_kb?: number
+  used_kb?: number
+  avail_kb?: number
+  /** Идёт ли запись на карту (records.enabled). */
+  recording: boolean
+  path?: string
+  filename?: string
+  split_min?: number
+  max_usage?: number
+  mode?: string
+  /** Почему не удалось спросить камеру. */
+  error?: string
+}
+
+/** День, за который на карте есть записи. */
+export interface CameraSDDay {
+  name: string
+  clips: number
+  mtime?: number
+}
+
+/** Один клип записи на карте. */
+export interface CameraSDClip {
+  name: string
+  size: number
+  mtime: number
+}
+
+export const cameraSDAPI = {
+  /** Состояние карты и настройки записи (ходит на камеру по HTTP). */
+  status: (cameraId: string) => api.get<CameraSDStatus>(`/cameras/${cameraId}/sdcard`),
+  /** Включить/выключить запись и поменять её параметры. */
+  setRecords: (cameraId: string, data: {
+    enabled?: boolean
+    split_min?: number
+    max_usage?: number
+    mode?: string
+  }) => api.post<CameraSDStatus>(`/cameras/${cameraId}/sdcard/records`, data),
+  /** Дни, за которые есть записи. */
+  days: (cameraId: string) =>
+    api.get<{ days: CameraSDDay[] }>(`/cameras/${cameraId}/sdcard/days`),
+  /** Клипы за один день. */
+  clips: (cameraId: string, day: string) =>
+    api.get<{ day: string; clips: CameraSDClip[] }>(`/cameras/${cameraId}/sdcard/clips`, {
+      params: { day },
+    }),
+  /** Адрес клипа для тега <video>/ссылки: токен идёт в query. */
+  fileURL: (cameraId: string, day: string, name: string, jwt: string, download = false) => {
+    const q = new URLSearchParams({ day, name })
+    if (download) q.set('download', '1')
+    if (jwt) q.set('jwt', jwt)
+    return `/api/v1/cameras/${cameraId}/sdcard/file?${q.toString()}`
+  },
 }
 
 export const cameraFirmwareAPI = {

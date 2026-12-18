@@ -19,6 +19,7 @@ import DetectionOverlay from '../components/DetectionOverlay'
 import AudioSettingsPanel from '../components/AudioSettingsPanel'
 import CameraSettingsPanel from '../components/CameraSettingsPanel'
 import CameraFirmwarePanel from '../components/CameraFirmwarePanel'
+import CameraSDPanel from '../components/CameraSDPanel'
 import CameraConfigPanel from '../components/CameraConfigPanel'
 import CameraImageProfilePanel from '../components/CameraImageProfilePanel'
 import OpenIPCOnly from '../components/OpenIPCOnly'
@@ -29,6 +30,7 @@ import {
   ArrowLeft, RefreshCw, Wifi, WifiOff, Radio, Info,
   Eye, Settings, AlertTriangle, Pencil, RotateCw, Power, PowerOff, Loader2, Crosshair, Volume2, Sliders,
   Clock, ScrollText, Activity, Layers, Video, MessageCircle, ShieldCheck, PhoneCall,
+  HardDrive,
 } from 'lucide-react'
 
 /**
@@ -55,7 +57,7 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
   // Вкладки показываем по правам: настройки камеры, детекция и звук —
   // разные права, и у диспетчера из них есть только просмотр.
   const { can } = usePermissions()
-  const [tab, setTab] = useState<'live' | 'events' | 'ask' | 'detection' | 'recording' | 'audio' | 'settings' | 'firmware' | 'advanced'>('live')
+  const [tab, setTab] = useState<'live' | 'events' | 'ask' | 'detection' | 'recording' | 'audio' | 'settings' | 'sdcard' | 'firmware' | 'advanced'>('live')
   // Команда разговора от оболочки настольного приложения. undefined —
   // обычный браузер, где панель разговора живёт сама по себе.
   const [talkWanted, setTalkWanted] = useState<boolean | undefined>(undefined)
@@ -583,7 +585,7 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
 
           {/* Табы: Live / События */}
           <div className="card">
-            <div style={{ display: 'flex', gap: 4, marginBottom: 16 }}>
+            <div className="camera-tabs">
               <button
                 className={`btn ${tab === 'live' ? 'btn-primary' : 'btn-outline'} btn-sm`}
                 onClick={() => setTab('live')}
@@ -650,6 +652,15 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
                   Кнопку показываем только на OpenIPC. На чужой камере
                   схему настроек взять негде, и кнопка вела бы в пустоту:
                   оператор нажал бы и решил, что камера не отвечает. */}
+              {isOpenIPC && (
+                <button
+                  className={`btn ${tab === 'sdcard' ? 'btn-primary' : 'btn-outline'} btn-sm`}
+                  onClick={() => setTab('sdcard')}
+                >
+                  <HardDrive size={14} />
+                  {t('cameraPage.tabSDCard')}
+                </button>
+              )}
               {/* Прошивка: проверка обновлений штатным апдейтером камеры и
                   установка сборки с сервера OpenIPC или с нашего сервера. */}
               {isOpenIPC && (
@@ -794,6 +805,9 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
             {/* Настройки по схеме камеры: состав полей приходит
                 с устройства, поэтому здесь есть всё, что поддерживает
                 эта прошивка — и ничего лишнего. */}
+            {tab === 'sdcard' && camera && (
+              <CameraSDPanel cameraId={camera.id} canManage={can('cameras.manage')} />
+            )}
             {tab === 'firmware' && camera && <CameraFirmwarePanel cameraId={camera.id} />}
             {tab === 'advanced' && (
               <OpenIPCOnly vendor={camera.vendor} title={t('cameraPage.firmwareSettings')}>

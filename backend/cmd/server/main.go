@@ -811,6 +811,8 @@ func main() {
 	// SIP на камерах OpenIPC: состояние и перевод на наш сервер из карточки
 	// камеры одной кнопкой (линия в нашей станции + реквизиты в Majestic).
 	cameraSIPSvc := service.NewCameraSIPService(cameraRepo, sipRepo, sipBuilder, sipStatus, cfg.AsteriskSIPPort)
+	// SD-карта камеры: состояние карты, запись на неё и клипы на карте.
+	cameraSDSvc := service.NewCameraSDService(cameraRepo)
 
 	// Панель управления показывает загрузку процессора и сети. Читатель
 	// здесь свой, а не общий с монитором: обе величины считаются по
@@ -1232,6 +1234,7 @@ func main() {
 		CameraAPISvc:      cameraAPISvc,
 		CameraFirmwareSvc: cameraFirmwareSvc,
 		CameraSIPSvc:      cameraSIPSvc,
+		CameraSDSvc:       cameraSDSvc,
 		CameraBackupSvc:   cameraBackupSvc,
 		FirmwareBaseURL:   cfg.FirmwareBaseURL,
 		FirmwareSvc:       firmwareSvc,
