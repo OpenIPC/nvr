@@ -1374,7 +1374,7 @@ export default {
     photoChosen: '已选择照片',
     photoExists: '已有照片',
     photoNotChosen: '未选择',
-    photoHint: '系统会根据照片计算出人脸特征，只有算出来之后该人脸才参与识别。',
+    photoHint: '系统会根据照片计算出人脸特征，只有算出来之后该人脸才参与识别。作为基准保存的是裁剪后的人脸，因此上传全景照片也可以——检测器会自己找到人脸。',
     blocked: '已封锁（事件会被标记为告警）',
     photoTooBig: '照片超过 8 MB',
     nameRequired: '请填写姓名',

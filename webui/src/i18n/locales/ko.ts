@@ -1390,7 +1390,7 @@ export default {
     photoChosen: '사진을 선택했습니다',
     photoExists: '사진이 이미 있습니다',
     photoNotChosen: '선택하지 않음',
-    photoHint: '사진에서 생체 특징을 계산하며, 계산된 뒤에야 얼굴이 인식에 참여합니다.',
+    photoHint: '사진에서 생체 특징을 계산하며, 계산된 뒤에야 얼굴이 인식에 참여합니다. 기준 사진으로는 잘라낸 얼굴이 저장되므로 전체 화면 사진도 괜찮습니다 — 탐지기가 얼굴을 찾습니다.',
     blocked: '차단됨 (이벤트가 경보로 표시됩니다)',
     photoTooBig: '사진이 8 MB를 넘습니다',
     nameRequired: '이름을 입력하십시오',

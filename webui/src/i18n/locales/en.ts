@@ -1508,7 +1508,7 @@ export default {
     photoExists: 'a photo is already there',
     photoNotChosen: 'none chosen',
     photoHint:
-      'The biometrics are computed from the photo — only after that does the face take part in recognition.',
+      'The biometrics are computed from the photo — only after that does the face take part in recognition. The cropped face is stored as the reference, so a wide shot is fine — the detector will find the face itself.',
     blocked: 'Blocked (events are marked as alarms)',
     photoTooBig: 'The photo is larger than 8 MB',
     nameRequired: 'Enter the name',
