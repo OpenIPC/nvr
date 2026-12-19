@@ -146,7 +146,7 @@ func (r *EventRepo) List(ctx context.Context, cameraID *uuid.UUID, cameraIDs []u
 		COALESCE(e.metadata,'{}'),
 		COALESCE(c.name, '') as camera_name,
 		COALESCE(e.match_type,'unknown'), e.matched_id, COALESCE(e.matched_name,''),
-		COALESCE(ec.text, ''), COALESCE(e.triggers, '[]')
+		COALESCE(ec.text, ''), COALESCE(e.triggers, '[]'), e.protected
 		FROM detection_events e
 		LEFT JOIN cameras c ON c.id = e.camera_id
 		LEFT JOIN event_captions ec ON ec.event_id = e.id ` + where +
@@ -166,7 +166,7 @@ func (r *EventRepo) List(ctx context.Context, cameraID *uuid.UUID, cameraIDs []u
 		if err := rows.Scan(&ev.ID, &ev.CameraID, &ev.Timestamp, &ev.ObjectClass,
 			&ev.EventKind, &ev.Confidence, &bbox, &ev.TrackID, &ev.SnapshotPath, &ev.ThumbnailPath,
 			&metadata, &ev.CameraName, &ev.MatchType, &ev.MatchedID, &ev.MatchedName,
-			&ev.Caption, &triggers); err != nil {
+			&ev.Caption, &triggers, &ev.Protected); err != nil {
 			// Ошибку не глотаем молча: без лога причина «пустого списка»
 			// при ненулевом total неочевидна.
 			log.Warn().Err(err).Msg("не удалось прочитать событие детекции")
@@ -214,7 +214,7 @@ func (r *EventRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Detectio
 		COALESCE(e.metadata,'{}'),
 		COALESCE(c.name, '') as camera_name,
 		COALESCE(e.match_type,'unknown'), e.matched_id, COALESCE(e.matched_name,''),
-		COALESCE(ec.text, ''), COALESCE(e.triggers, '[]')
+		COALESCE(ec.text, ''), COALESCE(e.triggers, '[]'), e.protected
 		FROM detection_events e
 		LEFT JOIN cameras c ON c.id = e.camera_id
 		LEFT JOIN event_captions ec ON ec.event_id = e.id
@@ -222,7 +222,7 @@ func (r *EventRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Detectio
 	`, id).Scan(&ev.ID, &ev.CameraID, &ev.Timestamp, &ev.ObjectClass,
 		&ev.EventKind, &ev.Confidence, &bbox, &ev.TrackID, &ev.SnapshotPath, &ev.ThumbnailPath,
 		&metadata, &ev.CameraName, &ev.MatchType, &ev.MatchedID, &ev.MatchedName,
-		&ev.Caption, &triggers)
+		&ev.Caption, &triggers, &ev.Protected)
 	if err != nil {
 		return nil, err
 	}
@@ -240,4 +240,30 @@ func (r *EventRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Detectio
 
 func itoa(i int) string {
 	return strconv.Itoa(i)
+}
+
+// SetProtected включает или снимает у события защиту от удаления.
+//
+// Отдельный метод, а не общий Update: у события меняется ровно один
+// признак, и затирать им остальные поля (их пишет детектор) нельзя.
+// false при ошибке «не найдено» нужен вызывающему, чтобы отличить
+// несуществующее событие от сбоя базы.
+func (r *EventRepo) SetProtected(ctx context.Context, id uuid.UUID, protected bool) (bool, error) {
+	tag, err := r.db.Exec(ctx,
+		`UPDATE detection_events SET protected = $2 WHERE id = $1`, id, protected)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// Delete удаляет событие. Подписи, лица, атрибуты и векторы уходят
+// каскадом внешних ключей, поэтому отдельно их удалять не нужно.
+// false — события не было (уже удалено кем-то другим).
+func (r *EventRepo) Delete(ctx context.Context, id uuid.UUID) (bool, error) {
+	tag, err := r.db.Exec(ctx, `DELETE FROM detection_events WHERE id = $1`, id)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }

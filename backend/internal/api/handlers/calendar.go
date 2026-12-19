@@ -535,7 +535,8 @@ func (h *RecordingHandler) DayTimeline(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(r.trigger_type, '') AS trigger_type,
 		       COALESCE(r.trigger_detail, '') AS trigger_detail,
 		       COALESCE(r.triggers, '[]') AS triggers,
-		       COALESCE(r.file_path, '') AS file_path
+		       COALESCE(r.file_path, '') AS file_path,
+		       r.protected
 		FROM recordings r
 		LEFT JOIN cameras c ON c.id = r.camera_id
 		WHERE r.end_time > $1 AND r.start_time < $2`
@@ -579,6 +580,9 @@ func (h *RecordingHandler) DayTimeline(w http.ResponseWriter, r *http.Request) {
 		// без пересчёта времени на клиенте.
 		StartRatio float64 `json:"start_ratio"`
 		EndRatio   float64 `json:"end_ratio"`
+		// Protected — запись защищена от удаления; шкала показывает замок
+		// и не даёт удалить клип, пока защита не снята.
+		Protected bool `json:"protected"`
 	}
 
 	daySeconds := endLocal.Sub(startLocal).Seconds()
@@ -589,10 +593,11 @@ func (h *RecordingHandler) DayTimeline(w http.ResponseWriter, r *http.Request) {
 			id, cameraID, cameraName, trigger, triggerDetail, filePath string
 			startTime, endTime                                         time.Time
 			triggersJSON                                               []byte
+			protected                                                  bool
 		)
 
 		if scanErr := rows.Scan(&id, &cameraID, &cameraName, &startTime, &endTime,
-			&trigger, &triggerDetail, &triggersJSON, &filePath); scanErr != nil {
+			&trigger, &triggerDetail, &triggersJSON, &filePath, &protected); scanErr != nil {
 			log.Error().Err(scanErr).Msg("не удалось прочитать запись дня")
 			continue
 		}
@@ -642,6 +647,7 @@ func (h *RecordingHandler) DayTimeline(w http.ResponseWriter, r *http.Request) {
 			FilePath:      filePath,
 			StartRatio:    startRatio,
 			EndRatio:      endRatio,
+			Protected:     protected,
 		})
 	}
 

@@ -700,6 +700,9 @@ export interface DetectionEvent {
   // линии, класс объекта. Один кадр часто даёт несколько (человек и его лицо,
   // машина и номер), и журнал показывает их все.
   triggers?: { type: TriggerType; detail?: string }[]
+  // Защита от удаления: такое событие не удаляет ни очистка по сроку
+  // хранения, ни кнопка удаления в журнале.
+  protected?: boolean
 }
 
 /** Состояние очереди описаний кадров (приходит со списком событий). */
@@ -736,6 +739,9 @@ export interface Recording {
   triggers?: { type: TriggerType; detail?: string }[]
   // Временная ссылка на файл (presigned для MinIO, путь к API для локального диска)
   url?: string
+  // Защита от удаления: очистка по сроку и по месту на диске такую запись
+  // не трогает, ручное удаление запрещено сервером (409).
+  protected?: boolean
 }
 
 export interface ACSController {
@@ -2385,6 +2391,11 @@ export const eventsAPI = {
   list: (params?: { camera_id?: string; object_class?: string; kind?: string; from?: string; to?: string; search?: string; page?: number; page_size?: number }) =>
     api.get<PaginatedResponse<DetectionEvent> & { events: DetectionEvent[] }>('/events', { params }),
   get: (id: string) => api.get<DetectionEvent>(`/events/${id}`),
+  /** Защита события от удаления (true — защитить, false — снять защиту). */
+  setProtected: (id: string, protectedFlag: boolean) =>
+    api.patch<{ id: string; protected: boolean }>(`/events/${id}`, { protected: protectedFlag }),
+  /** Удалить событие вместе со снимком. Защищённое сервер не удалит (409). */
+  remove: (id: string) => api.delete(`/events/${id}`),
 }
 
 export const recordingsAPI = {
@@ -2392,6 +2403,9 @@ export const recordingsAPI = {
     api.get<PaginatedResponse<Recording> & { recordings: Recording[] }>('/recordings', { params }),
   get: (id: string) => api.get<Recording>(`/recordings/${id}`),
   delete: (id: string) => api.delete(`/recordings/${id}`),
+  /** Защита записи от удаления (true — защитить, false — снять защиту). */
+  setProtected: (id: string, protectedFlag: boolean) =>
+    api.patch<{ id: string; protected: boolean }>(`/recordings/${id}`, { protected: protectedFlag }),
 
   /**
    * Дни месяца, в которые есть записи.
@@ -2740,6 +2754,8 @@ export interface TimelineItem {
   /** Положение на сутках в долях от 0 (полночь) до 1 (следующая полночь). */
   start_ratio: number
   end_ratio: number
+  /** Запись защищена от удаления: шкала показывает замок вместо корзины. */
+  protected?: boolean
 }
 
 export interface TimelineData {

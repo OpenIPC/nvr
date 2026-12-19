@@ -323,6 +323,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	if cfg.CaptionStats != nil {
 		eventH.WithCaptions(cfg.CaptionStats)
 	}
+	if cfg.StorageSvc != nil {
+		eventH = eventH.WithStorage(cfg.StorageSvc)
+	}
 
 	// Подсистема доступа: владельцы карт, группы и двери.
 	// Отдельный обработчик, потому что это другая предметная область —
@@ -1060,10 +1063,16 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// События
 			r.Get("/events", eventH.List)
 			r.Get("/events/{id}", eventH.Get)
+			// Защита от удаления и удаление события из журнала.
+			// Защищённое событие не трогает и очистка, и
+			// кнопка удаления (409).
+			r.Patch("/events/{id}", eventH.SetProtected)
+			r.Delete("/events/{id}", eventH.Delete)
 
 			// Записи
 			r.Get("/recordings", recH.List)
 			r.Get("/recordings/{id}", recH.Get)
+			r.Patch("/recordings/{id}", recH.SetProtected)
 			r.Delete("/recordings/{id}", recH.Delete)
 
 			// Календарь архива: дни с записями за месяц и раскладка
