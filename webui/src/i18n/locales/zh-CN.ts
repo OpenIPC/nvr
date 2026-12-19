@@ -3122,6 +3122,7 @@ export default {
     deleted: '事件已删除',
     deleteFailed: '无法删除事件',
     classExternal: '外部信号',
+    classPlate: '车牌',
     captionSlow: '画面描述较慢：上一张耗时 {{sec}} 秒，队列 {{queued}} 个。模型正忙于检测，描述会稍后出现，部分画面可能没有描述。',
     captionCooling: '描述模型无响应：暂停生成新的画面描述。检测与事件正常运行。',
     snapshotAlt: '事件抓图',

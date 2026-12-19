@@ -3162,6 +3162,7 @@ export default {
     deleted: '이벤트가 삭제되었습니다',
     deleteFailed: '이벤트를 삭제하지 못했습니다',
     classExternal: '외부 신호',
+    classPlate: '번호',
     captionSlow: '화면 설명이 느립니다: 마지막 설명에 {{sec}}초, 대기 {{queued}}건. 모델이 감지 작업으로 바빠 설명이 나중에 도착하며 일부 화면은 설명이 없습니다.',
     captionCooling: '설명 모델이 응답하지 않아 새 화면 설명 생성을 잠시 중단했습니다. 감지와 이벤트는 정상입니다.',
     snapshotAlt: '이벤트 스냅숏',

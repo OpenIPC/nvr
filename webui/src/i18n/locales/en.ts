@@ -3475,6 +3475,7 @@ export default {
     deleted: 'Event deleted',
     deleteFailed: 'Could not delete event',
     classExternal: 'External signal',
+    classPlate: 'Plate',
     captionSlow: 'Frame descriptions are slow: the last one took {{sec}} s, {{queued}} queued. The model is busy with detection — descriptions will appear later, and some frames will have none.',
     captionCooling: 'The description model is not responding: new frame descriptions are paused. Detection and events work as usual.',
     snapshotAlt: 'event snapshot',
