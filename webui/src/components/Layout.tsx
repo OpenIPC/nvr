@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Video, AlertTriangle, HardDrive,
   Shield, LogOut, Camera, Search, Settings, ScanFace, Volume2, Share2,
   LayoutGrid, Bell, Server, ScrollText, Activity, Users, Map, EthernetPort, UserCog,
-  PhoneCall, Cpu, BarChart3, Bot, BellRing, ShieldAlert, Footprints, Flame, ShieldCheck
+  PhoneCall, Cpu, BarChart3, Bot, BellRing, ShieldAlert, Footprints, Flame, ShieldCheck, Zap
 } from 'lucide-react'
 
 // Ключи перевода, а не готовые подписи: подпись берётся из словаря
@@ -26,6 +26,9 @@ const navItems = [
   // Охрана идёт сразу после задач наблюдения: это второй вид реакции на
   // событие — системный (запись, озвучка, тревога), а не личное сообщение.
   { to: '/security', icon: ShieldAlert, key: 'nav.security', perm: 'security.view' },
+  // Сценарии — сразу после охраны: то же правило, но про «когда номер →
+  // что сделать», и оператор ищет их отдельно от тревог.
+  { to: '/scenarios', icon: Zap, key: 'nav.scenarios', perm: 'security.view' },
   { to: '/stats', icon: BarChart3, key: 'nav.stats', perm: 'events.view' },
   // Посетители идут сразу за статистикой: там нагрузка детекции, здесь
   // итог по людям. Право то же — число проходов говорит о камере не меньше,

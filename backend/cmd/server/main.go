@@ -1109,7 +1109,14 @@ func main() {
 			// (см. camera_service.go), и правило должно всё равно сработать.
 			_, err := cameraSvc.PTZGotoPresetFallback(ctx, cameraID, preset)
 			return err
-		}, notifier)
+		}, notifier).
+		// Открытие двери по правилу (например, свой номер у ворот): тот же
+		// путь, что и кнопка «Открыть» в интерфейсе, — журнал СКУД получит
+		// запись об этом открытии.
+		WithDoorOpener(acsSvc.OpenDoor).
+		// Действия с реле ворот и другими сущностями Home Assistant:
+		// адрес и долгосрочный токен задаются в настройках сервера.
+		WithHomeAssistant(service.NewHomeAssistantService(db).CallService)
 	if detSubscriber != nil {
 		detSubscriber.WithSecurity(securityRules)
 	}

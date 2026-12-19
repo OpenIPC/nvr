@@ -131,6 +131,10 @@ var routeRules = []Rule{
 	// Обслуживание.
 	{Prefix: "/api/v1/logs", Perm: domain.PermLogsView},
 	{Prefix: "/api/v1/settings", Perm: domain.PermSettingsManage},
+	// Список сущностей Home Assistant для выбора в сценарии: его читает
+	// форма сценария, поэтому право — просмотр охраны, а не настройки
+	// сервера (адрес и токен HA остаются под /api/v1/settings).
+	{Prefix: "/api/v1/home-assistant", Method: http.MethodGet, Perm: domain.PermSecurityView},
 	// Перенос настроек на другой сервер: импорт переписывает конфигурацию
 	// целиком — камеры, СКУД, домофонию и учётные записи сразу, — поэтому
 	// право то же, что и на настройки сервера.

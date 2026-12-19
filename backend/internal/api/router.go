@@ -101,11 +101,11 @@ type RouterConfig struct {
 	// карте. Отдельно от архива на сервере: другой носитель и другой
 	// владелец файлов.
 	CameraSDSvc *service.CameraSDService
-	FirmwareSvc  *service.FirmwareService
-	UserRepo     *postgres.UserRepo
-	JWTSecret    string
-	WGManager    *tunnel.WireGuardManager
-	DB           *pgxpool.Pool
+	FirmwareSvc *service.FirmwareService
+	UserRepo    *postgres.UserRepo
+	JWTSecret   string
+	WGManager   *tunnel.WireGuardManager
+	DB          *pgxpool.Pool
 	// Go2rtcAPI — адрес API медиасервера со схемой: через него бэкенд
 	// проксирует HLS-запросы браузера.
 	Go2rtcAPI string
@@ -479,6 +479,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	}
 
 	settingsRepo := postgres.NewDetectionSettingsRepo(cfg.DB)
+
+	// Home Assistant: адрес и долгосрочный токен для действий сценариев
+	// (реле ворот, кнопки) и список его сущностей для выбора.
+	homeAssistH := handlers.NewHomeAssistantHandler(service.NewHomeAssistantService(cfg.DB))
 
 	// Голосовое общение в Telegram: свои настройки (отвечать голосом,
 	// каким голосом, кому можно спрашивать) и проверка связи, проходящая
@@ -911,6 +915,13 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/settings/notifications", notifyH.Get)
 			r.Patch("/settings/notifications", notifyH.Update)
 			r.Post("/settings/notifications/test", notifyH.Test)
+			// Home Assistant: адрес и долгосрочный токен — под общим
+			// /settings (право settings.manage), список сущностей — отдельно:
+			// его читает форма сценария, а ей достаточно security.view.
+			r.Get("/settings/home-assistant", homeAssistH.Get)
+			r.Patch("/settings/home-assistant", homeAssistH.Update)
+			r.Post("/settings/home-assistant/test", homeAssistH.Test)
+			r.Get("/home-assistant/entities", homeAssistH.Entities)
 			r.Get("/settings/notifications/log", notifyH.Log)
 			r.Delete("/settings/notifications/log", notifyH.Cleanup)
 			// Устройства для push-уведомлений: приложение регистрирует

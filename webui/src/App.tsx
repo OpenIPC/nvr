@@ -11,6 +11,7 @@ import ScannerPage from './pages/ScannerPage'
 import EventsPage from './pages/EventsPage'
 import WatchTasksPage from './pages/WatchTasksPage'
 import SecurityPage from './pages/SecurityPage'
+import ScenariosPage from './pages/ScenariosPage'
 import DetectionStatsPage from './pages/DetectionStatsPage'
 import VisitorsPage from './pages/VisitorsPage'
 import HeatmapPage from './pages/HeatmapPage'
@@ -151,6 +152,18 @@ export default function App() {
                   element={
                     <RequirePermission perm="security.view">
                       <SecurityPage />
+                    </RequirePermission>
+                  }
+                />
+                {/* Сценарии: когда распознан номер или машина — что сделать
+                    (открыть ворота, запрос в Home Assistant). Отдельная
+                    страница, а не карточка в «Охране»: сценарии нужны
+                    каждый день и не связаны с режимом «на охране». */}
+                <Route
+                  path="/scenarios"
+                  element={
+                    <RequirePermission perm="security.view">
+                      <ScenariosPage />
                     </RequirePermission>
                   }
                 />

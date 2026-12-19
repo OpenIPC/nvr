@@ -4893,6 +4893,22 @@ export interface SecurityRule {
   source: 'detection' | 'acs' | 'external' | string
   object_classes: string[]
   match_types: string[]
+  // Условие по распознанному номеру: точные номера или шаблоны со «*»
+  // (А123ВС77, А123*, *147). Пусто — условие по номеру не задано.
+  plate_patterns: string[]
+  // Пауза по номеру (сек): один проезд даёт несколько чтений номера.
+  plate_cooldown_sec: number
+  // Выполнять правило в любом режиме охраны, включая «снято с охраны».
+  any_mode: boolean
+  // Камеры сценария: пусто — с любой камеры.
+  camera_ids: string[]
+  // Цвет объекта из детекции (white, black, grey, silver, …): пусто — любой.
+  colors: string[]
+  // Дни недели сценария, 0 = воскресенье … 6 = суббота. Пусто — все дни.
+  weekdays: number[]
+  // Окно суток «HH:MM»; пусто — круглосуточно.
+  time_from: string
+  time_to: string
   actions: {
     record?: { mode?: string; camera_ids?: string[]; pre_sec: number; post_sec: number }
     speak?: {
@@ -4906,6 +4922,20 @@ export interface SecurityRule {
     }
     notify?: { detail?: string }
     ptz?: { camera_id: string; preset: string }
+    // Открыть дверь СКУД: свой номер у ворот, пропуск по распознаванию.
+    open_door?: { controller_id: string; door_id: string }
+    // Исходящий HTTP-запрос (вызов сервиса Home Assistant и т.п.).
+    // Подстановки: {plate}, {camera}, {name}, {detail}, {time}, {time_iso}.
+    http?: {
+      url: string
+      method?: string
+      headers?: Record<string, string>
+      body?: string
+      timeout_sec?: number
+    }
+    // Действие в Home Assistant для выбранной сущности: включить реле
+    // ворот, нажать кнопку, открыть ворота. Адрес и токен — в настройках.
+    home_assistant?: { entity_id: string; action?: string }
   }
   cooldown_sec: number
   active: boolean
@@ -4917,6 +4947,28 @@ export const securityRulesAPI = {
   save: (id: string, rule: Omit<SecurityRule, 'id' | 'created_at'>) =>
     api.put<SecurityRule>(`/security/rules/${id}`, rule),
   remove: (id: string) => api.delete(`/security/rules/${id}`),
+}
+
+/** Сущность Home Assistant для выбора в сценарии. */
+export interface HomeAssistantEntity {
+  entity_id: string
+  name: string
+  state: string
+  domain: string
+}
+
+/** Связь с Home Assistant: адрес и долгосрочный токен. */
+export const homeAssistantAPI = {
+  get: () => api.get<{ url: string; has_token: boolean; configured: boolean }>(
+    '/settings/home-assistant'),
+  save: (url: string, token: string) =>
+    api.patch<{ url: string; has_token: boolean; configured: boolean }>(
+      '/settings/home-assistant', { url, token }),
+  test: (url: string, token: string) =>
+    api.post<{ ok: boolean; entities: number }>(
+      '/settings/home-assistant/test', { url, token }),
+  entities: () =>
+    api.get<{ entities: HomeAssistantEntity[] }>('/home-assistant/entities'),
 }
 
 export interface SecuritySchedule {
