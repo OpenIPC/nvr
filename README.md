@@ -3,11 +3,7 @@
 **Читать на другом языке:**
 [English](README.en.md) · [简体中文](README.zh-CN.md) · [한국어](README.ko.md)
 
-[![Открыть в HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=himik19872&repository=OpenIPC-NRV&category=integration)
-
-*Интеграция для Home Assistant ставится одной кнопкой — нажмите значок
-выше, адрес ассистента подставится сам. Подробно —
-[раздел о Home Assistant](#home-assistant).*
+https://www.youtube.com/watch?v=OWKxXiprKpY
 
 Сервер видеонаблюдения для распределённых IP-камер (OpenIPC, Hikvision, Dahua, Vivotek, ONVIF)
 с детекцией объектов и звуков на нейросетях, распознаванием лиц и номеров,
