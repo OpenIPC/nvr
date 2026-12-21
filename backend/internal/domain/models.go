@@ -1418,6 +1418,10 @@ type CreateCameraRequest struct {
 	Username string `json:"username,omitempty"`
 	Password string `json:"password,omitempty"`
 	PTZ      bool   `json:"ptz,omitempty"`
+	// PTZMode — как управлять поворотом: auto (ONVIF, шаг с переходом на
+	// непрерывное), continuous (только непрерывное — для камер вроде V380,
+	// не понимающих шаг), off (не управлять).
+	PTZMode string `json:"ptz_mode,omitempty"`
 	// ChannelNumber — номер канала для внешнего RTSP-доступа (канал 1 → cameras/0).
 	ChannelNumber *int `json:"channel_number,omitempty"`
 	// Timezone — часовой пояс камеры (IANA). Пусто = пояс сервера.
@@ -1439,6 +1443,8 @@ type UpdateCameraRequest struct {
 	Username *string `json:"username,omitempty"`
 	Password *string `json:"password,omitempty"`
 	PTZ      *bool   `json:"ptz,omitempty"`
+	// PTZMode — auto, continuous или off. nil = не менять.
+	PTZMode *string `json:"ptz_mode,omitempty"`
 	// Enabled — включить или выключить камеру. Указатель, а не bool:
 	// «не передано» и «выключить» — разные вещи, и с обычным bool
 	// любое сохранение карточки выключало бы камеру.
@@ -1450,6 +1456,13 @@ type UpdateCameraRequest struct {
 	OSD *CameraOSD `json:"osd,omitempty"`
 	// Timezone — часовой пояс камеры (IANA). nil = не менять, "" = пояс сервера.
 	Timezone *string `json:"timezone,omitempty"`
+	// StreamRepack — прогонять поток через ffmpeg перед отдачей в go2rtc.
+	//
+	// Нужно для камер, чей H264 go2rtc не может отдать в браузер напрямую:
+	// у V380 (192.168.1.181) поток по RTSP читается, но в WebRTC кадры не
+	// собираются (framesReceived = 0) — перепаковка через ffmpeg решает.
+	// Цена — процессор на камеру, поэтому по умолчанию выключено.
+	StreamRepack *bool `json:"stream_repack,omitempty"`
 }
 
 // ScanRequest — запрос на сканирование подсети для поиска камер
@@ -1493,6 +1506,8 @@ type DiscoveredCamera struct {
 	// Отличается от Vendor тем, что это человекочитаемая строка:
 	// код нужен для ветвлений, имя — для списка найденных устройств.
 	VendorName string `json:"vendor_name,omitempty"`
+	// PTZ — у камеры есть ONVIF-служба поворота (ptz_service).
+	PTZ bool `json:"ptz,omitempty"`
 	// HowFound — код того, как определён производитель: onvif, mac,
 	// http_headers, model, majestic, isapi, cgi.
 	//

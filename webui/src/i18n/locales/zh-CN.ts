@@ -3344,6 +3344,8 @@ export default {
     username: '用户名',
     password: '密码',
     ptz: '云台摄像机（PTZ）——显示控制面板',
+    streamRepack: '通过 ffmpeg 重新封装码流',
+    streamRepackHint: '浏览器里无法播放时使用：摄像头有码流但帧无法组装（如 V380）。会占用一些 CPU。',
     cancel: '取消',
     saving: '保存中…',
     save: '保存',

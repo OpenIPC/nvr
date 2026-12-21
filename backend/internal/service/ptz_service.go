@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -26,6 +27,10 @@ type PTZServiceClient struct {
 
 	mu      sync.Mutex
 	devices map[string]*ptzDevice // ip -> найденные токены
+	// continuous — камеры, которые не понимают RelativeMove (V380 отвечает
+	// InvalidPosition) и которым шаг подаётся через ContinuousMove с
+	// таймером остановки.
+	continuous map[string]bool
 	// ports — на каком порту у камеры ONVIF. У большинства 80, но часть
 	// прошивок выносит службу отдельно: у V380 (macro-video, проверено на
 	// 192.168.1.181) это 8899, и без порта ни GetProfiles, ни GetStatus
@@ -64,10 +69,11 @@ type PTZStatus struct {
 
 func NewPTZServiceClient() *PTZServiceClient {
 	return &PTZServiceClient{
-		client:  &http.Client{Timeout: 8 * time.Second},
-		devices: make(map[string]*ptzDevice),
-		ports:   make(map[string]int),
-		soap:    make(map[string]soapVersion),
+		client:     &http.Client{Timeout: 8 * time.Second},
+		devices:    make(map[string]*ptzDevice),
+		ports:      make(map[string]int),
+		continuous: make(map[string]bool),
+		soap:       make(map[string]soapVersion),
 	}
 }
 
@@ -387,6 +393,11 @@ func (p *PTZServiceClient) RelativeMove(ctx context.Context, ip, username, passw
 		speed = 0.5
 	}
 
+	// Камера уже показала, что относительный шаг не понимает.
+	if p.usesContinuous(ip) {
+		return p.moveContinuous(ctx, ip, username, password, panDeg, tiltDeg, speed)
+	}
+
 	body := fmt.Sprintf(
 		`<RelativeMove xmlns="http://www.onvif.org/ver20/ptz/wsdl">
 		   <ProfileToken>%s</ProfileToken>
@@ -399,9 +410,90 @@ func (p *PTZServiceClient) RelativeMove(ctx context.Context, ip, username, passw
 		 </RelativeMove>`,
 		dev.MediaProfileToken, panDeg, tiltDeg, speed, speed)
 
-	_, err = p.call(ctx, ip, username, password, "ptz_service",
+	data, err := p.call(ctx, ip, username, password, "ptz_service",
 		"http://www.onvif.org/ver20/ptz/wsdl/RelativeMove", body)
+	if err == nil {
+		return nil
+	}
+	// Камера не принимает относительный шаг: V380 отвечает InvalidPosition
+	// на любое пространство. Запоминаем это и дальше подаём шаг через
+	// ContinuousMove — иначе пульт и слежение молчат, хотя камера ездит.
+	if isInvalidPosition(data) || isInvalidPosition([]byte(err.Error())) {
+		log.Info().Str("ip", ip).
+			Msg("ptz: камера не понимает RelativeMove — перехожу на ContinuousMove")
+		p.setContinuous(ip, true)
+		return p.moveContinuous(ctx, ip, username, password, panDeg, tiltDeg, speed)
+	}
 	return err
+}
+
+// isInvalidPosition — ONVIF-ошибка «недопустимая позиция/аргумент».
+func isInvalidPosition(data []byte) bool {
+	return bytes.Contains(data, []byte("InvalidPosition")) ||
+		bytes.Contains(data, []byte("InvalidArgVal"))
+}
+
+func (p *PTZServiceClient) usesContinuous(ip string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.continuous[ip]
+}
+
+func (p *PTZServiceClient) setContinuous(ip string, v bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.continuous[ip] = v
+}
+
+// ContinuousStep — принудительный шаг через непрерывное движение.
+//
+// Нужен камерам, про которые владелец заранее знает, что относительный шаг
+// они не понимают (режим continuous в карточке), — без первого неудачного
+// запроса и переключения.
+func (p *PTZServiceClient) ContinuousStep(ctx context.Context, ip, username, password string,
+	panDeg, tiltDeg, speed float64,
+) error {
+	panDeg = clampPTZ(panDeg, -180, 180)
+	tiltDeg = clampPTZ(tiltDeg, -90, 90)
+	speed = clampPTZ(speed, 0.05, 1)
+	if speed == 0 {
+		speed = 0.5
+	}
+	p.setContinuous(ip, true)
+	return p.moveContinuous(ctx, ip, username, password, panDeg, tiltDeg, speed)
+}
+
+// moveContinuous переводит шаг в градусах в непрерывное движение с
+// таймером остановки.
+//
+// Скорость в ONVIF — доля от максимальной, и её градусы зависят от модели.
+// Для V380 замерено: при скорости 0.3 камера проходит около 30°/с, то есть
+// примерно 100°/с на единицу скорости. Точность здесь не критична: трекер
+// всё равно поправляет положение по кадру каждый такт.
+func (p *PTZServiceClient) moveContinuous(ctx context.Context, ip, username, password string,
+	panDeg, tiltDeg, speed float64,
+) error {
+	degPerSec := 100.0 * speed
+	deg := math.Max(math.Abs(panDeg), math.Abs(tiltDeg))
+	if deg <= 0 || degPerSec <= 0 {
+		return nil
+	}
+	dur := time.Duration(deg / degPerSec * float64(time.Second))
+	if dur < 60*time.Millisecond {
+		dur = 60 * time.Millisecond
+	}
+	if dur > 3*time.Second {
+		dur = 3 * time.Second
+	}
+	panV := 0.0
+	if panDeg != 0 {
+		panV = math.Copysign(speed, panDeg)
+	}
+	tiltV := 0.0
+	if tiltDeg != 0 {
+		tiltV = math.Copysign(speed, tiltDeg)
+	}
+	return p.Move(ctx, ip, username, password, panV, tiltV, 0, dur)
 }
 
 // RelativeZoom смещает зум на долю generic-пространства (0..1).

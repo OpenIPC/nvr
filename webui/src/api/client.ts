@@ -605,6 +605,8 @@ export interface DiscoveredCamera {
   vendor?: string
   /** Название производителя для показа: «Hikvision», «Vivotek». */
   vendor_name?: string
+  /** У камеры есть ONVIF-служба поворота (ptz_service). */
+  ptz?: boolean
   /**
    * На чём основан вывод о производителе: «по ONVIF», «по MAC-адресу»,
    * «по заголовкам HTTP». Нужно для спорных случаев: оператор видит,
@@ -1943,6 +1945,12 @@ export const camerasAPI = {
     name: string; rtsp_url?: string; main_stream?: string; sub_stream?: string;
     ip?: string; mac?: string; firmware?: string; vendor?: string;
     username?: string; password?: string;
+    // ptz — у камеры есть поворот (ONVIF-служба PTZ).
+    ptz?: boolean;
+    // ptz_mode — как ей управлять: auto (шаг, при отказе — непрерывное),
+    // continuous (только непрерывное — для V380), off (не управлять).
+    ptz_mode?: string;
+    wg_ip?: string;
     channel_number?: number;
     timezone?: string;
   }) => api.post<Camera>('/cameras', data),

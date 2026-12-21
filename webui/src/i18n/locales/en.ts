@@ -3941,6 +3941,9 @@ export default {
     username: 'Login',
     password: 'Password',
     ptz: 'PTZ camera — show the control pad',
+    streamRepack: 'Repack stream via ffmpeg',
+    streamRepackHint:
+      'Use when video does not play in the browser: the camera delivers the stream but frames are not assembled (V380). Costs some CPU.',
     cancel: 'Cancel',
     saving: 'Saving...',
     save: 'Save',

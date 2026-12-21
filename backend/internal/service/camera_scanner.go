@@ -1264,8 +1264,33 @@ func (s *CameraScanner) probeONVIFAt(ctx context.Context, ip, username, password
 	// вместо 4K. Проверка разрешения отличает настоящий
 	// основной поток от подменённого (192.168.1.254).
 	cam.MainStream, cam.SubStream = s.resolveStreamPaths(ctx, ip, username, password, vendor)
+	cam.PTZ = s.onvifHasPTZ(ctx, url, username, password)
 
 	return cam
+}
+
+// onvifHasPTZ проверяет, есть ли у камеры служба поворота.
+//
+// Нужно интерфейсу: при добавлении поворотной камеры оператор выбирает
+// способ управления (шаг ONVIF, непрерывное движение или не управлять),
+// и предлагать этот выбор имеет смысл только тем, у кого поворот есть.
+func (s *CameraScanner) onvifHasPTZ(ctx context.Context, deviceURL, username, password string) bool {
+	// Нужен полноценный SOAP-конверт: на голое тело запроса камера отвечает
+	// ошибкой, и PTZ-камера выглядела бы неповоротной.
+	body := `<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+  <s:Body>
+    <GetServices xmlns="http://www.onvif.org/ver10/device/wsdl">
+      <IncludeCapability>false</IncludeCapability>
+    </GetServices>
+  </s:Body>
+</s:Envelope>`
+	resp, ok := s.postSOAPFor(ctx, deviceURL, body, username, password, "GetServicesResponse")
+	if !ok {
+		log.Debug().Str("url", deviceURL).Msg("onvif: GetServices не ответил")
+		return false
+	}
+	return strings.Contains(resp, "ptz_service") || strings.Contains(resp, "ver20/ptz")
 }
 
 // resolveVendor определяет производителя по данным ONVIF и подбирает
@@ -1422,6 +1447,13 @@ func (s *CameraScanner) fetchAuthHeader(ctx context.Context, ip string) string {
 // При 401 повторяет запрос с Basic-авторизацией: часть прошивок понимает
 // ONVIF только в этом режиме, а WS-Security игнорирует.
 func (s *CameraScanner) postSOAP(ctx context.Context, url, body, username, password string) (string, bool) {
+	return s.postSOAPFor(ctx, url, body, username, password, "GetDeviceInformationResponse")
+}
+
+// postSOAPFor отправляет SOAP-запрос и проверяет, что в ответе есть
+// ожидаемый элемент: так чужой HTTP-ответ (страница ошибки, чужой сервис)
+// не принимается за ONVIF-ответ.
+func (s *CameraScanner) postSOAPFor(ctx context.Context, url, body, username, password, marker string) (string, bool) {
 	send := func(withAuth bool) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url,
 			strings.NewReader(body))
@@ -1463,8 +1495,7 @@ func (s *CameraScanner) postSOAP(ctx context.Context, url, body, username, passw
 	}
 	text := string(data)
 
-	// Признак ONVIF-ответа — пространство имён ver10/device.
-	if !strings.Contains(text, "GetDeviceInformationResponse") {
+	if !strings.Contains(text, marker) {
 		return "", false
 	}
 	return text, true
