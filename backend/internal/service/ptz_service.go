@@ -26,6 +26,11 @@ type PTZServiceClient struct {
 
 	mu      sync.Mutex
 	devices map[string]*ptzDevice // ip -> найденные токены
+	// ports — на каком порту у камеры ONVIF. У большинства 80, но часть
+	// прошивок выносит службу отдельно: у V380 (macro-video, проверено на
+	// 192.168.1.181) это 8899, и без порта ни GetProfiles, ни GetStatus
+	// не отвечают. Запоминаем порт после первого удачного запроса.
+	ports map[string]int
 	// soap — выбранная версия SOAP на камеру. Часть устройств (например,
 	// Vivotek SD9364) принимает только 1.1 и отвечает на 1.2 ошибкой
 	// пространства имён. Версию запоминаем, чтобы не платить лишним
@@ -61,6 +66,7 @@ func NewPTZServiceClient() *PTZServiceClient {
 	return &PTZServiceClient{
 		client:  &http.Client{Timeout: 8 * time.Second},
 		devices: make(map[string]*ptzDevice),
+		ports:   make(map[string]int),
 		soap:    make(map[string]soapVersion),
 	}
 }
@@ -124,39 +130,76 @@ func (p *PTZServiceClient) callVersion(ctx context.Context, ip, username, passwo
 		contentType = "text/xml; charset=utf-8"
 	}
 
-	url := fmt.Sprintf("http://%s/onvif/%s", ip, service)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url,
-		bytes.NewReader([]byte(fmt.Sprintf(envelope, body))))
-	if err != nil {
-		return nil, err
-	}
-	req.SetBasicAuth(username, password)
-	req.Header.Set("Content-Type", contentType)
-	if v == soap11 {
-		// В SOAP 1.1 действие передаётся отдельным заголовком.
-		req.Header.Set("SOAPAction", fmt.Sprintf(`"%s"`, action))
-	}
+	var lastErr error
+	for _, port := range p.candidatePorts(ip) {
+		url := fmt.Sprintf("http://%s/onvif/%s", ip, service)
+		if port != 0 && port != 80 {
+			url = fmt.Sprintf("http://%s:%d/onvif/%s", ip, port, service)
+		}
 
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url,
+			bytes.NewReader([]byte(fmt.Sprintf(envelope, body))))
+		if err != nil {
+			return nil, err
+		}
+		req.SetBasicAuth(username, password)
+		req.Header.Set("Content-Type", contentType)
+		if v == soap11 {
+			// В SOAP 1.1 действие передаётся отдельным заголовком.
+			req.Header.Set("SOAPAction", fmt.Sprintf(`"%s"`, action))
+		}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if err != nil {
-		return nil, err
+		resp, err := p.client.Do(req)
+		if err != nil {
+			// Порт закрыт или не отвечает — пробуем следующий.
+			lastErr = err
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		p.rememberPort(ip, port)
+		if resp.StatusCode != http.StatusOK {
+			// Тело нужно вызывающему: по нему видно, ошибка это версии SOAP
+			// или настоящий отказ камеры.
+			return data, fmt.Errorf("onvif returned status %d", resp.StatusCode)
+		}
+		// ONVIF сообщает об ошибке внутри тела с кодом 200.
+		if bytes.Contains(data, []byte("Fault")) {
+			return data, fmt.Errorf("onvif fault: %s", extractFaultReason(data))
+		}
+		return data, nil
 	}
-	if resp.StatusCode != http.StatusOK {
-		// Тело нужно вызывающему: по нему видно, ошибка это версии SOAP
-		// или настоящий отказ камеры.
-		return data, fmt.Errorf("onvif returned status %d", resp.StatusCode)
+	if lastErr == nil {
+		lastErr = fmt.Errorf("onvif: no reachable port for %s", ip)
 	}
-	// ONVIF сообщает об ошибке внутри тела с кодом 200.
-	if bytes.Contains(data, []byte("Fault")) {
-		return data, fmt.Errorf("onvif fault: %s", extractFaultReason(data))
+	return nil, lastErr
+}
+
+// candidatePorts — какие порты перебирать для ONVIF.
+//
+// Запомненный порт — единственный: камера уже показала, где у неё служба,
+// и перебирать заново при каждом запросе незачем. Пока порт не известен,
+// идём по типовым: 80 (без порта в адресе), 8899 (V380/macro-video),
+// 8000 и 8080 (Hikvision/Dahua).
+func (p *PTZServiceClient) candidatePorts(ip string) []int {
+	p.mu.Lock()
+	saved, ok := p.ports[ip]
+	p.mu.Unlock()
+	if ok {
+		return []int{saved}
 	}
-	return data, nil
+	return []int{0, 8899, 8000, 8080}
+}
+
+// rememberPort запоминает рабочий порт ONVIF для камеры.
+func (p *PTZServiceClient) rememberPort(ip string, port int) {
+	p.mu.Lock()
+	p.ports[ip] = port
+	p.mu.Unlock()
 }
 
 // soapVersion возвращает запомненную версию SOAP для камеры.
