@@ -1144,16 +1144,14 @@ async def main():
         finally:
             snapshot_waiters.pop(req_id, None)
 
-    async def request_best_snapshot(camera_id: str, regions: list[dict]) -> str | None:
-        """Несколько снимков подряд и самый резкий из них (base64 JPEG).
+    async def request_snapshots(camera_id: str) -> list[str]:
+        """Несколько снимков основного потока подряд (base64 JPEG).
 
         Зачем не один. Снимок берётся не в тот же миг, когда был кадр детекции,
         а через ~секунду (пакетная детекция, запрос к камере), и машина за это
         время успевает смазаться. Соседний кадр через 0.1–0.2 с часто резче
-        предыдущего, поэтому берём несколько и выбираем лучший.
+        предыдущего, поэтому берём несколько и потом выбираем лучший.
         """
-        region = snapshot_best.largest_region(regions)
-
         shots: list[str] = []
         started = time.monotonic()
         for i in range(snapshot_shots):
@@ -1169,19 +1167,45 @@ async def main():
                 # не изменят, а только задержат публикацию события.
                 break
             shots.append(shot)
+        return shots
+
+    async def choose_snapshot(camera_id: str, shots: list[str],
+                              expected: list[dict]) -> str | None:
+        """Самый резкий снимок среди тех, где объект ещё в кадре.
+
+        Проверка идёт по КАЖДОМУ кадру серии, а не по одному: снимок делается
+        через ~секунду после кадра детекции, и на части серии машина уже
+        уехала. Раньше (с одним снимком) провал проверки сразу означал откат на
+        кадр субпотока 704×576 — из-за этого 16% снимков за неделю были из
+        субпотока. С серией достаточно, чтобы объект был хотя бы на одном
+        кадре, и из таких выбирается самый чёткий.
+        """
+        started = time.monotonic()
+        total = len(shots)
+        if snapshot_verify and detector is not None and expected:
+            left: list[str] = []
+            for shot in shots:
+                try:
+                    raw = base64.b64decode(shot)
+                    keep = await asyncio.to_thread(
+                        detector.snapshot_has_object, raw, expected)
+                except Exception:
+                    # Сбой проверки не повод терять снимок.
+                    keep = True
+                if keep:
+                    left.append(shot)
+            shots = left
         if not shots:
             return None
+        region = snapshot_best.largest_region(expected)
         # Оценка резкости — декодирование JPEG в отдельном потоке: 4K-кадр
         # разбирается десятки миллисекунд, и в общем цикле кадров это
         # заметная задержка.
         best = await asyncio.to_thread(snapshot_best.pick_sharpest, shots, region)
         if best:
-            # Сколько кадров было, какая резкость у выбранного и сколько всё
-            # это заняло — по этим числам видно, работает ли выбор на живой
-            # камере и не задерживает ли он событие.
             score = await asyncio.to_thread(snapshot_best.sharpness, best, region)
             logger.debug(
-                f"[{camera_id[:8]}] снимок: кадров {len(shots)}, "
+                f"[{camera_id[:8]}] снимок: кадров {total}, с объектом {len(shots)}, "
                 f"резкость {score:.0f}, всего {(time.monotonic() - started) * 1000:.0f} мс")
         return best
 
@@ -1864,52 +1888,32 @@ async def main():
                 # мало. Не дождались — берём кадр детекции: событие важнее
                 # качества снимка.
                 #
-                # Берём сразу несколько снимков подряд и оставляем самый резкий
-                # (см. request_best_snapshot): объект движется, и на одном кадре
-                # он смазан, а на соседнем через 0.1–0.2 с — чёток.
+                # Берём сразу несколько снимков подряд: объект движется, и на
+                # одном кадре он смазан, а на соседнем через 0.1–0.2 с — чёток.
+                # Из серии выбирается самый резкий среди тех кадров, где объект
+                # ещё в кадре (см. choose_snapshot). Проверка «объект на
+                # снимке» по каждому кадру серии сокращает откат на субпоток:
+                # раньше снимок был один, и если объект успевал уйти, событие
+                # оставалось с кадром детекции 704×576.
                 expected = expected_on_snapshot()
                 async with snapshot_jobs:
-                    snapshot_b64 = await request_best_snapshot(camera_id, expected)
-                if snapshot_b64:
-                    snapshot_source = "full"
-
-                # Снимок приходит через секунды после кадра детекции, и
-                # объект за это время успевает уйти. Проверяем, что он ещё
-                # на снимке. Раньше провал проверки означал подмену на кадр
-                # детекции из субпотока (704 px) — именно из-за этого часть
-                # снимков была «сильно порезанной». Объект мог просто
-                # сдвинуться за время запроса: полный кадр всё равно
-                # полезнее, поэтому оставляем его и только пишем в лог.
-                if (snapshot_b64 and snapshot_verify and detector is not None
-                        and img is not None):
-                    if expected:
-                        try:
-                            raw = base64.b64decode(snapshot_b64)
-                            keep = await asyncio.to_thread(
-                                detector.snapshot_has_object, raw, expected)
-                        except Exception:
-                            # Сбой проверки не повод терять снимок.
-                            keep = True
-                        if not keep:
-                            # Объекта на полном кадре нет. Это значит, что
-                            # между кадром детекции и запросом снимка прошло
-                            # больше времени, чем объект стоит в кадре, либо
-                            # камера отдала снимок от другого момента. Раньше
-                            # такой снимок оставляли — и в интерфейсе
-                            # появлялись события «машина», где машины нет:
-                            # модель описывала пустой двор. Поэтому берём кадр
-                            # детекции: объект на нём есть по определению, он
-                            # же и распознан. Кадр мельче (субпоток), но
-                            # событие без объекта бесполезно вовсе.
-                            jpeg = detector.encode_jpeg(img)
-                            if jpeg:
-                                snapshot_b64 = base64.b64encode(jpeg).decode("ascii")
-                                snapshot_source = "detection"
-                                logger.info(
-                                    f"[{camera_id[:8]}] объекта нет на полном "
-                                    f"кадре — беру кадр детекции")
-                            else:
-                                snapshot_source = "full"
+                    shots = await request_snapshots(camera_id)
+                snapshot_b64 = None
+                if shots:
+                    snapshot_b64 = await choose_snapshot(camera_id, shots, expected)
+                    if snapshot_b64:
+                        snapshot_source = "full"
+                    elif snapshot_verify and expected and detector is not None:
+                        # Объект не нашёлся ни на одном кадре серии. Это значит,
+                        # что между кадром детекции и запросом снимка прошло
+                        # больше времени, чем объект стоит в кадре, либо камера
+                        # отдала снимок от другого момента. Оставлять такой
+                        # снимок нельзя — в интерфейсе появлялись события
+                        # «машина», где машины нет, — поэтому берём кадр
+                        # детекции: объект на нём есть по определению.
+                        logger.info(
+                            f"[{camera_id[:8]}] объекта нет на полном кадре — "
+                            f"беру кадр детекции")
 
                 if snapshot_b64 is None and detector is not None and img is not None:
                     # Полный кадр не пришёл (камера не ответила, таймаут):
@@ -1919,9 +1923,10 @@ async def main():
                     if jpeg:
                         snapshot_b64 = base64.b64encode(jpeg).decode("ascii")
                         snapshot_source = "detection"
-                        logger.info(
-                            f"[{camera_id[:8]}] снимок основного потока не "
-                            f"получен — беру кадр детекции")
+                        if not shots:
+                            logger.info(
+                                f"[{camera_id[:8]}] снимок основного потока не "
+                                f"получен — беру кадр детекции")
 
             # Живые рамки кадра — своим каналом, не через события.
             # События пишутся эпизодами (раз на появление объекта), и
