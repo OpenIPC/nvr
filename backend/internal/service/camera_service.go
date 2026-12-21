@@ -1007,10 +1007,15 @@ func (s *CameraService) addStreamPath(pathName, rtspSource string, backchannel b
 
 	// Перепаковка через ffmpeg: go2rtc сам гонит H264 через ffmpeg и отдаёт
 	// нормальный RTP. Нужно камерам, чей поток в WebRTC не собирается в
-	// кадры (V380: по RTSP читается, в браузере кадров нет). Обратный
-	// канал с таким источником не заводим: ffmpeg-обёртка его не несёт.
+	// кадры (V380: по RTSP читается, в браузере кадров нет).
+	//
+	// Аудио тоже берём: у V380 в потоке есть PCMA (микрофон), и без
+	// `#audio=pcma` ffmpeg запускается с `-an` — звук пропадает, хотя
+	// камера его отдаёт. У камер без аудио эта настройка ничего не меняет.
+	// Обратный канал с таким источником не заводим: ffmpeg-обёртка его
+	// не несёт.
 	if repack {
-		s.putStreamPath(pathName, "ffmpeg:"+rtspSource+"#video=h264")
+		s.putStreamPath(pathName, "ffmpeg:"+rtspSource+"#video=h264#audio=pcma")
 		return
 	}
 
