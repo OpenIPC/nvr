@@ -724,6 +724,7 @@ export default {
     subStream: '보조 스트림 (sub)',
     lStatus: '상태',
     lPurpose: '용도',
+    lStreamParams: '해상도 및 FPS',
     purposeSub: '카메라 그리드 + AI 감지',
     available: '사용 가능',
     unavailable: '사용할 수 없음',

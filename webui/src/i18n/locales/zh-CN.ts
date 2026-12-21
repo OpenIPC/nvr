@@ -712,6 +712,7 @@ export default {
     subStream: '子码流（sub）',
     lStatus: '状态',
     lPurpose: '用途',
+    lStreamParams: '分辨率与帧率',
     purposeSub: '摄像头宫格 + AI 侦测',
     available: '可用',
     unavailable: '不可用',

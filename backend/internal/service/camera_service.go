@@ -55,6 +55,13 @@ type CameraService struct {
 		sync.Mutex
 		seen map[string]bool
 	}
+	// paramsCache — кэш фактических параметров потоков (разрешение, fps),
+	// см. StreamParams. ffprobe отвечает 2–4 секунды на поток, а карточку
+	// камеры открывают часто.
+	paramsCache struct {
+		sync.Mutex
+		items map[string]streamParamsEntry
+	}
 }
 
 func NewCameraService(repo *postgres.CameraRepo, mediaAPI string) *CameraService {

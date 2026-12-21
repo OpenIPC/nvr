@@ -852,6 +852,7 @@ export default {
     subStream: 'Доп. поток (sub)',
     lStatus: 'Статус',
     lPurpose: 'Назначение',
+    lStreamParams: 'Разрешение и FPS',
     purposeSub: 'Сетка камер + AI-детекция',
     available: 'доступен',
     unavailable: 'недоступен',

@@ -829,6 +829,7 @@ export default {
     subStream: 'Sub stream (sub)',
     lStatus: 'Status',
     lPurpose: 'Purpose',
+    lStreamParams: 'Resolution and FPS',
     purposeSub: 'Camera grid + AI detection',
     available: 'available',
     unavailable: 'unavailable',
