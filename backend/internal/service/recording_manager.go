@@ -271,6 +271,17 @@ func (m *RecordingManager) ArchiveContinuous(ctx context.Context) {
 			}
 		}
 
+		// ffmpeg жив, а фрагмент не закрывается: сегментация застряла (обычно
+		// после перезапуска потока камеры) и в архив ничего не попадёт.
+		// Перезапускаем архиватор: закрытый фрагмент заберёт следующий проход.
+		if age, ok := m.recorder.ArchiveChunkAge(cfg.CameraID); ok &&
+			age > 2*time.Duration(m.recorder.ChunkSec)*time.Second {
+			log.Warn().Str("camera_id", key[:8]).Dur("age", age).
+				Msg("фрагмент непрерывной записи не закрывается — перезапускаю архиватор")
+			m.recorder.StopArchive(cfg.CameraID)
+			continue
+		}
+
 		for _, chunk := range m.recorder.TakeClosedChunks(cfg.CameraID) {
 			m.saveArchiveChunk(ctx, cfg.CameraID, chunk)
 		}
@@ -318,6 +329,19 @@ func (m *RecordingManager) saveArchiveChunk(ctx context.Context, cameraID uuid.U
 			Msg("повреждённый или незакрытый фрагмент непрерывной записи пропущен")
 		removeFile(path)
 		return
+	}
+	// Длительность из метаданных верит меткам времени внутри файла, а после
+	// перезапуска потока посреди фрагмента они дают скачок: ffprobe отдаёт
+	// часы вместо минут, и запись на таймлайне закрывает весь вечер.
+	// Верхняя граница — время от начала фрагмента до последней записи в него.
+	// Проверено 22.12.2026 («забор»): 36-минутный фрагмент получил 4 часа.
+	if info, statErr := os.Stat(path); statErr == nil {
+		if limit := info.ModTime().Sub(start).Seconds(); limit > 0 && duration > limit {
+			log.Warn().Str("camera_id", key[:8]).Str("chunk", filepath.Base(path)).
+				Float64("probe_sec", duration).Float64("limit_sec", limit).
+				Msg("длительность фрагмента больше времени записи — беру время по файлу")
+			duration = limit
+		}
 	}
 
 	stored, size, err := m.recorder.SaveRecording(ctx, path)
