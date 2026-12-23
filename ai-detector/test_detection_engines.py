@@ -49,6 +49,11 @@ class TestResolveDevice(unittest.TestCase):
     def test_cpu_always_cpu(self):
         self.assertEqual(resolve_device("cpu", cuda_available=True), ("cpu", None))
 
+    def test_igpu_is_not_cuda(self):
+        device, note = resolve_device("igpu", cuda_available=True)
+        self.assertEqual(device, "cpu")
+        self.assertTrue(note)
+
     def test_gpu_with_cuda(self):
         self.assertEqual(resolve_device("gpu", cuda_available=True), ("cuda", None))
 

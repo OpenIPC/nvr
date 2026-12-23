@@ -99,7 +99,7 @@ def available_ocr_models() -> list[str]:
     единой ошибки в журнале.
     """
     models: list[str] = []
-    # ocr3 — IR-модель под РФ/КЗ (OpenVINO, процессор). Показываем, только
+    # ocr3 — IR-модель под РФ/КЗ (OpenVINO). Показываем, только
     # когда веса на месте.
     ocr3_path = os.getenv("PLATE_OCR3_MODEL",
                           "/app/models/ocr3/saved_model.xml")
@@ -122,7 +122,7 @@ def available_plate_detectors() -> list[str]:
     """Модели поиска области номера, которые есть на диске.
 
     Расширение решает, каким рантаймом считать: .xml — OpenVINO
-    (только процессор), .pt — torch (может пойти на видеокарту).
+    (NPU, графика Intel или процессор), .pt — torch (может пойти на видеокарту).
     """
     default = "/app/models"
     found: list[str] = []
@@ -347,9 +347,13 @@ class PlateRecognizer:
     OCR_BUDGET_MS = 1000
 
     def __init__(self, region: str = "ru", device: str = "auto",
-                 ocr_engine: str = "", detector_model: str = ""):
+                 ocr_engine: str = "", detector_model: str = "",
+                 ov_device: str = "auto"):
         self.available = False
         self.region = region
+        # Отдельно от device: тот уже сведён к cuda или cpu, а OpenVINO
+        # работает с NPU и графикой Intel.
+        self.ov_device = ov_device
         # Устройство для нейросетевого OCR. Строка chosen на странице
         # настроек детекции: «auto» — модель сама решит, cpu — только
         # процессор. Значение влияет на fast-plate-ocr, где его можно
@@ -383,7 +387,7 @@ class PlateRecognizer:
         # Модель детектора области номера: выбор оператора (со страницы
         # «Детекция») важнее переменной окружения — так же, как устройства
         # вычислений. Расширение файла выбирает движок: .xml — OpenVINO
-        # (только CPU), .pt — Ultralytics/torch (может считать на видеокарте).
+        # (NPU, графика Intel или CPU), .pt — Ultralytics/torch (может считать на видеокарте).
         self.MODEL_PATH = (detector_model
                            or os.getenv("PLATE_DETECTOR_MODEL", self.MODEL_PATH))
         self.CROP_PAD = _env_float("PLATE_CROP_PAD", self.CROP_PAD)
@@ -625,10 +629,12 @@ class PlateRecognizer:
             if result is None:
                 result = self._read_text(crop, fmt)
             text, conf = result
-            if not text:
+            # После ocr3 tesseract не зовём: он в десятки раз медленнее и на
+            # таких кропах чаще ошибается, чем читает верно.
+            if not text and self.ocr_engine != "ocr3":
                 text, conf = self._read_text(crop, fmt)
-                if not text:
-                    continue
+            if not text:
+                continue
 
             # Проверка формата: отсекает OSD-меню, надписи и мусор OCR.
             if fmt is not None and not plate_format.matches_format(text, fmt):
@@ -1138,6 +1144,16 @@ class PlateRecognizer:
         """Выбран ли детектор области номера в OpenVINO IR."""
         return self.MODEL_PATH.lower().endswith(".xml")
 
+    def ov_state(self) -> dict[str, tuple[str, str]]:
+        """{стадия: (устройство, пояснение)} по уже загруженным моделям."""
+        out = {}
+        for stage, reader in (("детектор", self._ov), ("OCR", self._ocr3),
+                              ("mm2", self._mm2)):
+            net = getattr(reader, "net", None)
+            if net is not None:
+                out[stage] = (net.device, net.note)
+        return out
+
     def _ov_files_ready(self) -> bool:
         """Полный ли набор файлов IR-детектора: xml и парный bin.
 
@@ -1168,7 +1184,8 @@ class PlateRecognizer:
             if self._ov_files_ready():
                 try:
                     from plate_detector_ov import OvDetector
-                    self._ov = OvDetector(self.MODEL_PATH)
+                    self._ov = OvDetector(self.MODEL_PATH,
+                                          device=self.ov_device)
                     logger.info(
                         f"детектор номеров: IR-модель {self.MODEL_PATH}")
                 except Exception as e:
@@ -1374,7 +1391,8 @@ class PlateRecognizer:
                     model_path=self.OCR3_MODEL_PATH,
                     patterns_path=self.OCR3_PATTERNS_PATH,
                     user_regions=self.ocr3_regions,
-                    threshold=self.ocr3_threshold)
+                    threshold=self.ocr3_threshold,
+                    device=self.ov_device)
                 logger.info("OCR номеров: движок ocr3, шаблоны регионов: "
                             f"{self.ocr3_regions or 'нет'}")
             except Exception as e:
@@ -1460,7 +1478,8 @@ class PlateRecognizer:
                 self._mm2 = MakeModelReader(
                     model_path=self.MM2_MODEL_PATH,
                     ids_path=self.MM2_IDS_PATH,
-                    threshold=self.mm2_threshold)
+                    threshold=self.mm2_threshold,
+                    device=self.ov_device)
                 logger.info("атрибутика машин: движок mm2, порог "
                             f"{self.mm2_threshold}")
             except Exception as e:

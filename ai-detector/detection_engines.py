@@ -253,6 +253,8 @@ def resolve_device(requested: str, cuda_available: bool) -> tuple[str, Optional[
 
     if requested == "cpu":
         return "cpu", None
+    if requested == "igpu":
+        return "cpu", "встроенную графику Intel этот движок не поддерживает — считает на процессоре"
     if requested == "gpu":
         if cuda_available:
             return "cuda", None
