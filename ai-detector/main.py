@@ -2379,7 +2379,7 @@ async def main():
     # не удалось — нет драйвера, не хватило памяти, нет провайдера в образе.
     def send_report(plates):
         plates_dev, plates_model, plates_notes = plates
-        report_runtime(db_url, {
+        return report_runtime(db_url, {
             "cuda_available": cuda_ok,
             "cuda_name": cuda_name,
             "engines": {
@@ -2428,8 +2428,7 @@ async def main():
         sent = None
         while True:
             plates = plates_report()
-            if plates != sent:
-                await asyncio.to_thread(send_report, plates)
+            if plates != sent and await asyncio.to_thread(send_report, plates):
                 sent = plates
             await asyncio.sleep(15)
 

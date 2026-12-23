@@ -11,6 +11,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from detection_engines import (
+    report_runtime,
     EnginesSettings,
     apply_settings,
     onnx_device,
@@ -151,6 +152,14 @@ class TestApplySettings(unittest.TestCase):
         # Мусор в поле не должен ронять запуск: остаётся значение по умолчанию.
         s = apply_settings(self.base(), {"plates": {"confirm_frames": "abc"}})
         self.assertEqual(s.plates_confirm_frames, self.base().plates_confirm_frames)
+
+
+class TestReportRuntime(unittest.TestCase):
+    def test_result_tells_whether_written(self):
+        # По ответу отчёт отправляют повторно.
+        down = "postgresql://u@127.0.0.1:1/db?connect_timeout=2"
+        self.assertFalse(report_runtime(down, {}))
+        self.assertTrue(report_runtime("", {}))
 
 
 if __name__ == "__main__":

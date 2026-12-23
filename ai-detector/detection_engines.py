@@ -316,8 +316,8 @@ def cuda_info() -> tuple[bool, str]:
         return False, ""
 
 
-def report_runtime(db_url: str, status: dict) -> None:
-    """Пишет отчёт о состоянии движков в базу.
+def report_runtime(db_url: str, status: dict) -> bool:
+    """Пишет отчёт о состоянии движков в базу; False — запись не удалась.
 
     Отчёт читает страница настроек: без него настройка «видеокарта»
     выглядела бы исполненной и тогда, когда исполнить её не удалось.
@@ -325,7 +325,7 @@ def report_runtime(db_url: str, status: dict) -> None:
     отчёта не должно останавливать аналитику.
     """
     if not db_url:
-        return
+        return True
 
     import psycopg2  # noqa: PLC0415 — см. пояснение в load_engines
 
@@ -347,3 +347,5 @@ def report_runtime(db_url: str, status: dict) -> None:
                 )
     except Exception as exc:  # noqa: BLE001 — отчёт не критичен для работы
         logger.warning("не удалось записать отчёт о движках: %s", exc)
+        return False
+    return True
