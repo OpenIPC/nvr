@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 
 import numpy as np
 
@@ -17,6 +18,10 @@ logger = logging.getLogger("ai-detector.ov-device")
 
 # С запасом: на слабой встроенной графике сборка модели идёт десятки секунд.
 PROBE_TIMEOUT = 120
+
+# Дольше любого обычного вызова вместе с очередью: столько молчит только
+# зависший драйвер.
+INFER_TIMEOUT = 30
 
 # Размеры пакета на дискретной карте, от большего к меньшему.
 BATCHES = (4, 2, 1)
@@ -27,9 +32,29 @@ BATCHES = (4, 2, 1)
 _first_run_lock = threading.Lock()
 
 
-def _first_run(request) -> None:
+# Зависшее держим до конца процесса: освобождение ждало бы драйвер.
+_hung = []
+
+
+def _infer(request, batch):
+    return request.infer(batch)
+
+
+def _timed_infer(request, batch):
+    request.start_async(batch)
+    if not request.wait_for(int(INFER_TIMEOUT * 1000)):
+        _hung.append(request)
+        raise _no_answer()
+    return request.results
+
+
+def _no_answer() -> TimeoutError:
+    return TimeoutError(f"нет ответа за {INFER_TIMEOUT} с")
+
+
+def _first_run(request, infer) -> None:
     with _first_run_lock:
-        request.infer(np.zeros(request.get_input_tensor().shape, np.float32))
+        infer(request, np.zeros(request.get_input_tensor().shape, np.float32))
 
 
 def _is_discrete(core, device: str) -> bool:
@@ -107,7 +132,10 @@ class Card:
         with self._ready:
             self._jobs.append(job)
             self._ready.notify()
-        return job[2].result()
+        try:
+            return job[2].result(INFER_TIMEOUT)
+        except FutureTimeout:
+            raise _no_answer() from None
 
     def _take(self) -> list:
         with self._ready:
@@ -182,13 +210,17 @@ class Net:
     def _compile(self, device: str) -> None:
         if _is_discrete(self._core, device):
             requests = {}
-            with CARD.lock:
+            if not CARD.lock.acquire(timeout=INFER_TIMEOUT):
+                raise _no_answer()
+            try:
                 for size in BATCHES:
                     model = self._model if size == 1 else with_batch(self._model, size)
                     if model is not None:
                         net = self._core.compile_model(model, device)
                         requests[size] = net.create_infer_request()
-                        _first_run(requests[size])
+                        _first_run(requests[size], _timed_infer)
+            finally:
+                CARD.lock.release()
             self.outputs = net.outputs
             self.device = device
             self._run = functools.partial(CARD.infer, requests)
@@ -196,21 +228,25 @@ class Net:
         # На видеокарте THROUGHPUT включает сбор пакета с ожиданием до секунды.
         hint = "LATENCY" if device.startswith("GPU") else "THROUGHPUT"
         net = self._core.compile_model(self._model, device, {"PERFORMANCE_HINT": hint})
+        # У процессора предела нет: уходить с него некуда.
+        infer = _infer if device == "CPU" else _timed_infer
         pool = queue.SimpleQueue()
         # Не меньше двух: второй запрос ждёт в очереди устройства, и оно не простаивает.
         for _ in range(max(2, net.get_property("OPTIMAL_NUMBER_OF_INFER_REQUESTS"))):
             request = net.create_infer_request()
-            _first_run(request)
+            _first_run(request, infer)
             pool.put(request)
         self.outputs = net.outputs
         self.device = device
-        self._run = functools.partial(self._infer, pool)
+        self._run = functools.partial(self._from_pool, pool, infer)
 
     def __call__(self, batch):
         run = self._run
         try:
             return run(batch)
         except Exception as e:
+            if isinstance(e, TimeoutError):
+                _hung.append(run)
             with self._lock:
                 # Сеть мог сменить другой поток, отказавший раньше.
                 if self._run is run:
@@ -222,16 +258,19 @@ class Net:
             return self._run(batch)
 
     @staticmethod
-    def _infer(pool, batch):
-        request = pool.get()
+    def _from_pool(pool, infer, batch):
         try:
-            return request.infer(batch)
+            request = pool.get(timeout=None if infer is _infer else INFER_TIMEOUT)
+        except queue.Empty:
+            raise _no_answer() from None
+        try:
+            return infer(request, batch)
         finally:
             pool.put(request)
 
 
 def load(model_path: str, requested: str = "auto", prepare=None) -> Net:
-    """Собирает модель на первом устройстве, которое прошло пробу.
+    """Собирает модель на первом устройстве, которое прошло пробу и сборку.
 
     prepare — правка графа до сборки.
     """
@@ -250,13 +289,16 @@ def load(model_path: str, requested: str = "auto", prepare=None) -> Net:
     for device in queue[:-1]:
         reason = probe(model, device)
         if not reason:
-            break
+            try:
+                net = Net(core, model, device, "; ".join(notes))
+                logger.info(f"{name}: считаю на {device}")
+                return net
+            except Exception as e:
+                reason = _last_line(e)
         notes.append(f"{device} не подошёл: {reason}")
         logger.warning(f"{name}: {notes[-1]}")
-    else:
-        device = "CPU"
-    logger.info(f"{name}: считаю на {device}")
-    return Net(core, model, device, "; ".join(notes))
+    logger.info(f"{name}: считаю на CPU")
+    return Net(core, model, "CPU", "; ".join(notes))
 
 
 if __name__ == "__main__":

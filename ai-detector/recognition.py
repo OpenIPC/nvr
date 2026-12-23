@@ -307,6 +307,10 @@ class PlateRecognizer:
     Такой подход дешевле и не требует ещё одной модели в образе.
     """
 
+    # Кто сейчас грузит модель, см. _load_once.
+    _loading = {"_ov": threading.Lock(), "_ocr3": threading.Lock(),
+                "_mm2": threading.Lock()}
+
     # Сколько распознаваний Tesseract разрешено выполнять одновременно.
     #
     # Раньше вызовы шли строго по одному под общей блокировкой, и на потоке
@@ -1167,6 +1171,42 @@ class PlateRecognizer:
             return True
         return files_complete(self.MODEL_PATH)
 
+    def _load_once(self, attr: str, load):
+        """Модель из attr; если её нет — грузит не чаще раза в минуту.
+
+        Загрузка с пробой ускорителя бывает дольше минуты, поэтому грузит
+        один поток, остальные пока идут запасным путём, а минута до
+        повтора идёт от конца попытки.
+        """
+        lock = self._loading[attr]
+        if getattr(self, attr) is None and lock.acquire(blocking=False):
+            try:
+                if getattr(self, attr) is None and \
+                        time.monotonic() - getattr(self, f"{attr}_tried_at") > 60:
+                    try:
+                        load()
+                    finally:
+                        setattr(self, f"{attr}_tried_at", time.monotonic())
+            finally:
+                lock.release()
+        return getattr(self, attr)
+
+    def _load_ov(self) -> None:
+        if self._ov_files_ready():
+            try:
+                from plate_detector_ov import OvDetector
+                self._ov = OvDetector(self.MODEL_PATH,
+                                      device=self.ov_device)
+                logger.info(
+                    f"детектор номеров: IR-модель {self.MODEL_PATH}")
+            except Exception as e:
+                logger.warning(
+                    f"не удалось загрузить IR-детектор номеров: {e}")
+        else:
+            # Файлы докачивает фоновый поток: минуты молчания в
+            # журнале лучше, чем поминутное «не найден».
+            logger.debug("файлы IR-детектора номеров неполные")
+
     def _ov_detections(
             self, img: np.ndarray
     ) -> list[tuple[tuple[int, int, int, int], float, int]] | None:
@@ -1179,23 +1219,7 @@ class PlateRecognizer:
         YOLOv8 машин) обязаны включаться. Пустой список — честный
         «чистый ноль» работающей модели.
         """
-        if self._ov is None and time.monotonic() - self._ov_tried_at > 60:
-            self._ov_tried_at = time.monotonic()
-            if self._ov_files_ready():
-                try:
-                    from plate_detector_ov import OvDetector
-                    self._ov = OvDetector(self.MODEL_PATH,
-                                          device=self.ov_device)
-                    logger.info(
-                        f"детектор номеров: IR-модель {self.MODEL_PATH}")
-                except Exception as e:
-                    logger.warning(
-                        f"не удалось загрузить IR-детектор номеров: {e}")
-            else:
-                # Файлы докачивает фоновый поток: минуты молчания в
-                # журнале лучше, чем поминутное «не найден».
-                logger.debug("файлы IR-детектора номеров неполные")
-        if self._ov is None:
+        if self._load_once("_ov", self._load_ov) is None:
             return None
         try:
             return self._ov.detect(img)
@@ -1374,6 +1398,30 @@ class PlateRecognizer:
         return files_complete(self.OCR3_MODEL_PATH,
                               self.OCR3_PATTERNS_PATH)
 
+    def _load_ocr3(self) -> None:
+        try:
+            from plate_ocr3 import Ocr3Reader
+            self._ocr3 = Ocr3Reader(
+                model_path=self.OCR3_MODEL_PATH,
+                patterns_path=self.OCR3_PATTERNS_PATH,
+                user_regions=self.ocr3_regions,
+                threshold=self.ocr3_threshold,
+                device=self.ov_device)
+            logger.info("OCR номеров: движок ocr3, шаблоны регионов: "
+                        f"{self.ocr3_regions or 'нет'}")
+        except Exception as e:
+            # Отключение до перезапуска — только для ошибки, которая
+            # не самоисправится: полный набор файлов есть, но не
+            # грузится, или файлов нет и качать их неоткуда.
+            # Незавершённая закачка — другой случай: xml без парного
+            # набора значит «качается», докачку донесёт фоновый
+            # поток, и через минуту пробуем снова.
+            if self._ocr3_files_present() or \
+                    not os.getenv("PLATE_OCR3_MODEL_URL"):
+                self._ocr3_disabled = True
+                logger.warning(
+                    f"OCR3 не загрузился, остаёмся на tesseract: {e}")
+
     def _ocr3_read_text(self, crop: np.ndarray,
                         fmt: PlateFormat | None) -> tuple[str, float] | None:
         """Читает номер моделью OCR3.
@@ -1383,31 +1431,8 @@ class PlateRecognizer:
         """
         if self._ocr3_disabled:
             return None
-        if self._ocr3 is None and time.monotonic() - self._ocr3_tried_at > 60:
-            self._ocr3_tried_at = time.monotonic()
-            try:
-                from plate_ocr3 import Ocr3Reader
-                self._ocr3 = Ocr3Reader(
-                    model_path=self.OCR3_MODEL_PATH,
-                    patterns_path=self.OCR3_PATTERNS_PATH,
-                    user_regions=self.ocr3_regions,
-                    threshold=self.ocr3_threshold,
-                    device=self.ov_device)
-                logger.info("OCR номеров: движок ocr3, шаблоны регионов: "
-                            f"{self.ocr3_regions or 'нет'}")
-            except Exception as e:
-                # Отключение до перезапуска — только для ошибки, которая
-                # не самоисправится: полный набор файлов есть, но не
-                # грузится, или файлов нет и качать их неоткуда.
-                # Незавершённая закачка — другой случай: xml без парного
-                # набора значит «качается», докачку донесёт фоновый
-                # поток, и через минуту пробуем снова.
-                if self._ocr3_files_present() or \
-                        not os.getenv("PLATE_OCR3_MODEL_URL"):
-                    self._ocr3_disabled = True
-                    logger.warning(
-                        f"OCR3 не загрузился, остаёмся на tesseract: {e}")
-                return None
+        if self._load_once("_ocr3", self._load_ocr3) is None:
+            return None
         try:
             def camera_ok(text: str) -> bool:
                 # Правила камеры перебирают кандидаты вместе с
@@ -1441,6 +1466,27 @@ class PlateRecognizer:
             return True
         return files_complete(self.MM2_MODEL_PATH, self.MM2_IDS_PATH)
 
+    def _load_mm2(self) -> None:
+        try:
+            from vehicle_make import MakeModelReader
+            self._mm2 = MakeModelReader(
+                model_path=self.MM2_MODEL_PATH,
+                ids_path=self.MM2_IDS_PATH,
+                threshold=self.mm2_threshold,
+                device=self.ov_device)
+            logger.info("атрибутика машин: движок mm2, порог "
+                        f"{self.mm2_threshold}")
+        except Exception as e:
+            # Попытка стартовала при полном наборе; за её время
+            # набор мог смениться (файлы перезаписываются).
+            # Повторная проверка отключает движок, только когда
+            # провал стабилен и самоисправления ждать неоткуда.
+            if self._mm2_files_present() or \
+                    not os.getenv("PLATE_MM2_MODEL_URL"):
+                self._mm2_disabled = True
+                logger.warning(
+                    f"mm2 не загрузился, атрибутика машин отключена: {e}")
+
     def _read_vehicle(self, crop: np.ndarray) -> "VehicleAttrs | None":
         """Атрибутика машины по кропу движком mm2, или None.
 
@@ -1470,28 +1516,7 @@ class PlateRecognizer:
                         "mm2: файлы неполные, а PLATE_MM2_MODEL_URL не "
                         "задан — атрибутика машин отключена до перезапуска")
                 return None
-            if time.monotonic() - self._mm2_tried_at < 60:
-                return None
-            self._mm2_tried_at = time.monotonic()
-            try:
-                from vehicle_make import MakeModelReader
-                self._mm2 = MakeModelReader(
-                    model_path=self.MM2_MODEL_PATH,
-                    ids_path=self.MM2_IDS_PATH,
-                    threshold=self.mm2_threshold,
-                    device=self.ov_device)
-                logger.info("атрибутика машин: движок mm2, порог "
-                            f"{self.mm2_threshold}")
-            except Exception as e:
-                # Попытка стартовала при полном наборе; за её время
-                # набор мог смениться (файлы перезаписываются).
-                # Повторная проверка отключает движок, только когда
-                # провал стабилен и самоисправления ждать неоткуда.
-                if self._mm2_files_present() or \
-                        not os.getenv("PLATE_MM2_MODEL_URL"):
-                    self._mm2_disabled = True
-                    logger.warning(
-                        f"mm2 не загрузился, атрибутика машин отключена: {e}")
+            if self._load_once("_mm2", self._load_mm2) is None:
                 return None
         try:
             return self._mm2.read(crop)

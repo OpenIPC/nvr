@@ -60,6 +60,21 @@ if ov is not None:
         ov_device.probe, ov_device.candidates = real
         check("негодные устройства пропущены, причины записаны",
               net.device == "CPU" and "NPU" in net.note and "GPU" in net.note, net.note)
+
+        # Проба прошла, а сборка падает: такого устройства здесь нет.
+        real = ov_device.probe, ov_device.candidates
+        ov_device.probe = lambda model, device: ""
+        ov_device.candidates = lambda core, requested: ["NOPE", "CPU"]
+        try:
+            built = ov_device.load(path)
+            check("сбой сборки после пробы: следующее устройство, причина записана",
+                  built.device == "CPU" and "NOPE не подошёл" in built.note
+                  and built(ones)[0][0, 0] == 2, built.note)
+        except Exception as e:
+            check("сбой сборки после пробы: следующее устройство, причина записана",
+                  False, str(e)[:80])
+        ov_device.probe, ov_device.candidates = real
+
         check("пакет закреплён", net._model.input(0).shape[0] == 1)
 
         class Lost:
@@ -71,7 +86,7 @@ if ov is not None:
             pool = queue.SimpleQueue()
             for _ in range(4):
                 pool.put(Lost())
-            net.device, net._run = device, functools.partial(net._infer, pool)
+            net.device, net._run = device, functools.partial(net._from_pool, pool, ov_device._infer)
 
         batches = [np.full((1, 4), i, np.float32) for i in range(40)]
         with ThreadPoolExecutor(8) as pool:
@@ -94,7 +109,7 @@ if ov is not None:
         meeting = queue.SimpleQueue()
         meeting.put(Meet())
         meeting.put(Meet())
-        net._run = functools.partial(net._infer, meeting)
+        net._run = functools.partial(net._from_pool, meeting, ov_device._infer)
         with ThreadPoolExecutor(2) as pool:
             check("два вызова считаются одновременно",
                   len(list(pool.map(net, [ones, ones]))) == 2)
@@ -135,6 +150,35 @@ if ov is not None:
             check("отказ карты: кадры досчитаны на процессоре",
                   [r[0][0, 0] for r in pool.map(net, batches)] == want
                   and net.device == "CPU")
+
+        class Silent:
+            """Драйвер, который не отвечает, пока не отпустят."""
+            released = threading.Event()
+
+            def start_async(self, batch):
+                pass
+
+            def wait_for(self, ms):
+                return self.released.wait(ms / 1000)
+
+            def infer(self, batch):
+                self.released.wait(20)
+
+        ov_device.INFER_TIMEOUT = 0.5
+        silent = queue.SimpleQueue()
+        silent.put(Silent())
+        for device, run in (
+                ("NPU", functools.partial(net._from_pool, silent, ov_device._timed_infer)),
+                ("GPU.1", functools.partial(ov_device.CARD.infer, {1: Silent()}))):
+            net.device, net._run = device, run
+            started = time.monotonic()
+            with ThreadPoolExecutor(8) as pool:
+                got = [r[0][0, 0] for r in pool.map(net, batches)]
+            check(f"{device} завис: все кадры досчитаны на процессоре",
+                  got == want and net.device == "CPU" and "нет ответа" in net.note
+                  and time.monotonic() - started < 10, net.note)
+        Silent.released.set()
+        ov_device.INFER_TIMEOUT = 30
 
         # Как в yolox: пакет зашит в Reshape.
         x = ops.parameter([1, 2, 3], np.float32)

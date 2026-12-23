@@ -569,6 +569,7 @@ def recognizer_stub():
     rec.mm2_threshold = 0.5
     rec.MM2_MODEL_PATH = os.path.join(work, "saved_model.xml")
     rec.MM2_IDS_PATH = os.path.join(work, "model_ids.json")
+    rec.ov_device = "cpu"
     rec._mm2 = None
     rec._mm2_tried_at = 0.0
     rec._mm2_disabled = False
