@@ -1445,7 +1445,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// шлюз, OpenCode). Права проверяет каждый инструмент сам:
 			// middleware видит только путь /mcp и имён инструментов не
 			// знает, а инструменты переиспользуют те же обработчики.
-			r.Handle("/mcp", agentmcp.Handler(agentmcp.Options{
+			// Preview подключается только при живом сервисе: nil-указатель
+			// в интерфейсе выглядел бы подключённым (Preview != nil), а
+			// вызов падал бы уже внутри инструмента на пустом сервисе.
+			mcpOpts := agentmcp.Options{
 				CamerasList:     cameraH.List,
 				EventsList:      eventH.List,
 				FacesList:       recogH.ListFaces,
@@ -1463,7 +1466,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 				TokenAuth:       tokenAuth,
 				PublicURL:       cfg.PublicURL,
 				CameraMCP:       cfg.CameraMCPSvc,
-			}))
+			}
+			if cfg.PreviewSvc != nil {
+				mcpOpts.Preview = cfg.PreviewSvc
+			}
+			r.Handle("/mcp", agentmcp.Handler(mcpOpts))
 		})
 	})
 
