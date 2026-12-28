@@ -47,6 +47,33 @@ export default {
   noRightsHint:
     '이 계정에는 이 작업을 할 권한이 없습니다. 서버 관리자에게 문의하십시오.',
 
+  cameraMcpPanel: {
+    title: 'AI 어시스턴트용 MCP',
+    hint:
+      '펌웨어에 내장된 MCP 서버: 어시스턴트가 카메라로 보고 카메라가 인식한 객체를 받으며, PTZ 헤드가 있는 카메라에서는 회전과 추적을 요청할 수 있습니다. 화면은 어시스턴트를 운영하는 곳으로 전송되므로 신중하게 켜십시오.',
+    loading: '카메라의 MCP를 확인하는 중…',
+    loadFailed: 'MCP 상태를 가져오지 못했습니다',
+    unsupported:
+      '이 펌웨어는 MCP를 모릅니다: NPU가 있는 ultimate 이미지와 최신 빌드가 필요합니다 — “펌웨어” 탭에서 업데이트하십시오.',
+    stateLabel: '카메라',
+    enabledOn: '켜짐',
+    enabledOff: '꺼짐',
+    tokenLabel: '토큰',
+    tokenOk: '발급됨, 카메라가 수락함',
+    tokenMissing: '발급되지 않음',
+    tokenInvalid: '카메라가 수락하지 않음 — MCP를 다시 켜십시오',
+    tools: '카메라가 할 수 있는 것',
+    url: '카메라 MCP 주소',
+    urlHint: '외부 어시스턴트는 우리 MCP 서버(/mcp)를 통해 같은 도구를 받습니다: 카메라 토큰은 필요 없습니다.',
+    enable: 'MCP 켜기',
+    disable: '끄기',
+    refresh: '새로고침',
+    enabledToast: 'MCP를 켰습니다: 토큰이 발급되어 저장되었습니다',
+    disabledToast: 'MCP를 껐습니다, 토큰이 취소되었습니다',
+    enableFailed: 'MCP를 켜지 못했습니다',
+    disableFailed: 'MCP를 끄지 못했습니다',
+  },
+
   cameraEventsPanel: {
     title: '카메라 자체 이벤트',
     hint: '카메라는 자체적으로 감지한 움직임, 사람, 차량을 보낼 수 있습니다. 더 빠르고 저렴하지만 서버 감지를 대체하지는 않습니다. 카메라와 서버 감지기는 독립적으로 동작하며 중복 이벤트는 합쳐집니다.',
@@ -681,6 +708,7 @@ export default {
     title: '카메라 "{{camera}}"에게 묻기',
     hint: '질문은 이 카메라에 한정됩니다. 이름을 말할 필요가 없습니다. 결과는 스냅샷이나 영상으로 제공됩니다.',
     placeholder: '예: 지난 한 시간 동안 무슨 일이 있었나',
+    quick_now: '지금',
     quick_hour: '지난 한 시간',
     quick_car: '마지막 자동차',
     quick_person: '누가 왔나',

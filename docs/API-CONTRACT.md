@@ -189,6 +189,45 @@ Majestic `fps: 0` означает «как у сенсора», а камеры
 * Если поток не опрошен (камера недоступна), `ok: false`, а причина —
   в `detail` (`timeout`, `no_video`, `unreachable`, …).
 
+### MCP камеры OpenIPC
+
+```http
+GET    /api/v1/cameras/{id}/mcp          # состояние MCP на камере
+POST   /api/v1/cameras/{id}/mcp/enable   # включить MCP и выпустить токен
+DELETE /api/v1/cameras/{id}/mcp          # выключить MCP и отозвать токен
+```
+
+Права: `GET` — `cameras.view`, изменения — `cameras.manage`, плюс доступ к
+самой камере. Ответ — состояние:
+
+```json
+{
+  "supported": true,
+  "enabled": true,
+  "has_token": true,
+  "token_valid": true,
+  "url": "http://192.168.1.106/mcp",
+  "tools": [{"name": "see", "description": "…"}]
+}
+```
+
+* `supported` — прошивка камеры знает MCP (в конфигурации есть `mcp`);
+  `enabled` — `mcp.enabled` на камере.
+* `has_token` — токен выпущен нами и сохранён в `cameras.settings.mcp_token`;
+  `token_valid` — камера его принимает (проверено `tools/list`).
+* Токен наружу не отдаётся: в `GET /api/v1/cameras` и `GET /api/v1/cameras/{id}`
+  вместо него `settings.has_mcp_token: true`.
+* `url` — адрес MCP камеры; `tools` — что камера предлагает сейчас (`see`,
+  `wait_for_event`, `status`; на камерах с шаговой PTZ-головой ещё `look`,
+  `look_at`, `follow`, `stop`). `error` — почему не удалось прочитать
+  состояние или проверить токен.
+
+Наш MCP-сервер (`POST /api/v1/mcp`, аутентификация — сессия или ключ доступа
+`nvr_…`) отдаёт инструменты камеры с префиксом `camera_`:
+`camera_see`, `camera_status`, `camera_wait_for_event` (право `cameras.view`),
+`camera_look`, `camera_look_at`, `camera_follow`, `camera_stop` (право
+`ptz.control`). Подробности — [docs/CAMERA-MCP.md](CAMERA-MCP.md).
+
 ### Состояние
 
 ```http

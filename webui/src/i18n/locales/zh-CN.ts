@@ -42,6 +42,33 @@ export default {
 
   noRightsHint: '您的账户没有执行此操作的权限。请联系服务器管理员。',
 
+  cameraMcpPanel: {
+    title: '供 AI 助手使用的 MCP',
+    hint:
+      '固件内置的 MCP 服务器：助手可透过相机查看并获取相机识别的物体，带 PTZ 云台的相机还可转动和跟踪。画面会发送给运行助手的一方，请谨慎开启。',
+    loading: '正在检查相机上的 MCP…',
+    loadFailed: '无法获取 MCP 状态',
+    unsupported:
+      '该固件不支持 MCP：需要带 NPU 的 ultimate 镜像和较新的构建 — 请在“固件”页更新固件。',
+    stateLabel: '相机端',
+    enabledOn: '已开启',
+    enabledOff: '已关闭',
+    tokenLabel: '令牌',
+    tokenOk: '已签发，相机已接受',
+    tokenMissing: '未签发',
+    tokenInvalid: '相机未接受 — 请重新开启 MCP',
+    tools: '相机能做什么',
+    url: '相机 MCP 地址',
+    urlHint: '外部助手通过我们的 MCP 服务器 (/mcp) 获得同样的工具，无需相机令牌。',
+    enable: '开启 MCP',
+    disable: '关闭',
+    refresh: '刷新',
+    enabledToast: 'MCP 已开启：令牌已签发并保存',
+    disabledToast: 'MCP 已关闭，令牌已吊销',
+    enableFailed: '无法开启 MCP',
+    disableFailed: '无法关闭 MCP',
+  },
+
   cameraEventsPanel: {
     title: '摄像机自身事件',
     hint: '摄像机可以上报自己检测到的运动、人员、车辆。这更快、更省资源，但不替代服务器检测——摄像机和本服务器的检测独立运行，重复事件会合并。',
@@ -669,6 +696,7 @@ export default {
     title: '询问摄像机“{{camera}}”',
     hint: '问题限定在此摄像机，无需说出名称。结果会附带截图或视频。',
     placeholder: '例如：最近一小时发生了什么',
+    quick_now: '现在',
     quick_hour: '最近一小时',
     quick_car: '最后一辆车',
     quick_person: '谁来过',

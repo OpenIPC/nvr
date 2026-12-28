@@ -227,6 +227,31 @@ export interface CameraSIPStatus {
   error?: string
 }
 
+/** Инструмент MCP-сервера камеры OpenIPC. */
+export interface CameraMcpTool {
+  name: string
+  description?: string
+  input_schema?: unknown
+}
+
+/** Состояние MCP на камере и у сервера. */
+export interface CameraMcpState {
+  /** Прошивка знает MCP (в конфигурации камеры есть раздел mcp). */
+  supported: boolean
+  /** mcp.enabled на камере. */
+  enabled: boolean
+  /** Токен выпущен нами и сохранён в настройках камеры. */
+  has_token: boolean
+  /** Сохранённый токен камера принимает. */
+  token_valid: boolean
+  /** Адрес MCP камеры — для подключения ассистента напрямую. */
+  url?: string
+  /** Что камера умеет: see и status есть у всех, look/look_at/follow/stop —
+   *  только у камер с моторизованной шаговой головой. */
+  tools?: CameraMcpTool[]
+  error?: string
+}
+
 export interface NTPStatus {
   /** Серверы времени в порядке предпочтения, как они прописаны на камере. */
   configured: string[]
@@ -1982,6 +2007,11 @@ export const camerasAPI = {
   // Перевести камеру на наш SIP-сервер: завести линию, прописать реквизиты
   // в камеру и перезапустить стример.
   enableSip: (id: string) => api.post<CameraSIPStatus>(`/cameras/${id}/sip/enable`, {}),
+  // MCP камеры OpenIPC: состояние, включение (выпуск токена) и выключение
+  // (отзыв токена). Токен наружу не отдаётся.
+  getCameraMcp: (id: string) => api.get<CameraMcpState>(`/cameras/${id}/mcp`),
+  enableCameraMcp: (id: string) => api.post<CameraMcpState>(`/cameras/${id}/mcp/enable`, {}),
+  disableCameraMcp: (id: string) => api.delete<CameraMcpState>(`/cameras/${id}/mcp`),
   // Перевод камеры на наш сервер времени. Без списка серверов
   // применяются значения по умолчанию — так оператору не нужно вводить
   // их руками для каждой камеры.
@@ -4769,6 +4799,13 @@ export interface AssistantMedia {
   /** По этим идентификаторам файл запрашивается отдельно. */
   recording_id?: string
   event_id?: string
+  /**
+   * Живой кадр с камеры («посмотри, что сейчас») в base64.
+   *
+   * У него нет ни события, ни записи, а кадр нужен именно тот, который
+   * описал помощник; отдельный запрос за файлом показал бы уже другой кадр.
+   */
+  image_base64?: string
 }
 
 /** Ответ помощника: текст и, если нашлось событие, файл. */
