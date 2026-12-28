@@ -3794,6 +3794,11 @@ export interface KnownPlate {
   enabled: boolean
   created_at: string
   updated_at: string
+  // Пользователь сервера, которому принадлежит машина: связь ведётся в
+  // справочнике номеров, по ней сценарий понимает «приехал пользователь
+  // Катя». Пусто — номер к учётной записи не привязан.
+  user_id?: string | null
+  user_name?: string
 }
 
 export interface FaceRecognitionSettings {
@@ -3889,9 +3894,9 @@ export const facesAPI = {
 
 export const platesAPI = {
   list: (all = false) => api.get<{ plates: KnownPlate[]; total: number }>('/plates', { params: { all } }),
-  create: (data: { plate: string; owner?: string; note?: string; is_blocked?: boolean; photo_base64?: string }) =>
+  create: (data: { plate: string; owner?: string; note?: string; is_blocked?: boolean; photo_base64?: string; user_id?: string }) =>
     api.post<KnownPlate>('/plates', data),
-  update: (id: string, data: Partial<{ plate: string; owner: string; note: string; is_blocked: boolean; enabled: boolean }>) =>
+  update: (id: string, data: Partial<{ plate: string; owner: string; note: string; is_blocked: boolean; enabled: boolean; user_id: string }>) =>
     api.patch<KnownPlate>(`/plates/${id}`, data),
   delete: (id: string) => api.delete(`/plates/${id}`),
   /** Объединить дубли: события переезжают на основную запись, дубли удаляются. */
@@ -4938,6 +4943,11 @@ export interface SecurityRule {
   camera_ids: string[]
   // Цвет объекта из детекции (white, black, grey, silver, …): пусто — любой.
   colors: string[]
+  // Направление пересечения линии камеры: forward, backward. Пусто — любое.
+  directions: string[]
+  // Пользователи сервера, к которым привязан номер в справочнике; пусто —
+  // любой.
+  user_ids: string[]
   // Дни недели сценария, 0 = воскресенье … 6 = суббота. Пусто — все дни.
   weekdays: number[]
   // Окно суток «HH:MM»; пусто — круглосуточно.
@@ -4974,11 +4984,21 @@ export interface SecurityRule {
   cooldown_sec: number
   active: boolean
   created_at: string
+  // Статистика срабатываний: считает сервер, а не интерфейс. Нужна, чтобы
+  // отличить «сценарий не срабатывает, потому что нет таких машин» от
+  // «сценарий не срабатывает, потому что условие задано с ошибкой».
+  // Необязательные: их не нужно отправлять при сохранении.
+  triggered_count?: number
+  last_triggered_at?: string
+  // Камера и что распознали при последнем срабатывании.
+  last_trigger_detail?: string
 }
 
 export const securityRulesAPI = {
   list: () => api.get<{ rules: SecurityRule[] }>('/security/rules'),
-  save: (id: string, rule: Omit<SecurityRule, 'id' | 'created_at'>) =>
+  // Статистику срабатываний при сохранении не отправляем: её ведёт сервер,
+  // и присланное из интерфейса старое число затёрло бы свежее.
+  save: (id: string, rule: Omit<SecurityRule, 'id' | 'created_at' | 'triggered_count' | 'last_triggered_at' | 'last_trigger_detail'>) =>
     api.put<SecurityRule>(`/security/rules/${id}`, rule),
   remove: (id: string) => api.delete(`/security/rules/${id}`),
 }
