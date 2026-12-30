@@ -145,7 +145,7 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 	rows, err := e.db.Query(ctx, `
 		SELECT id, name, mode_codes, zone_ids, source, object_classes,
 		       match_types, plate_patterns, plate_cooldown_sec, any_mode,
-		       camera_ids, colors, directions, user_ids, weekdays, time_from, time_to,
+		       camera_ids, colors, directions, user_ids, face_ids, weekdays, time_from, time_to,
 		       actions, cooldown_sec, active, created_at,
 		       triggered_count, last_triggered_at, last_trigger_detail
 		FROM security_rules ORDER BY active DESC, name`)
@@ -161,7 +161,7 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 		if err := rows.Scan(&r.ID, &r.Name, &r.ModeCodes, &r.ZoneIDs, &r.Source,
 			&r.ObjectClasses, &r.MatchTypes, &r.PlatePatterns, &r.PlateCooldownSec,
 			&r.AnyMode, &r.CameraIDs, &r.Colors, &r.Directions, &r.UserIDs,
-			&r.Weekdays, &r.TimeFrom, &r.TimeTo,
+			&r.FaceIDs, &r.Weekdays, &r.TimeFrom, &r.TimeTo,
 			&actionsRaw, &r.CooldownSec,
 			&r.Active, &r.CreatedAt,
 			&r.TriggeredCount, &r.LastTriggeredAt, &r.LastTriggerDetail); err != nil {
@@ -198,6 +198,9 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 		}
 		if r.UserIDs == nil {
 			r.UserIDs = []uuid.UUID{}
+		}
+		if r.FaceIDs == nil {
+			r.FaceIDs = []uuid.UUID{}
 		}
 		if r.Weekdays == nil {
 			r.Weekdays = []int{}
@@ -266,6 +269,7 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 	if rule.UserIDs == nil {
 		rule.UserIDs = []uuid.UUID{}
 	}
+	rule.FaceIDs = normalizeUUIDs(rule.FaceIDs)
 	days := make([]int, 0, len(rule.Weekdays))
 	for _, d := range rule.Weekdays {
 		if d >= 0 && d <= 6 && !containsInt(days, d) {
@@ -293,6 +297,9 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 	if err := validateRuleActions(rule.Actions); err != nil {
 		return domain.SecurityRule{}, err
 	}
+	if err := normalizeNotifyAction(rule.Actions.Notify); err != nil {
+		return domain.SecurityRule{}, err
+	}
 
 	actions, err := json.Marshal(rule.Actions)
 	if err != nil {
@@ -305,16 +312,16 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 				(name, mode_codes, zone_ids, source, object_classes, match_types,
 				 plate_patterns, plate_cooldown_sec, any_mode,
 				 camera_ids, colors, weekdays, time_from, time_to,
-				 actions, cooldown_sec, active, directions, user_ids)
+				 actions, cooldown_sec, active, directions, user_ids, face_ids)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-			        $15::jsonb, $16, $17, $18, $19)
+			        $15::jsonb, $16, $17, $18, $19, $20)
 			RETURNING id, created_at`,
 			rule.Name, rule.ModeCodes, rule.ZoneIDs, rule.Source,
 			rule.ObjectClasses, rule.MatchTypes, rule.PlatePatterns,
 			rule.PlateCooldownSec, rule.AnyMode,
 			rule.CameraIDs, rule.Colors, rule.Weekdays, rule.TimeFrom, rule.TimeTo,
 			actions, rule.CooldownSec, rule.Active,
-			rule.Directions, rule.UserIDs).Scan(&rule.ID, &rule.CreatedAt)
+			rule.Directions, rule.UserIDs, rule.FaceIDs).Scan(&rule.ID, &rule.CreatedAt)
 		if err != nil {
 			return domain.SecurityRule{}, err
 		}
@@ -327,14 +334,14 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			    camera_ids = $11, colors = $12, weekdays = $13,
 			    time_from = $14, time_to = $15,
 			    actions = $16::jsonb, cooldown_sec = $17, active = $18,
-			    directions = $19, user_ids = $20
+			    directions = $19, user_ids = $20, face_ids = $21
 			WHERE id = $1`,
 			id, rule.Name, rule.ModeCodes, rule.ZoneIDs, rule.Source,
 			rule.ObjectClasses, rule.MatchTypes, rule.PlatePatterns,
 			rule.PlateCooldownSec, rule.AnyMode,
 			rule.CameraIDs, rule.Colors, rule.Weekdays, rule.TimeFrom, rule.TimeTo,
 			actions, rule.CooldownSec, rule.Active,
-			rule.Directions, rule.UserIDs)
+			rule.Directions, rule.UserIDs, rule.FaceIDs)
 		if err != nil {
 			return domain.SecurityRule{}, err
 		}
@@ -360,6 +367,88 @@ func normalizeDirections(items []string) []string {
 		}
 	}
 	return out
+}
+
+// normalizeUUIDs убирает повторы и пустые значения из списка ссылок.
+//
+// Идентификатор в условии не влияет на работу дважды, а мусор и нулевой
+// uuid только удлиняют правило в базе. Пустой список — условие не задано.
+func normalizeUUIDs(items []uuid.UUID) []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(items))
+	for _, id := range items {
+		if id == uuid.Nil {
+			continue
+		}
+		found := false
+		for _, have := range out {
+			if have == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// rulePlaceholders — значения подстановок для фразы и текста уведомления.
+//
+// Общие для озвучки и уведомления: оператор пишет «{name|гость} у ворот» и
+// ждёт имени в обоих местах, а расхождение наборов было бы загадкой.
+func rulePlaceholders(ev ruleEvent) map[string]string {
+	card := ""
+	if ev.ACS != nil {
+		card = ev.ACS.CardNumber
+	}
+	return map[string]string{
+		"camera": ev.CameraName,
+		"object": ev.ObjectClass,
+		"name":   ev.MatchedName,
+		"user":   ev.MatchedUserName,
+		"card":   card,
+		"plate":  ev.PlateText,
+		"time":   ev.Time.Format("15:04"),
+		"detail": ev.TriggerDetail,
+	}
+}
+
+// normalizeNotifyAction приводит настройки уведомления к допустимым значениям.
+//
+// Каналы и вложение — закрытые списки, и опечатка в них («telegramm»,
+// «video») иначе молча означала бы «ничего не отправить» или «вложение как
+// в канале»: оператор искал бы причину в журнале каналов, где её нет.
+func normalizeNotifyAction(a *domain.SecurityNotifyAction) error {
+	if a == nil {
+		return nil
+	}
+	a.Detail = strings.TrimSpace(a.Detail)
+
+	channels := make([]string, 0, len(a.Channels))
+	for _, raw := range a.Channels {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		if v == "" {
+			continue
+		}
+		switch v {
+		case domain.NotifyChannelTelegram, domain.NotifyChannelMax, domain.NotifyChannelPush:
+		default:
+			return fmt.Errorf("неизвестный канал уведомления %q: telegram, max или push", raw)
+		}
+		if !containsStr(channels, v) {
+			channels = append(channels, v)
+		}
+	}
+	a.Channels = channels
+
+	switch v := strings.ToLower(strings.TrimSpace(a.Attachment)); v {
+	case "", domain.NotifyAttachText, domain.NotifyAttachSnapshot, domain.NotifyAttachClip:
+		a.Attachment = v
+	default:
+		return fmt.Errorf("неизвестное вложение уведомления %q: text, snapshot или clip", a.Attachment)
+	}
+	return nil
 }
 
 // containsInt сообщает, есть ли значение в списке целых.
@@ -441,6 +530,7 @@ func (e *SecurityRuleEngine) Observe(ctx context.Context, ev natspkg.WatchEvent)
 		TriggerType:     ev.TriggerType,
 		TriggerDetail:   ev.TriggerDetail,
 		MatchedName:     ev.MatchedName,
+		MatchedID:       ev.MatchedID,
 		MatchedUserID:   ev.MatchedUserID,
 		MatchedUserName: ev.MatchedUserName,
 		Crossing:        ev.Crossing,
@@ -504,10 +594,14 @@ type ruleEvent struct {
 	TriggerType   string
 	TriggerDetail string
 	MatchedName   string
+	// MatchedID — запись справочника, к которой привязано событие: id лица
+	// для события-лица, id номера для события-номера. Нулевой, если событие
+	// не опознано. По нему работает условие «конкретное лицо».
+	MatchedID uuid.UUID
 	// MatchedUserID и MatchedUserName — пользователь сервера, к которому
-	// привязан распознанный номер в справочнике номеров. nil — номер
-	// в справочнике есть, но к учётной записи не привязан (или событие
-	// не про номер).
+	// привязан распознанный номер в справочнике номеров или лицо в
+	// справочнике лиц. nil — запись в справочнике есть, но к учётной
+	// записи не привязана (или событие не про номер и не про лицо).
 	MatchedUserID   *uuid.UUID
 	MatchedUserName string
 	// Crossing — направление пересечения линии камеры (forward/backward).
@@ -754,6 +848,15 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 		}
 	}
 
+	// Конкретное лицо из справочника. Событие без опознанной записи
+	// (лицо не узнано либо это другой объект) условие не выполняет: иначе
+	// «пришёл Иван — открыть дверь» срабатывал бы на кого угодно.
+	if len(rule.FaceIDs) > 0 {
+		if ev.MatchedID == uuid.Nil || !containsUUID(rule.FaceIDs, ev.MatchedID) {
+			return false
+		}
+	}
+
 	// Окно времени и дни недели — по местному времени сервера: оператор
 	// задаёт «с 8 до 20 по будням» в том же часовом поясе, в котором живёт.
 	if !ruleTimeMatches(rule, ev.Time) {
@@ -930,20 +1033,7 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 		if len(cameras) == 0 && ev.CameraID != uuid.Nil {
 			cameras = []uuid.UUID{ev.CameraID}
 		}
-		card := ""
-		if ev.ACS != nil {
-			card = ev.ACS.CardNumber
-		}
-		text := RenderSpeakText(act.Speak.Text, map[string]string{
-			"camera": ev.CameraName,
-			"object": ev.ObjectClass,
-			"name":   ev.MatchedName,
-			"user":   ev.MatchedUserName,
-			"card":   card,
-			"plate":  ev.PlateText,
-			"time":   ev.Time.Format("15:04"),
-			"detail": ev.TriggerDetail,
-		})
+		text := RenderSpeakText(act.Speak.Text, rulePlaceholders(ev))
 		delay := time.Duration(act.Speak.DelaySec) * time.Second
 		if err := e.speak.SpeakMany(ctx, cameras, text, act.Speak.Voice, act.Speak.Repeat, delay); err != nil {
 			log.Warn().Err(err).Str("rule", rule.Name).Msg("охрана: озвучка не выполнена")
@@ -951,7 +1041,9 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 	}
 
 	if act.Notify != nil && e.notifier != nil {
-		detail := act.Notify.Detail
+		// Шаблон текста — тот же набор подстановок, что у озвучки: оператор
+		// пишет «{name|гость} у ворот» один раз и получает имя в сообщении.
+		detail := RenderNotifyText(act.Notify.Detail, rulePlaceholders(ev))
 		if detail == "" {
 			detail = ev.TriggerDetail
 		}
@@ -963,6 +1055,10 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 			Class:      ev.ObjectClass,
 			Time:       ev.Time,
 			Snapshot:   ev.Snapshot,
+			// Каналы и вложение — как выбрал сценарий; пусто означает
+			// «по настройкам каналов», то есть прежнее поведение.
+			Channels:   act.Notify.Channels,
+			Attachment: act.Notify.Attachment,
 		})
 	}
 

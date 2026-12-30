@@ -4,7 +4,7 @@ import {
   Plus, Trash2, Loader2, Save, Zap, Lock, Globe, Bell, Volume2, Film, Home,
 } from 'lucide-react'
 import {
-  acsAPI, camerasAPI, homeAssistantAPI, securityRulesAPI, usersAPI,
+  acsAPI, camerasAPI, facesAPI, homeAssistantAPI, securityRulesAPI, usersAPI,
   type ACSController, type Camera as CameraInfo, type HomeAssistantEntity, type SecurityRule,
 } from '../api/client'
 import { useToast } from '../context/ToastContext'
@@ -85,6 +85,10 @@ export default function ScenariosPage() {
   // (users.manage) есть не у всех, кто правит сценарии. Тогда условие
   // просто не предлагается, а сохранённое значение остаётся как было.
   const [users, setUsers] = useState<{ id: string; username: string }[]>([])
+  // Лица из справочника «Распознавания» — для условия «конкретное лицо».
+  // Список может не прийти (нет прав или справочник пуст): тогда условие
+  // по лицам просто не предлагается, а сохранённое остаётся как было.
+  const [faces, setFaces] = useState<{ id: string; name: string }[]>([])
   const [doors, setDoors] = useState<{ id: string; name: string }[]>([])
   const [draft, setDraft] = useState<SecurityRule | null>(null)
   const [headersText, setHeadersText] = useState('')
@@ -108,16 +112,18 @@ export default function ScenariosPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [rules, cams, ctrls, people] = await Promise.all([
+      const [rules, cams, ctrls, people, knownFaces] = await Promise.all([
         securityRulesAPI.list(),
         camerasAPI.list().catch(() => ({ data: [] as CameraInfo[] })),
         acsAPI.listControllers().catch(() => ({ data: [] as ACSController[] })),
         usersAPI.list().catch(() => ({ data: [] as { id: string; username: string }[] })),
+        facesAPI.list().catch(() => ({ data: { faces: [] as { id: string; name: string }[] } })),
       ])
       setItems(rules.data.rules ?? [])
       setCameras(cams.data ?? [])
       setControllers(ctrls.data ?? [])
       setUsers((people.data ?? []).map((u) => ({ id: u.id, username: u.username })))
+      setFaces((knownFaces.data?.faces ?? []).map((f) => ({ id: f.id, name: f.name })))
     } catch (e: any) {
       error(e?.response?.data?.error || t('scenariosPage.loadFailed'))
     } finally {
@@ -191,7 +197,7 @@ export default function ScenariosPage() {
     id: '', name: '', mode_codes: [], zone_ids: [], source: 'detection',
     object_classes: [], match_types: [],
     plate_patterns: [], plate_cooldown_sec: 60, any_mode: true,
-    camera_ids: [], colors: [], directions: [], user_ids: [],
+    camera_ids: [], colors: [], directions: [], user_ids: [], face_ids: [],
     weekdays: [], time_from: '', time_to: '',
     actions: {},
     cooldown_sec: 0, active: true, created_at: '',
@@ -227,6 +233,7 @@ export default function ScenariosPage() {
         colors: draft.colors,
         directions: draft.directions,
         user_ids: draft.user_ids,
+        face_ids: draft.face_ids,
         weekdays: draft.weekdays,
         time_from: draft.time_from,
         time_to: draft.time_to,
@@ -278,6 +285,7 @@ export default function ScenariosPage() {
 
   const cameraName = (id: string) => cameras.find((c) => c.id === id)?.name || id.slice(0, 8)
   const userName = (id: string) => users.find((u) => u.id === id)?.username || id.slice(0, 8)
+  const faceName = (id: string) => faces.find((f) => f.id === id)?.name || id.slice(0, 8)
 
   if (loading) return <div className="spinner" />
 
@@ -347,13 +355,25 @@ export default function ScenariosPage() {
                   <strong style={{ fontSize: 15 }}>{rule.name}</strong>
                   <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 6 }}>
                     <span style={{ color: 'var(--text-primary)' }}>{t('scenariosPage.when')}:</span>{' '}
-                    {describeWhen(rule, t, cameraName, userName)}
+                    {describeWhen(rule, t, cameraName, userName, faceName)}
                   </div>
                   <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 6, fontSize: 12 }}>
                     {rule.actions.open_door && <span>🔓 {t('scenariosPage.actDoor')}</span>}
                     {rule.actions.home_assistant && <span>🏠 {rule.actions.home_assistant.entity_id}</span>}
                     {rule.actions.http && <span>🌐 {rule.actions.http.url}</span>}
-                    {rule.actions.notify && <span>🔔 {t('scenariosPage.actNotify')}</span>}
+                    {rule.actions.notify && (
+                      <span>
+                        🔔 {t('scenariosPage.actNotify')}
+                        {/* Каналы и вложение: без них не видно, что сценарий
+                            шлёт видео только в Telegram, а не во все каналы. */}
+                        {rule.actions.notify.channels && rule.actions.notify.channels.length > 0
+                          ? ` → ${rule.actions.notify.channels.map((c) => t(`scenariosPage.notifyChannel_${c}`, { defaultValue: c })).join(', ')}`
+                          : ''}
+                        {rule.actions.notify.attachment
+                          ? ` · ${t(`scenariosPage.notifyAttach_${rule.actions.notify.attachment}`, { defaultValue: rule.actions.notify.attachment })}`
+                          : ''}
+                      </span>
+                    )}
                     {rule.actions.speak && (
                       <span>
                         🔊 {rule.actions.speak.text}
@@ -425,11 +445,13 @@ export default function ScenariosPage() {
                     {t('scenariosPage.classes')}
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {['plate', 'car', 'truck', 'person', 'dog'].map((c) => (
+                    {['plate', 'face', 'car', 'truck', 'person', 'dog'].map((c) => (
                       <button key={c} style={{ fontSize: 12 }}
                         className={`btn btn-sm ${draft.object_classes.includes(c) ? 'btn-primary' : 'btn-outline'}`}
                         onClick={() => setDraft({ ...draft, object_classes: toggle(draft.object_classes, c) })}>
-                        {c === 'plate' ? t('eventsPage.classPlate') : c}
+                        {c === 'plate' ? t('eventsPage.classPlate')
+                          : c === 'face' ? t('eventsPage.classFace')
+                          : c}
                       </button>
                     ))}
                   </div>
@@ -501,6 +523,39 @@ export default function ScenariosPage() {
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                         {t('scenariosPage.usersHint')}
+                      </div>
+                    </>
+                  )}
+
+                  {/* Конкретное лицо из справочника «Распознавание»: «пришёл
+                      Иван — открыть дверь». Сравниваются идентификаторы,
+                      поэтому переименование лица или объединение дубля
+                      сценарий не ломает. */}
+                  {faces.length > 0 && (
+                    <>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        {t('scenariosPage.faces')}
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {faces.map((f) => (
+                          <button key={f.id} style={{ fontSize: 12 }}
+                            className={`btn btn-sm ${draft.face_ids.includes(f.id) ? 'btn-primary' : 'btn-outline'}`}
+                            onClick={() => {
+                              const face_ids = toggle(draft.face_ids, f.id)
+                              // Класс «Лицо» добавляем сами: без него событие
+                              // распознавания лица не совпадёт с условием, и
+                              // сценарий молча не сработает.
+                              const object_classes = face_ids.length > 0 && !draft.object_classes.includes('face')
+                                ? [...draft.object_classes, 'face']
+                                : draft.object_classes
+                              setDraft({ ...draft, face_ids, object_classes })
+                            }}>
+                            {f.name}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                        {t('scenariosPage.facesHint')}
                       </div>
                     </>
                   )}
@@ -793,6 +848,67 @@ export default function ScenariosPage() {
                 <Bell size={14} />
                 {t('securityPage.ruleActNotify')}
               </label>
+              {draft.actions.notify && (
+                <div style={{ marginLeft: 24, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <input className="input" style={{ fontSize: 13 }}
+                    placeholder={t('scenariosPage.notifyPlaceholder')}
+                    value={draft.actions.notify.detail || ''}
+                    onChange={(e) => setDraft({
+                      ...draft,
+                      actions: {
+                        ...draft.actions,
+                        notify: { ...draft.actions.notify!, detail: e.target.value },
+                      },
+                    })} />
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.notifyTextHint')}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.notifyChannels')}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {['telegram', 'max', 'push'].map((ch) => (
+                      <button key={ch} style={{ fontSize: 12 }}
+                        className={`btn btn-sm ${(draft.actions.notify!.channels || []).includes(ch) ? 'btn-primary' : 'btn-outline'}`}
+                        onClick={() => setDraft({
+                          ...draft,
+                          actions: {
+                            ...draft.actions,
+                            notify: {
+                              ...draft.actions.notify!,
+                              channels: toggle(draft.actions.notify!.channels || [], ch),
+                            },
+                          },
+                        })}>
+                        {t(`scenariosPage.notifyChannel_${ch}`)}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.notifyChannelsHint')}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.notifyAttach')}
+                  </div>
+                  <select className="input" style={{ maxWidth: 280, fontSize: 13 }}
+                    value={draft.actions.notify!.attachment || ''}
+                    onChange={(e) => setDraft({
+                      ...draft,
+                      actions: {
+                        ...draft.actions,
+                        notify: { ...draft.actions.notify!, attachment: e.target.value },
+                      },
+                    })}>
+                    <option value="">{t('scenariosPage.notifyAttach_default')}</option>
+                    <option value="text">{t('scenariosPage.notifyAttach_text')}</option>
+                    <option value="snapshot">{t('scenariosPage.notifyAttach_snapshot')}</option>
+                    <option value="clip">{t('scenariosPage.notifyAttach_clip')}</option>
+                  </select>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.notifyAttachHint')}
+                  </div>
+                </div>
+              )}
 
               {/* Озвучка на динамике камеры */}
               <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
@@ -887,6 +1003,7 @@ function describeWhen(
   t: (key: string, opts?: any) => string,
   cameraName: (id: string) => string,
   userName: (id: string) => string,
+  faceName: (id: string) => string,
 ): string {
   const parts: string[] = []
   if (rule.plate_patterns.length > 0) {
@@ -911,6 +1028,9 @@ function describeWhen(
   }
   if (rule.user_ids.length > 0) {
     parts.push(`${t('scenariosPage.users')}: ${rule.user_ids.map(userName).join(', ')}`)
+  }
+  if (rule.face_ids.length > 0) {
+    parts.push(`${t('scenariosPage.faces')}: ${rule.face_ids.map(faceName).join(', ')}`)
   }
   if (rule.directions.length > 0) {
     parts.push(`${t('scenariosPage.directions')}: ${rule.directions

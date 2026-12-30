@@ -844,6 +844,7 @@ function RulesCard({ modes, zones, cameras, canManage }: {
         colors: draft.colors,
         directions: draft.directions,
         user_ids: draft.user_ids,
+        face_ids: draft.face_ids,
         weekdays: draft.weekdays,
         time_from: draft.time_from,
         time_to: draft.time_to,
@@ -876,7 +877,7 @@ function RulesCard({ modes, zones, cameras, canManage }: {
     id: '', name: '', mode_codes: [], zone_ids: [], source: 'detection',
     object_classes: [], match_types: [],
     plate_patterns: [], plate_cooldown_sec: 0, any_mode: false,
-    camera_ids: [], colors: [], directions: [], user_ids: [], weekdays: [], time_from: '', time_to: '',
+    camera_ids: [], colors: [], directions: [], user_ids: [], face_ids: [], weekdays: [], time_from: '', time_to: '',
     actions: { record: { pre_sec: 10, post_sec: 30 } },
     cooldown_sec: 60, active: true, created_at: '',
   })

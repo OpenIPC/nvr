@@ -2652,10 +2652,15 @@ export interface SemanticSearchData {
    * сервер повторил поиск без цвета и вернул похожие кадры.
    */
   color_relaxed?: boolean
+  /**
+   * Марка или модель были в запросе, но в архиве её никто не распознал:
+   * поиск повторён по остальным признакам (класс, цвет).
+   */
+  vehicle_relaxed?: boolean
   /** Кто разобрал фразу: языковая модель или словарь классов и цветов. */
   parsed_by?: 'llm' | 'dictionary'
   /** Какие условия применил сервер: по ним рисуются чипы. */
-  parsed?: { classes: string[]; colors: string[] }
+  parsed?: { classes: string[]; colors: string[]; vehicle?: string[] }
   /**
    * Почему поиск нашёл то, что нашёл (или ничего).
    *
@@ -3799,6 +3804,11 @@ export interface KnownFace {
   has_embedding: boolean
   created_at: string
   updated_at: string
+  // Пользователь сервера, которому принадлежит лицо: по привязке работают
+  // условие сценария «Пользователи» и подстановка {user}. Пусто — не
+  // привязано.
+  user_id?: string | null
+  user_name?: string
 }
 
 /** Кадр, в котором модель узнала конкретное лицо из справочника. */
@@ -3883,9 +3893,9 @@ export interface SeenPlate {
 
 export const facesAPI = {
   list: (all = false) => api.get<{ faces: KnownFace[]; total: number }>('/faces', { params: { all } }),
-  create: (data: { name: string; note?: string; is_blocked?: boolean; embedding?: number[]; photo_base64?: string }) =>
+  create: (data: { name: string; note?: string; is_blocked?: boolean; embedding?: number[]; photo_base64?: string; user_id?: string }) =>
     api.post<KnownFace>('/faces', data),
-  update: (id: string, data: Partial<{ name: string; note: string; is_blocked: boolean; enabled: boolean; photo_base64: string }>) =>
+  update: (id: string, data: Partial<{ name: string; note: string; is_blocked: boolean; enabled: boolean; photo_base64: string; user_id: string }>) =>
     api.patch<KnownFace>(`/faces/${id}`, data),
   delete: (id: string) => api.delete(`/faces/${id}`),
   // Ссылка на снимок: эндпоинт вне JWT, поэтому токен передаём в query
@@ -4982,9 +4992,12 @@ export interface SecurityRule {
   colors: string[]
   // Направление пересечения линии камеры: forward, backward. Пусто — любое.
   directions: string[]
-  // Пользователи сервера, к которым привязан номер в справочнике; пусто —
-  // любой.
+  // Пользователи сервера, к которым привязан номер или лицо в справочнике;
+  // пусто — любой.
   user_ids: string[]
+  // Конкретные лица из справочника лиц; пусто — любое. Сравниваются
+  // идентификаторы: лицо могут переименовать или объединить дубль.
+  face_ids: string[]
   // Дни недели сценария, 0 = воскресенье … 6 = суббота. Пусто — все дни.
   weekdays: number[]
   // Окно суток «HH:MM»; пусто — круглосуточно.
@@ -5001,7 +5014,15 @@ export interface SecurityRule {
       repeat?: number
       delay_sec?: number
     }
-    notify?: { detail?: string }
+    notify?: {
+      detail?: string
+      // Каналы доставки: telegram, max, push. Пусто — все включённые по их
+      // правилам.
+      channels?: string[]
+      // Вложение: text — только текст, snapshot — снимок, clip — видео
+      // события. Пусто — как настроено у канала.
+      attachment?: string
+    }
     ptz?: { camera_id: string; preset: string }
     // Открыть дверь СКУД: свой номер у ворот, пропуск по распознаванию.
     open_door?: { controller_id: string; door_id: string }

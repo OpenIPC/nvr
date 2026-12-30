@@ -530,6 +530,13 @@ function FaceGrid({ faces, onEdit, onDelete, onToggle, onAppearances, onCompute,
                   {f.note}
                 </p>
               )}
+              {/* Пользователь сервера: видно, чьё это лицо и что по нему
+                  может сработать сценарий «пришла Катя». */}
+              {f.user_name && (
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                  👤 {f.user_name}
+                </div>
+              )}
               {/* Без эмбеддинга лицо не участвует в распознавании — предупреждаем
                   и сразу даём кнопку: снимок уже есть, считать нечего. */}
               {!f.has_embedding && (
@@ -886,6 +893,17 @@ function FaceModal({ face, onClose, onSaved }: {
   const [isBlocked, setIsBlocked] = useState(face?.is_blocked || false)
   const [photo, setPhoto] = useState<string>('')
   const [saving, setSaving] = useState(false)
+  // Привязка лица к учётной записи сервера — так же, как у номера: по ней
+  // сценарий понимает «пришла Катя», не перечисляя её в условиях. Список
+  // требует права users.manage: без него он пуст и выбор не показывается.
+  const [users, setUsers] = useState<{ id: string; username: string }[]>([])
+  const [userID, setUserID] = useState(face?.user_id || '')
+
+  useEffect(() => {
+    usersAPI.list()
+      .then((res) => setUsers((res.data ?? []).map((u) => ({ id: u.id, username: u.username }))))
+      .catch(() => setUsers([]))
+  }, [])
 
   const pickPhoto = (file: File) => {
     if (file.size > 8 * 1024 * 1024) {
@@ -913,6 +931,7 @@ function FaceModal({ face, onClose, onSaved }: {
           name: name.trim(),
           note,
           is_blocked: isBlocked,
+          user_id: userID,
           ...(photo ? { photo_base64: photo } : {}),
         })
         success(t('recognitionPage.recordUpdated'))
@@ -921,6 +940,7 @@ function FaceModal({ face, onClose, onSaved }: {
           name: name.trim(),
           note,
           is_blocked: isBlocked,
+          user_id: userID,
           ...(photo ? { photo_base64: photo } : {}),
         })
         success(t('recognitionPage.faceAdded'))
@@ -941,6 +961,19 @@ function FaceModal({ face, onClose, onSaved }: {
       <Field label={t('recognitionPage.note')}>
         <input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('recognitionPage.faceNotePlaceholder')} />
       </Field>
+      {users.length > 0 && (
+        <Field label={t('recognitionPage.plateUser')}>
+          <select className="input" value={userID} onChange={(e) => setUserID(e.target.value)}>
+            <option value="">{t('recognitionPage.plateUserNone')}</option>
+            {users.map((u) => (
+              <option key={u.id} value={u.id}>{u.username}</option>
+            ))}
+          </select>
+          <p style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 6 }}>
+            {t('recognitionPage.faceUserHint')}
+          </p>
+        </Field>
+      )}
       <Field label={t('recognitionPage.refPhoto')}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <input

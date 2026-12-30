@@ -172,6 +172,9 @@ function SemanticDiagnostics({ diag, minScore, onLowerThreshold, onResetThreshol
       {reasons.includes('byname.none') && (
         <div>{t('recordingsPage.diagByNameNone')}</div>
       )}
+      {reasons.includes('vehicle.none') && (
+        <div>{t('recordingsPage.diagVehicleNone')}</div>
+      )}
 
       {(canLower || minScore !== undefined) && (
         <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
@@ -428,6 +431,8 @@ export default function RecordingsPage() {
   const [semanticError, setSemanticError] = useState('')
   // Сервер искал без учёта цвета: совпадений по нему не нашлось.
   const [semanticColorRelaxed, setSemanticColorRelaxed] = useState(false)
+  // То же по марке машины: распознана она далеко не у всех событий.
+  const [semanticVehicleRelaxed, setSemanticVehicleRelaxed] = useState(false)
   // Кто разобрал фразу: модель или словарь.
   const [semanticParsedBy, setSemanticParsedBy] = useState<'llm' | 'dictionary' | ''>('')
   // Диагностика последнего поиска: чем разобрана фраза, сколько событий
@@ -436,8 +441,10 @@ export default function RecordingsPage() {
   // Порог сходства, который оператор понизил вручную («показать похожее»).
   const [semanticMinScore, setSemanticMinScore] = useState<number | undefined>(undefined)
   // Какие условия применил сервер и какие оператор снял вручную.
-  const [semanticParsed, setSemanticParsed] = useState<{ classes: string[]; colors: string[] }>({
-    classes: [], colors: [],
+  const [semanticParsed, setSemanticParsed] = useState<{
+    classes: string[]; colors: string[]; vehicle: string[]
+  }>({
+    classes: [], colors: [], vehicle: [],
   })
   const [semanticDrop, setSemanticDrop] = useState<string[]>([])
   // За сколько дней искать. Вопрос «когда была чёрная машина» почти никогда
@@ -993,10 +1000,12 @@ export default function RecordingsPage() {
       setSemanticResults(res.data.results || [])
       setSemanticDiag(res.data.diagnostics ?? null)
       setSemanticColorRelaxed(Boolean(res.data.color_relaxed))
+      setSemanticVehicleRelaxed(Boolean(res.data.vehicle_relaxed))
       setSemanticParsedBy(res.data.parsed_by ?? '')
       setSemanticParsed({
         classes: res.data.parsed?.classes ?? [],
         colors: res.data.parsed?.colors ?? [],
+        vehicle: res.data.parsed?.vehicle ?? [],
       })
     } catch (err) {
       const status = (err as { response?: { status?: number } })?.response?.status
@@ -1019,7 +1028,7 @@ export default function RecordingsPage() {
    * drop=colors, и он не применяет этот фильтр. Так «person · red» можно
    * превратить в «любой красный» или «любой person» одним кликом.
    */
-  const toggleSemanticChip = useCallback((kind: 'classes' | 'colors') => {
+  const toggleSemanticChip = useCallback((kind: 'classes' | 'colors' | 'vehicle') => {
     const next = semanticDrop.includes(kind)
       ? semanticDrop.filter((item) => item !== kind)
       : [...semanticDrop, kind]
@@ -1791,6 +1800,12 @@ export default function RecordingsPage() {
             </div>
           )}
 
+          {semanticVehicleRelaxed && (
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
+              {t('recordingsPage.semanticVehicleRelaxed')}
+            </div>
+          )}
+
           {/* Чем разобрана фраза, теперь видно в блоке диагностики —
               дублировать эту строку незачем. */}
           {semanticParsedBy !== '' && !semanticDiag && (
@@ -1822,7 +1837,7 @@ export default function RecordingsPage() {
           )}
 
           {(semanticParsed.classes.length > 0 || semanticParsed.colors.length > 0
-            || semanticDrop.length > 0) && (
+            || semanticParsed.vehicle.length > 0 || semanticDrop.length > 0) && (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
               {semanticParsed.classes.map((value) => (
                 <button
@@ -1844,6 +1859,15 @@ export default function RecordingsPage() {
                   {value} ×
                 </button>
               ))}
+              {semanticParsed.vehicle.length > 0 && (
+                <button
+                  onClick={() => toggleSemanticChip('vehicle')}
+                  title={t('recordingsPage.semanticChipHint')}
+                  style={chipStyle}
+                >
+                  {semanticParsed.vehicle.join(' ')} ×
+                </button>
+              )}
               {semanticDrop.length > 0 && (
                 <button
                   onClick={() => { setSemanticDrop([]); void runSearch([]) }}

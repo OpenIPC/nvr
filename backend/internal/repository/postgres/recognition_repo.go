@@ -30,17 +30,35 @@ var ErrNotFound = errors.New("запись не найдена")
 
 // --- Лица ---
 
+// faceSelect — чтение записи справочника лиц вместе с именем привязанного
+// пользователя.
+//
+// Тот же приём, что у номеров (plateSelect): имя берём JOIN-ом, чтобы
+// переименование учётной записи было видно сразу, а не оставалось старым.
+// Пользователь необязателен, поэтому LEFT JOIN.
+const faceSelect = `
+	SELECT f.id, f.name, f.note, COALESCE(f.photo_path,''), f.is_blocked, f.enabled,
+	       f.created_at, f.updated_at, f.embedding IS NOT NULL,
+	       f.user_id, COALESCE(u.username,'')
+	FROM known_faces f
+	LEFT JOIN users u ON u.id = f.user_id`
+
+// scanFace разбирает строку, прочитанную запросом faceSelect.
+func scanFace(row rowScanner) (domain.KnownFace, error) {
+	var f domain.KnownFace
+	err := row.Scan(&f.ID, &f.Name, &f.Note, &f.PhotoPath, &f.IsBlocked, &f.Enabled,
+		&f.CreatedAt, &f.UpdatedAt, &f.HasEmbedding, &f.UserID, &f.UserName)
+	return f, err
+}
+
 // ListFaces возвращает справочник лиц. withDisabled управляет показом
 // отключённых записей — по умолчанию они скрыты.
 func (r *RecognitionRepo) ListFaces(ctx context.Context, withDisabled bool) ([]domain.KnownFace, error) {
-	q := `
-		SELECT id, name, note, COALESCE(photo_path,''), is_blocked, enabled,
-		       created_at, updated_at, embedding IS NOT NULL
-		FROM known_faces`
+	q := faceSelect
 	if !withDisabled {
-		q += ` WHERE enabled = true`
+		q += ` WHERE f.enabled = true`
 	}
-	q += ` ORDER BY name`
+	q += ` ORDER BY f.name`
 
 	rows, err := r.db.Query(ctx, q)
 	if err != nil {
@@ -50,9 +68,8 @@ func (r *RecognitionRepo) ListFaces(ctx context.Context, withDisabled bool) ([]d
 
 	out := make([]domain.KnownFace, 0)
 	for rows.Next() {
-		var f domain.KnownFace
-		if err := rows.Scan(&f.ID, &f.Name, &f.Note, &f.PhotoPath, &f.IsBlocked,
-			&f.Enabled, &f.CreatedAt, &f.UpdatedAt, &f.HasEmbedding); err != nil {
+		f, err := scanFace(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan face: %w", err)
 		}
 		out = append(out, f)
@@ -62,13 +79,7 @@ func (r *RecognitionRepo) ListFaces(ctx context.Context, withDisabled bool) ([]d
 
 // GetFace возвращает одну запись справочника лиц.
 func (r *RecognitionRepo) GetFace(ctx context.Context, id uuid.UUID) (*domain.KnownFace, error) {
-	var f domain.KnownFace
-	err := r.db.QueryRow(ctx, `
-		SELECT id, name, note, COALESCE(photo_path,''), is_blocked, enabled,
-		       created_at, updated_at, embedding IS NOT NULL
-		FROM known_faces WHERE id = $1`, id,
-	).Scan(&f.ID, &f.Name, &f.Note, &f.PhotoPath, &f.IsBlocked, &f.Enabled,
-		&f.CreatedAt, &f.UpdatedAt, &f.HasEmbedding)
+	f, err := scanFace(r.db.QueryRow(ctx, faceSelect+` WHERE f.id = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -81,11 +92,12 @@ func (r *RecognitionRepo) GetFace(ctx context.Context, id uuid.UUID) (*domain.Kn
 // CreateFace добавляет лицо в справочник.
 func (r *RecognitionRepo) CreateFace(ctx context.Context, f *domain.KnownFace, embedding []float32) error {
 	return r.db.QueryRow(ctx, `
-		INSERT INTO known_faces (name, note, photo_path, embedding, is_blocked, enabled)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO known_faces (name, note, photo_path, embedding, is_blocked,
+		                       enabled, user_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id, created_at, updated_at`,
 		f.Name, f.Note, nullIfEmpty(f.PhotoPath), embeddingToFloats(embedding),
-		f.IsBlocked, true,
+		f.IsBlocked, true, f.UserID,
 	).Scan(&f.ID, &f.CreatedAt, &f.UpdatedAt)
 }
 
@@ -115,6 +127,20 @@ func (r *RecognitionRepo) UpdateFace(ctx context.Context, id uuid.UUID, req doma
 	}
 	if req.Embedding != nil {
 		add("embedding", embeddingToFloats(req.Embedding))
+	}
+	// Пустая строка — отвязать лицо от пользователя (в базу пишем NULL),
+	// «не прислали поле» уже отсеяно указателем. Точно так же у номеров.
+	if req.UserID != nil {
+		raw := strings.TrimSpace(*req.UserID)
+		if raw == "" {
+			add("user_id", nil)
+		} else {
+			uid, err := uuid.Parse(raw)
+			if err != nil {
+				return fmt.Errorf("неверный идентификатор пользователя")
+			}
+			add("user_id", uid)
+		}
 	}
 
 	if len(sets) == 0 {
@@ -161,6 +187,19 @@ func (r *RecognitionRepo) MergeFaces(ctx context.Context, target uuid.UUID,
 		return 0, fmt.Errorf("merge faces events: %w", err)
 	}
 
+	// Привязка к пользователю переезжает на основную запись, если у неё
+	// своей нет: привязать могли дубль, а после объединения сценарий
+	// «пришла Катя» должен продолжать срабатывать.
+	if _, err := tx.Exec(ctx, `
+		UPDATE known_faces t
+		SET user_id = s.user_id, updated_at = now()
+		FROM known_faces s
+		WHERE t.id = $1 AND s.id = ANY($2)
+		  AND t.user_id IS NULL AND s.user_id IS NOT NULL`,
+		target, sources); err != nil {
+		return 0, fmt.Errorf("merge faces user: %w", err)
+	}
+
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM known_faces WHERE id = ANY($1)`, sources); err != nil {
 		return 0, fmt.Errorf("merge faces delete: %w", err)
@@ -197,6 +236,18 @@ func (r *RecognitionRepo) MergePlates(ctx context.Context, target uuid.UUID,
 		WHERE matched_id = ANY($3)`, target, name, sources)
 	if err != nil {
 		return 0, fmt.Errorf("merge plates events: %w", err)
+	}
+
+	// То же, что у лиц: привязка дубля к пользователю не должна
+	// потеряться при объединении.
+	if _, err := tx.Exec(ctx, `
+		UPDATE known_plates t
+		SET user_id = s.user_id, updated_at = now()
+		FROM known_plates s
+		WHERE t.id = $1 AND s.id = ANY($2)
+		  AND t.user_id IS NULL AND s.user_id IS NOT NULL`,
+		target, sources); err != nil {
+		return 0, fmt.Errorf("merge plates user: %w", err)
 	}
 
 	if _, err := tx.Exec(ctx,

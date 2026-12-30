@@ -33,9 +33,14 @@ type RecognitionService struct {
 
 // faceEntry — лицо в кэше вместе с эмбеддингом.
 type faceEntry struct {
-	id        uuid.UUID
-	name      string
-	blocked   bool
+	id      uuid.UUID
+	name    string
+	blocked bool
+	// userID и userName — пользователь сервера, к которому привязано лицо
+	// в справочнике. Как и у номеров: по ним работают условие сценария
+	// «Пользователи» и подстановка {user}.
+	userID    *uuid.UUID
+	userName  string
 	embedding []float32
 	// norm — заранее посчитанная норма вектора: экономит вычисления
 	// при сравнении с каждым событием.
@@ -88,6 +93,13 @@ func (s *RecognitionService) MatchFace(ctx context.Context, embedding []float32)
 		Type: domain.MatchKnown,
 		ID:   best.id,
 		Name: best.name,
+	}
+	// Привязанный к лицу пользователь едет вместе с совпадением: так же,
+	// как у номеров, сценарий отличает «пришла Катя» от «пришло лицо из
+	// справочника без учётной записи».
+	if best.userID != nil {
+		out.UserID = best.userID
+		out.UserName = best.userName
 	}
 	if best.blocked && cfg.Faces.AlertBlocked {
 		out.Type = domain.MatchBlocked
@@ -151,6 +163,8 @@ type faceMatch struct {
 	id         uuid.UUID
 	name       string
 	blocked    bool
+	userID     *uuid.UUID
+	userName   string
 	similarity float64
 }
 
@@ -174,7 +188,8 @@ func (s *RecognitionService) bestFaceMatch(embedding []float32) *faceMatch {
 		}
 		sim := cosineSimilarity(embedding, targetNorm, e.embedding, e.norm)
 		if best == nil || sim > best.similarity {
-			best = &faceMatch{id: e.id, name: e.name, blocked: e.blocked, similarity: sim}
+			best = &faceMatch{id: e.id, name: e.name, blocked: e.blocked, similarity: sim,
+				userID: e.userID, userName: e.userName}
 		}
 	}
 	return best
@@ -237,6 +252,8 @@ func (s *RecognitionService) refreshFaces() []faceEntry {
 			id:        f.ID,
 			name:      f.Name,
 			blocked:   f.IsBlocked,
+			userID:    f.UserID,
+			userName:  f.UserName,
 			embedding: emb,
 			norm:      vectorNorm(emb),
 		})

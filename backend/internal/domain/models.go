@@ -1152,6 +1152,12 @@ type KnownFace struct {
 	// HasEmbedding показывает, участвует ли лицо в распознавании.
 	// false означает «снимок есть, но биометрия не рассчитана».
 	HasEmbedding bool `json:"has_embedding"`
+	// UserID — пользователь сервера, которому принадлежит лицо. nil —
+	// лицо в справочнике есть, но к учётной записи не привязано.
+	UserID *uuid.UUID `json:"user_id,omitempty"`
+	// UserName — имя пользователя для показа; заполняется чтением из базы
+	// (JOIN users), а в таблице лиц хранится только ссылка.
+	UserName string `json:"user_name,omitempty"`
 }
 
 // KnownPlate — запись справочника известных автомобильных номеров.
@@ -1186,6 +1192,9 @@ type CreateKnownFaceRequest struct {
 	Embedding []float32 `json:"embedding,omitempty"`
 	// PhotoBase64 — снимок лица в base64 (без префикса data:image).
 	PhotoBase64 string `json:"photo_base64,omitempty"`
+	// UserID — пользователь сервера, которому принадлежит лицо. Пусто —
+	// лицо не привязано к учётной записи.
+	UserID string `json:"user_id,omitempty"`
 }
 
 // UpdateKnownFaceRequest — частичное обновление записи справочника лиц.
@@ -1196,6 +1205,9 @@ type UpdateKnownFaceRequest struct {
 	Enabled     *bool     `json:"enabled,omitempty"`
 	Embedding   []float32 `json:"embedding,omitempty"`
 	PhotoBase64 *string   `json:"photo_base64,omitempty"`
+	// UserID — строка, как и у номеров: пустая строка значит «отвязать»,
+	// отсутствие поля — «не менять».
+	UserID *string `json:"user_id,omitempty"`
 }
 
 // CreateKnownPlateRequest — добавление номера в справочник.
