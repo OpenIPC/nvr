@@ -3,6 +3,8 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -66,6 +68,42 @@ func (h *SecurityRulesHandler) Save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, saved)
+}
+
+// Hits отдаёт историю сработок правил: когда, по какому кадру и что
+// правило сделало.
+// GET /api/v1/security/hits?rule_id=&limit=
+func (h *SecurityRulesHandler) Hits(w http.ResponseWriter, r *http.Request) {
+	if h.engine == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "история сработок недоступна"})
+		return
+	}
+	// Без rule_id — история по всем правилам: вопрос «что вообще сработало
+	// ночью» оператор задаёт чаще, чем историю одного правила.
+	ruleID := uuid.Nil
+	if raw := strings.TrimSpace(r.URL.Query().Get("rule_id")); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid rule_id"})
+			return
+		}
+		ruleID = parsed
+	}
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= 500 {
+			limit = parsed
+		}
+	}
+	items, err := h.engine.Hits(r.Context(), ruleID, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if items == nil {
+		items = []domain.SecurityRuleHit{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hits": items})
 }
 
 // Delete удаляет правило.

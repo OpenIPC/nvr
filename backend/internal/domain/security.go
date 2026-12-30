@@ -186,6 +186,16 @@ type SecurityRule struct {
 	// из-за этого перестать срабатывать. Условие работает только для
 	// опознанных событий: нераспознанное лицо ни к какой записи не привязано.
 	FaceIDs []uuid.UUID `json:"face_ids"`
+	// MinSimilarity — минимальная похожесть совпадения со справочником
+	// (0..1); ноль — условие не задано. Нужно там, где по одному факту
+	// совпадения решение принимать нельзя: 30.12.2026 «himik лицо» открыл
+	// калитку по чужому человеку с похожестью 0.40 при общем пороге 0.3.
+	// У события без опознанной записи (unknown) условие не выполнено.
+	MinSimilarity float64 `json:"min_similarity"`
+	// MinConfidence — минимальная уверенность детекции события (0..1);
+	// ноль — не проверять. У лица это оценка детектора лиц (та самая,
+	// что лежит в confidence события), у объекта — детектора объектов.
+	MinConfidence float64 `json:"min_confidence"`
 	// Weekdays — дни недели, в которые сценарий работает; 0 = воскресенье …
 	// 6 = суббота. Пусто — все дни.
 	Weekdays []int `json:"weekdays"`
@@ -209,6 +219,40 @@ type SecurityRule struct {
 	// LastTriggerDetail — камера и что распознали при последнем
 	// срабатывании. Пусто у правил, сработавших до появления счётчика.
 	LastTriggerDetail string `json:"last_trigger_detail,omitempty"`
+}
+
+// SecurityRuleHit — одна сработка сценария: когда, по какому кадру и что
+// сценарий сделал.
+//
+// Событие хранится ссылкой, а не копией: снимок, класс и подпись уже есть
+// в журнале событий, и дублировать их значит платить за историю втрое.
+// EventID пуст у события СКУД — снимка там нет.
+type SecurityRuleHit struct {
+	ID          int64     `json:"id"`
+	RuleID      uuid.UUID `json:"rule_id"`
+	RuleName    string    `json:"rule_name"`
+	At          time.Time `json:"at"`
+	CameraID    uuid.UUID `json:"camera_id,omitempty"`
+	CameraName  string    `json:"camera_name"`
+	EventID     string    `json:"event_id,omitempty"`
+	ObjectClass string    `json:"object_class,omitempty"`
+	MatchedID   uuid.UUID `json:"matched_id,omitempty"`
+	MatchedName string    `json:"matched_name,omitempty"`
+	PlateText   string    `json:"plate_text,omitempty"`
+	// Similarity — похожесть совпадения со справочником (0 — совпадения не
+	// было либо источник его не считает: у СКУД и у внешних сигналов).
+	Similarity float64 `json:"similarity"`
+	// Confidence — уверенность детекции события (0 у СКУД и внешних).
+	Confidence float64 `json:"confidence"`
+	// Detail — краткая подробность срабатывания («домофон · himik»).
+	Detail string `json:"detail"`
+	// Actions — что выполнил сценарий: ключ — действие (speak, open_door,
+	// notify, record, ptz, http, home_assistant), значение — подробность
+	// (текст фразы, дверь, канал). Пустая карта — действий не было.
+	Actions map[string]string `json:"actions"`
+	// SnapshotURL — ссылка на снимок события; пусто, если события нет.
+	SnapshotURL string    `json:"snapshot_url,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // SecurityActions — что сделать при срабатывании.

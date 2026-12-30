@@ -4998,6 +4998,12 @@ export interface SecurityRule {
   // Конкретные лица из справочника лиц; пусто — любое. Сравниваются
   // идентификаторы: лицо могут переименовать или объединить дубль.
   face_ids: string[]
+  // Минимальная похожесть совпадения со справочником (0..1), 0 — не проверять.
+  // Нужна там, где одного факта совпадения мало: «himik лицо» 30.12.2026
+  // открыл калитку по чужому человеку с похожестью 0.40.
+  min_similarity: number
+  // Минимальная уверенность детекции события (0..1), 0 — не проверять.
+  min_confidence: number
   // Дни недели сценария, 0 = воскресенье … 6 = суббота. Пусто — все дни.
   weekdays: number[]
   // Окно суток «HH:MM»; пусто — круглосуточно.
@@ -5052,6 +5058,30 @@ export interface SecurityRule {
   last_trigger_detail?: string
 }
 
+// SecurityRuleHit — одна сработка правила: когда, по какому кадру и что
+// сценарий сделал.
+export interface SecurityRuleHit {
+  id: number
+  rule_id: string
+  rule_name: string
+  at: string
+  camera_id?: string
+  camera_name: string
+  event_id?: string
+  object_class?: string
+  matched_id?: string
+  matched_name?: string
+  plate_text?: string
+  similarity: number
+  confidence: number
+  detail: string
+  // Что выполнил сценарий: ключ — действие, значение — подробность
+  // (текст фразы, дверь, каналы). Подписи — в интерфейсе.
+  actions: Record<string, string>
+  snapshot_url?: string
+  created_at: string
+}
+
 export const securityRulesAPI = {
   list: () => api.get<{ rules: SecurityRule[] }>('/security/rules'),
   // Статистику срабатываний при сохранении не отправляем: её ведёт сервер,
@@ -5059,6 +5089,13 @@ export const securityRulesAPI = {
   save: (id: string, rule: Omit<SecurityRule, 'id' | 'created_at' | 'triggered_count' | 'last_triggered_at' | 'last_trigger_detail'>) =>
     api.put<SecurityRule>(`/security/rules/${id}`, rule),
   remove: (id: string) => api.delete(`/security/rules/${id}`),
+  // История сработок: без rule_id — по всем правилам сразу.
+  hits: (ruleId?: string, limit?: number) => api.get<{ hits: SecurityRuleHit[] }>('/security/hits', {
+    params: {
+      ...(ruleId ? { rule_id: ruleId } : {}),
+      ...(limit ? { limit } : {}),
+    },
+  }),
 }
 
 /** Сущность Home Assistant для выбора в сценарии. */

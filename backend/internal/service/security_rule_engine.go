@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -146,6 +147,7 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 		SELECT id, name, mode_codes, zone_ids, source, object_classes,
 		       match_types, plate_patterns, plate_cooldown_sec, any_mode,
 		       camera_ids, colors, directions, user_ids, face_ids, weekdays, time_from, time_to,
+		       min_similarity, min_confidence,
 		       actions, cooldown_sec, active, created_at,
 		       triggered_count, last_triggered_at, last_trigger_detail
 		FROM security_rules ORDER BY active DESC, name`)
@@ -162,6 +164,7 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 			&r.ObjectClasses, &r.MatchTypes, &r.PlatePatterns, &r.PlateCooldownSec,
 			&r.AnyMode, &r.CameraIDs, &r.Colors, &r.Directions, &r.UserIDs,
 			&r.FaceIDs, &r.Weekdays, &r.TimeFrom, &r.TimeTo,
+			&r.MinSimilarity, &r.MinConfidence,
 			&actionsRaw, &r.CooldownSec,
 			&r.Active, &r.CreatedAt,
 			&r.TriggeredCount, &r.LastTriggeredAt, &r.LastTriggerDetail); err != nil {
@@ -225,6 +228,15 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 	}
 	if rule.CooldownSec < 0 {
 		rule.CooldownSec = 0
+	}
+	// Похожесть и уверенность — доли от единицы. Значение вне диапазона
+	// не отсекаем молча в ноль: опечатка «50» вместо «0.5» иначе тихо
+	// выключила бы условие, и сценарий снова открывал бы дверь кому угодно.
+	if rule.MinSimilarity < 0 || rule.MinSimilarity > 1 {
+		return domain.SecurityRule{}, fmt.Errorf("уверенность совпадения задаётся долей 0..1, а не процентами")
+	}
+	if rule.MinConfidence < 0 || rule.MinConfidence > 1 {
+		return domain.SecurityRule{}, fmt.Errorf("уверенность детекции задаётся долей 0..1, а не процентами")
 	}
 	if rule.ModeCodes == nil {
 		rule.ModeCodes = []string{}
@@ -312,16 +324,18 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 				(name, mode_codes, zone_ids, source, object_classes, match_types,
 				 plate_patterns, plate_cooldown_sec, any_mode,
 				 camera_ids, colors, weekdays, time_from, time_to,
-				 actions, cooldown_sec, active, directions, user_ids, face_ids)
+				 actions, cooldown_sec, active, directions, user_ids, face_ids,
+				 min_similarity, min_confidence)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-			        $15::jsonb, $16, $17, $18, $19, $20)
+			        $15::jsonb, $16, $17, $18, $19, $20, $21, $22)
 			RETURNING id, created_at`,
 			rule.Name, rule.ModeCodes, rule.ZoneIDs, rule.Source,
 			rule.ObjectClasses, rule.MatchTypes, rule.PlatePatterns,
 			rule.PlateCooldownSec, rule.AnyMode,
 			rule.CameraIDs, rule.Colors, rule.Weekdays, rule.TimeFrom, rule.TimeTo,
 			actions, rule.CooldownSec, rule.Active,
-			rule.Directions, rule.UserIDs, rule.FaceIDs).Scan(&rule.ID, &rule.CreatedAt)
+			rule.Directions, rule.UserIDs, rule.FaceIDs,
+			rule.MinSimilarity, rule.MinConfidence).Scan(&rule.ID, &rule.CreatedAt)
 		if err != nil {
 			return domain.SecurityRule{}, err
 		}
@@ -334,14 +348,16 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			    camera_ids = $11, colors = $12, weekdays = $13,
 			    time_from = $14, time_to = $15,
 			    actions = $16::jsonb, cooldown_sec = $17, active = $18,
-			    directions = $19, user_ids = $20, face_ids = $21
+			    directions = $19, user_ids = $20, face_ids = $21,
+			    min_similarity = $22, min_confidence = $23
 			WHERE id = $1`,
 			id, rule.Name, rule.ModeCodes, rule.ZoneIDs, rule.Source,
 			rule.ObjectClasses, rule.MatchTypes, rule.PlatePatterns,
 			rule.PlateCooldownSec, rule.AnyMode,
 			rule.CameraIDs, rule.Colors, rule.Weekdays, rule.TimeFrom, rule.TimeTo,
 			actions, rule.CooldownSec, rule.Active,
-			rule.Directions, rule.UserIDs, rule.FaceIDs)
+			rule.Directions, rule.UserIDs, rule.FaceIDs,
+			rule.MinSimilarity, rule.MinConfidence)
 		if err != nil {
 			return domain.SecurityRule{}, err
 		}
@@ -523,6 +539,7 @@ func (e *SecurityRuleEngine) Observe(ctx context.Context, ev natspkg.WatchEvent)
 		return
 	}
 	e.observe(ctx, ruleEvent{
+		EventID:         ev.EventID,
 		CameraID:        ev.CameraID,
 		CameraName:      ev.CameraName,
 		ObjectClass:     ev.ObjectClass,
@@ -533,6 +550,8 @@ func (e *SecurityRuleEngine) Observe(ctx context.Context, ev natspkg.WatchEvent)
 		MatchedID:       ev.MatchedID,
 		MatchedUserID:   ev.MatchedUserID,
 		MatchedUserName: ev.MatchedUserName,
+		Similarity:      ev.MatchSimilarity,
+		Confidence:      ev.Confidence,
 		Crossing:        ev.Crossing,
 		PlateText:       ev.PlateText,
 		Color:           ev.Color,
@@ -586,6 +605,9 @@ func (e *SecurityRuleEngine) ObserveACS(ctx context.Context, ev domain.ACSEvent,
 // источники приводятся к одному виду здесь, а не размножаются по каждой
 // проверке.
 type ruleEvent struct {
+	// EventID — запись в журнале событий, по которой интерфейс открывает
+	// снимок и карточку. Нулевой у события СКУД и у внешнего сигнала.
+	EventID       uuid.UUID
 	CameraID      uuid.UUID
 	CameraName    string
 	ControllerID  uuid.UUID
@@ -604,6 +626,12 @@ type ruleEvent struct {
 	// записи не привязана (или событие не про номер и не про лицо).
 	MatchedUserID   *uuid.UUID
 	MatchedUserName string
+	// Similarity — похожесть совпадения со справочником (лицо); 0 —
+	// совпадения нет либо источник его не считает.
+	Similarity float64
+	// Confidence — уверенность детекции события (0 — источник её не даёт:
+	// СКУД, внешние сигналы).
+	Confidence float64
 	// Crossing — направление пересечения линии камеры (forward/backward).
 	// Пусто — событие не про пересечение линии либо у камеры не включена
 	// линия.
@@ -690,6 +718,10 @@ func (e *SecurityRuleEngine) observe(ctx context.Context, ev ruleEvent) {
 		// вводило бы в заблуждение. Ошибка записи счётчика действия не
 		// отменяет.
 		e.markTriggered(rule.ID, ruleTriggerDetail(ev))
+		// История сработок: что за кадр, кто в нём и что сценарий сделал.
+		// Без неё на вопрос «почему в 12:58 открылась калитка» не было чем
+		// ответить — оставались только счётчик и время последней сработки.
+		e.recordHit(rule, ev)
 		log.Info().Str("rule", rule.Name).Str("camera", ev.CameraName).
 			Str("mode", mode.Code).Msg("охрана: правило сработало")
 	}
@@ -853,6 +885,24 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	// «пришёл Иван — открыть дверь» срабатывал бы на кого угодно.
 	if len(rule.FaceIDs) > 0 {
 		if ev.MatchedID == uuid.Nil || !containsUUID(rule.FaceIDs, ev.MatchedID) {
+			return false
+		}
+	}
+
+	// Уверенность детекции: «не открывать дверь по лицу, которого детектор
+	// толком не разглядел». 30.12.2026 лицо в кадре было 14×24 пикселя с
+	// оценкой 0.58 — правило по такой детекции открыло калитку чужому.
+	// У СКУД и внешних сигналов уверенности нет (ноль), и условие по ним
+	// не выполнено — сценарий с порогом всё равно останется про детекцию.
+	if rule.MinConfidence > 0 && ev.Confidence < rule.MinConfidence {
+		return false
+	}
+
+	// Похожесть совпадения со справочником: событие без опознанной записи
+	// (unknown) условие не выполняет — «лицо, похожее на himik с
+	// уверенностью 0.5» без himik'а в кадре ничего не значит.
+	if rule.MinSimilarity > 0 {
+		if ev.MatchedID == uuid.Nil || ev.Similarity < rule.MinSimilarity {
 			return false
 		}
 	}
@@ -1121,6 +1171,169 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 		log.Debug().Str("rule", rule.Name).Str("event", act.Webhook.Event).
 			Msg("охрана: действие webhook отмечено (используйте подписки вебхуков)")
 	}
+}
+
+// recordHit записывает сработку сценария в историю.
+//
+// Ошибка не влияет на сработку: дверь уже открыта и фраза уже сказана, а
+// история — журнал для разбора потом. Пишем после действий: там уже видны
+// текст фразы и канал уведомления, и в истории они должны быть те же.
+func (e *SecurityRuleEngine) recordHit(rule domain.SecurityRule, ev ruleEvent) {
+	if e == nil || e.db == nil || rule.ID == uuid.Nil {
+		return
+	}
+	actions, err := json.Marshal(ruleHitActions(rule, ev))
+	if err != nil {
+		actions = []byte("{}")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	at := ev.Time
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if _, execErr := e.db.Exec(ctx, `
+		INSERT INTO security_rule_hits
+			(rule_id, rule_name, at, camera_id, camera_name, event_id, object_class,
+			 matched_id, matched_name, plate_text, similarity, confidence, detail, actions)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)`,
+		rule.ID, rule.Name, at, nullUUID(ev.CameraID), ev.CameraName,
+		nullUUID(ev.EventID), ev.ObjectClass, nullUUID(ev.MatchedID),
+		ev.MatchedName, ev.PlateText, ev.Similarity, ev.Confidence,
+		ruleTriggerDetail(ev), actions); execErr != nil {
+		log.Warn().Err(execErr).Str("rule", rule.Name).
+			Msg("охрана: не удалось записать сработку в историю")
+	}
+}
+
+// ruleHitActions — что сценарий сделал, понятными ключами.
+//
+// Подписи — в интерфейсе: здесь только факт и подробность (текст фразы,
+// номер двери, канал). Храним пары «ключ — значение», а не готовый текст,
+// чтобы история читалась и на других языках, и без интерфейса.
+func ruleHitActions(rule domain.SecurityRule, ev ruleEvent) map[string]string {
+	act := rule.Actions
+	out := make(map[string]string, 6)
+	if act.Record != nil {
+		out["record"] = "clip"
+	}
+	if act.Speak != nil && strings.TrimSpace(act.Speak.Text) != "" {
+		out["speak"] = RenderSpeakText(act.Speak.Text, rulePlaceholders(ev))
+	}
+	if act.Notify != nil {
+		detail := RenderNotifyText(act.Notify.Detail, rulePlaceholders(ev))
+		if detail == "" {
+			detail = ev.TriggerDetail
+		}
+		out["notify"] = detail
+		if len(act.Notify.Channels) > 0 {
+			out["notify_channels"] = strings.Join(act.Notify.Channels, ",")
+		}
+		if act.Notify.Attachment != "" {
+			out["notify_attachment"] = act.Notify.Attachment
+		}
+	}
+	if act.OpenDoor != nil {
+		out["open_door"] = act.OpenDoor.DoorID
+	}
+	if act.PTZ != nil {
+		// Пресет — строка: у части камер это имя пресета, у части число,
+		// и приводить к числу в журнале сработок нечего.
+		out["ptz"] = strings.TrimSpace("пресет " + act.PTZ.Preset)
+	}
+	if act.HTTP != nil && strings.TrimSpace(act.HTTP.URL) != "" {
+		out["http"] = act.HTTP.URL
+	}
+	if act.HomeAssistant != nil && strings.TrimSpace(act.HomeAssistant.EntityID) != "" {
+		out["home_assistant"] = strings.TrimSpace(
+			act.HomeAssistant.EntityID + " " + act.HomeAssistant.Action)
+	}
+	return out
+}
+
+// nullUUID превращает нулевой UUID в NULL: колонки event_id, camera_id и
+// matched_id необязательны, а uuid.Nil в базе — «камера с нулевым id»,
+// которой не существует.
+func nullUUID(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
+}
+
+// Hits возвращает историю сработок: по одному правилу либо по всем сразу
+// (ruleID == uuid.Nil). Свежие сверху.
+func (e *SecurityRuleEngine) Hits(ctx context.Context, ruleID uuid.UUID, limit int) ([]domain.SecurityRuleHit, error) {
+	if e == nil || e.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+
+	query := `
+		SELECT h.id, h.rule_id, h.rule_name, h.at, h.camera_id, h.camera_name,
+		       h.event_id, h.object_class, h.matched_id, h.matched_name,
+		       h.plate_text, h.similarity, h.confidence, h.detail, h.actions,
+		       h.created_at, COALESCE(e.snapshot_path, '')
+		FROM security_rule_hits h
+		LEFT JOIN detection_events e ON e.id = h.event_id`
+	args := []any{}
+	if ruleID != uuid.Nil {
+		query += ` WHERE h.rule_id = $1`
+		args = append(args, ruleID)
+	}
+	query += ` ORDER BY h.at DESC LIMIT $` + strconv.Itoa(len(args)+1)
+	args = append(args, limit)
+
+	rows, err := e.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.SecurityRuleHit, 0, limit)
+	for rows.Next() {
+		var (
+			hit                 domain.SecurityRuleHit
+			cameraID, matchedID *uuid.UUID
+			eventID             *uuid.UUID
+			actionsRaw          []byte
+			snapshotPath        string
+		)
+		if scanErr := rows.Scan(&hit.ID, &hit.RuleID, &hit.RuleName, &hit.At,
+			&cameraID, &hit.CameraName, &eventID, &hit.ObjectClass,
+			&matchedID, &hit.MatchedName, &hit.PlateText,
+			&hit.Similarity, &hit.Confidence, &hit.Detail, &actionsRaw,
+			&hit.CreatedAt, &snapshotPath); scanErr != nil {
+			return nil, scanErr
+		}
+		if cameraID != nil {
+			hit.CameraID = *cameraID
+		}
+		if matchedID != nil {
+			hit.MatchedID = *matchedID
+		}
+		if eventID != nil {
+			hit.EventID = eventID.String()
+			// Снимок берётся из журнала событий по ссылке: копия в истории
+			// разошлась бы с ним после чистки архива и стоила бы места.
+			// Ссылку даём только когда снимок есть: у части событий его
+			// нет, и картинка в истории была бы битой.
+			if snapshotPath != "" {
+				hit.SnapshotURL = "/api/v1/events/" + hit.EventID + "/snapshot"
+			}
+		}
+		if len(actionsRaw) > 0 {
+			_ = json.Unmarshal(actionsRaw, &hit.Actions)
+		}
+		if hit.Actions == nil {
+			hit.Actions = map[string]string{}
+		}
+		out = append(out, hit)
+	}
+	return out, rows.Err()
 }
 
 // markTriggered записывает срабатывание правила в базу.

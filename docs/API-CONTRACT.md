@@ -440,6 +440,29 @@ PUT /api/v1/recognition/camera-thresholds/{camera_id}
 этой камеры в поиске по смыслу. Словарные совпадения (класс, цвет,
 номер) порог не отсекает: это точные условия, а не похожесть.
 
+Сценарии (правила охраны) — условия, действия и история сработок:
+
+```http
+GET  /api/v1/security/rules
+PUT  /api/v1/security/rules/{id}        // id = new — создать
+GET  /api/v1/security/hits?rule_id=&limit=   // limit до 500, по умолчанию 50
+```
+
+`min_similarity` и `min_confidence` — пороги сценария долями 0..1 (0 —
+условие не задано; значение вне диапазона — `400`). `min_similarity`
+сравнивается с похожестью совпадения со справочником (у лица — косинус
+эмбеддингов), `min_confidence` — с `confidence` события; неопознанное
+событие условие похожести не выполняет. Похожесть совпадения лежит и в
+метаданных события: `metadata.similarity`.
+
+`GET /api/v1/security/hits` отдаёт `{"hits": [...]}` — по одному правилу
+(`rule_id`) или по всем сразу, свежие сверху: `rule_id`, `rule_name`, `at`,
+`camera_name`, `event_id`, `object_class`, `matched_name`, `plate_text`,
+`similarity`, `confidence`, `detail`, `actions` (что сделал сценарий:
+`speak`, `notify`, `notify_channels`, `notify_attachment`, `open_door`,
+`record`, `ptz`, `http`, `home_assistant`), `snapshot_url`
+(`/api/v1/events/{event_id}/snapshot`, пусто у событий СКУД).
+
 Справочник номеров и привязка машины к пользователю сервера:
 
 ```http

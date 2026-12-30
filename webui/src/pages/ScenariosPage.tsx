@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  Plus, Trash2, Loader2, Save, Zap, Lock, Globe, Bell, Volume2, Film, Home,
+  Plus, Trash2, Loader2, Save, Zap, Lock, Globe, Bell, Volume2, Film, Home, History, X,
 } from 'lucide-react'
 import {
-  acsAPI, camerasAPI, facesAPI, homeAssistantAPI, securityRulesAPI, usersAPI,
-  type ACSController, type Camera as CameraInfo, type HomeAssistantEntity, type SecurityRule,
+  acsAPI, archiveAPI, camerasAPI, facesAPI, homeAssistantAPI, securityRulesAPI, usersAPI,
+  type ACSController, type Camera as CameraInfo, type HomeAssistantEntity,
+  type SecurityRule, type SecurityRuleHit,
 } from '../api/client'
 import { useToast } from '../context/ToastContext'
 import { usePermissions } from '../context/PermissionsContext'
@@ -94,6 +95,12 @@ export default function ScenariosPage() {
   const [headersText, setHeadersText] = useState('')
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
+  // История сработок правила: когда, по какому кадру и с какой уверенностью.
+  // Нужна разбором «почему в 12:58 открылась калитка и кто был в кадре» — по
+  // одному счётчику срабатываний на этот вопрос не ответить.
+  const [hitsRule, setHitsRule] = useState<SecurityRule | null>(null)
+  const [hits, setHits] = useState<SecurityRuleHit[]>([])
+  const [hitsLoading, setHitsLoading] = useState(false)
 
   // Home Assistant: адрес и токен для действий сценария, и список его
   // сущностей (реле ворот, кнопки) для выбора. Связь необязательна: без
@@ -198,10 +205,26 @@ export default function ScenariosPage() {
     object_classes: [], match_types: [],
     plate_patterns: [], plate_cooldown_sec: 60, any_mode: true,
     camera_ids: [], colors: [], directions: [], user_ids: [], face_ids: [],
+    min_similarity: 0, min_confidence: 0,
     weekdays: [], time_from: '', time_to: '',
     actions: {},
     cooldown_sec: 0, active: true, created_at: '',
   })
+
+  // openHits открывает историю сработок правила.
+  const openHits = async (rule: SecurityRule) => {
+    setHitsRule(rule)
+    setHits([])
+    setHitsLoading(true)
+    try {
+      const res = await securityRulesAPI.hits(rule.id, 50)
+      setHits(res.data.hits ?? [])
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('scenariosPage.loadFailed'))
+    } finally {
+      setHitsLoading(false)
+    }
+  }
 
   const edit = (rule: SecurityRule) => {
     setDraft({ ...rule })
@@ -234,6 +257,8 @@ export default function ScenariosPage() {
         directions: draft.directions,
         user_ids: draft.user_ids,
         face_ids: draft.face_ids,
+        min_similarity: draft.min_similarity || 0,
+        min_confidence: draft.min_confidence || 0,
         weekdays: draft.weekdays,
         time_from: draft.time_from,
         time_to: draft.time_to,
@@ -403,6 +428,14 @@ export default function ScenariosPage() {
                 </div>
                 {canManage && (
                   <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
+                    {/* История сработок — рядом с «Редактировать»: нужна
+                        ровно тогда, когда сценарий только что сработал и
+                        надо понять, по какому кадру. */}
+                    <button className="btn btn-outline btn-sm" onClick={() => void openHits(rule)}
+                      title={t('scenariosPage.historyHint')}>
+                      <History size={13} />
+                      {t('scenariosPage.history')}
+                    </button>
                     <button className="btn btn-outline btn-sm" onClick={() => edit(rule)}>
                       <Save size={13} />
                       {t('scenariosPage.edit')}
@@ -559,6 +592,47 @@ export default function ScenariosPage() {
                       </div>
                     </>
                   )}
+
+                  {/* Уверенность: насколько сильно нужно верить детектору и
+                      совпадению со справочником. 30.12.2026 сценарий «himik
+                      лицо» открыл калитку по чужому человеку: лицо 14×24
+                      пикселя, оценка детектора 0.58, похожесть 0.40 — и этого
+                      хватило. Порог здесь свой у сценария: общий порог
+                      распознавания один на всё и для двери слишком мягкий. */}
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.trust')}
+                  </div>
+                  <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                    <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        {t('scenariosPage.minSimilarity')}
+                      </span>
+                      <input className="input" type="number" style={{ width: 120, fontSize: 13 }}
+                        min={0} max={1} step={0.05}
+                        value={draft.min_similarity || ''}
+                        placeholder="0"
+                        onChange={(e) => setDraft({
+                          ...draft,
+                          min_similarity: Math.min(1, Math.max(0, Number(e.target.value) || 0)),
+                        })} />
+                    </label>
+                    <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        {t('scenariosPage.minConfidence')}
+                      </span>
+                      <input className="input" type="number" style={{ width: 120, fontSize: 13 }}
+                        min={0} max={1} step={0.05}
+                        value={draft.min_confidence || ''}
+                        placeholder="0"
+                        onChange={(e) => setDraft({
+                          ...draft,
+                          min_confidence: Math.min(1, Math.max(0, Number(e.target.value) || 0)),
+                        })} />
+                    </label>
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.trustHint')}
+                  </div>
 
                   {/* Направление пересечения линии камеры: «заехал» и
                       «выехал» на одной камере различаются только им. */}
@@ -992,6 +1066,103 @@ export default function ScenariosPage() {
           </div>
         </div>
       )}
+
+      {/* История сработок правила: кадр, когда, насколько уверенно
+          сработало и что сценарий сделал. Снимок берётся по ссылке из
+          журнала событий — у события СКУД его нет. */}
+      {hitsRule && (
+        <div
+          onClick={() => setHitsRule(null)}
+          style={{
+            position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            zIndex: 1000, padding: 20,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="card"
+            style={{
+              maxWidth: 900, width: '100%', display: 'grid', gap: 12,
+              maxHeight: '88vh', overflowY: 'auto',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0, fontSize: 15 }}>
+                {t('scenariosPage.historyTitle', { name: hitsRule.name })}
+              </h3>
+              <button className="btn btn-outline btn-sm" onClick={() => setHitsRule(null)}>
+                <X size={14} />
+              </button>
+            </div>
+
+            {hitsLoading && (
+              <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                <Loader2 size={14} className="spin" /> {t('scenariosPage.historyLoading')}
+              </div>
+            )}
+            {!hitsLoading && hits.length === 0 && (
+              <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                {t('scenariosPage.historyEmpty')}
+              </div>
+            )}
+            {!hitsLoading && hits.map((hit) => (
+              <div key={hit.id} style={{
+                display: 'flex', gap: 10, padding: 10,
+                border: '1px solid var(--border)', borderRadius: 8,
+              }}>
+                {hit.snapshot_url && hit.event_id ? (
+                  <img
+                    src={archiveAPI.snapshotUrl(hit.event_id)}
+                    alt=""
+                    style={{ width: 128, height: 72, objectFit: 'cover', borderRadius: 6, background: '#000' }}
+                  />
+                ) : (
+                  <div style={{
+                    width: 128, height: 72, borderRadius: 6, background: 'var(--input-bg, #12141a)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    fontSize: 11, color: 'var(--text-secondary)', textAlign: 'center',
+                  }}>
+                    {t('scenariosPage.historyNoSnapshot')}
+                  </div>
+                )}
+                <div style={{ display: 'grid', gap: 3, fontSize: 12, minWidth: 0 }}>
+                  <div>
+                    <strong>{formatWhen(hit.at)}</strong>
+                    {/* «Подробность» уже начинается с камеры («домофон · himik»),
+                        поэтому вторым её не печатаем: «домофон · домофон · himik». */}
+                    {hit.detail
+                      ? ` · ${hit.detail}`
+                      : hit.camera_name ? ` · ${hit.camera_name}` : ''}
+                  </div>
+                  <div style={{ color: 'var(--text-secondary)' }}>
+                    {hit.object_class ? `${hit.object_class}` : ''}
+                    {hit.matched_name ? ` · ${hit.matched_name}` : ''}
+                    {hit.plate_text ? ` · ${hit.plate_text}` : ''}
+                    {hit.similarity > 0
+                      ? ` · ${t('scenariosPage.hitSimilarity', { value: Math.round(hit.similarity * 100) })}`
+                      : ''}
+                    {hit.confidence > 0
+                      ? ` · ${t('scenariosPage.hitConfidence', { value: Math.round(hit.confidence * 100) })}`
+                      : ''}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {Object.entries(hit.actions).map(([key, value]) => (
+                      <span key={key} style={{
+                        fontSize: 11, padding: '1px 6px', borderRadius: 999,
+                        border: '1px solid var(--border)', color: 'var(--text-secondary)',
+                      }}>
+                        {t(`scenariosPage.hitAction_${key}`, { defaultValue: key })}
+                        {value ? `: ${value}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -1031,6 +1202,12 @@ function describeWhen(
   }
   if (rule.face_ids.length > 0) {
     parts.push(`${t('scenariosPage.faces')}: ${rule.face_ids.map(faceName).join(', ')}`)
+  }
+  if (rule.min_similarity > 0) {
+    parts.push(`${t('scenariosPage.minSimilarity')} ≥ ${Math.round(rule.min_similarity * 100)}%`)
+  }
+  if (rule.min_confidence > 0) {
+    parts.push(`${t('scenariosPage.minConfidence')} ≥ ${Math.round(rule.min_confidence * 100)}%`)
   }
   if (rule.directions.length > 0) {
     parts.push(`${t('scenariosPage.directions')}: ${rule.directions

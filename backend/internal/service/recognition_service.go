@@ -90,9 +90,10 @@ func (s *RecognitionService) MatchFace(ctx context.Context, embedding []float32)
 	}
 
 	out := domain.MatchResult{
-		Type: domain.MatchKnown,
-		ID:   best.id,
-		Name: best.name,
+		Type:       domain.MatchKnown,
+		ID:         best.id,
+		Name:       best.name,
+		Similarity: best.similarity,
 	}
 	// Привязанный к лицу пользователь едет вместе с совпадением: так же,
 	// как у номеров, сценарий отличает «пришла Катя» от «пришло лицо из

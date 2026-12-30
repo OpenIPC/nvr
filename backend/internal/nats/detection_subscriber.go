@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -191,6 +192,13 @@ type WatchEvent struct {
 	// привязан номер в справочнике. nil — не привязан.
 	MatchedUserID   *uuid.UUID
 	MatchedUserName string
+	// MatchSimilarity — похожесть совпадения со справочником (лицо); 0 —
+	// совпадения нет либо источник похожесть не считает.
+	MatchSimilarity float64
+	// Confidence — уверенность детекции события (та же оценка, что лежит в
+	// колонке confidence). Нужна сценарию: «не открывать дверь по лицу,
+	// которого детектор толком не разглядел».
+	Confidence float64
 	// Crossing — направление пересечения линии камеры: forward или
 	// backward. Пусто — событие не про пересечение линии.
 	Crossing string
@@ -749,12 +757,21 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 		meta = s.enrichVehicleAttributes(ctx, cameraID, ev, captionJPEG)
 		meta = s.filterVehicleAttributes(ctx, meta)
 	}
-	metaJSON, _ := json.Marshal(meta)
 
 	// Сопоставление со справочниками: лицо — по эмбеддингу, номер — по тексту.
 	// Результат кладём в отдельные колонки, чтобы по ним можно было фильтровать
 	// в интерфейсе (поиск по JSONB заметно медленнее).
 	match := s.matchEvent(ctx, ev)
+	// Похожесть совпадения кладём в метаданные события: её показывают история
+	// сработок сценариев и журнал событий («himik, похожесть 0.40»), а по
+	// одной только галочке «known» оператор не может судить, верить ли ему.
+	if match.Similarity > 0 {
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		meta["similarity"] = math.Round(match.Similarity*1000) / 1000
+	}
+	metaJSON, _ := json.Marshal(meta)
 
 	// Определяем, что именно вызвало событие: это попадёт в запись архива,
 	// чтобы потом было понятно, почему она появилась.
@@ -895,7 +912,9 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 			MatchedID:       match.ID,
 			MatchedUserID:   match.UserID,
 			MatchedUserName: match.UserName,
+			MatchSimilarity: match.Similarity,
 			MatchType:       string(match.Type),
+			Confidence:      ev.Confidence,
 			Crossing:        crossing,
 			PlateText:       plateText,
 			Triggers:        watchTriggers,
