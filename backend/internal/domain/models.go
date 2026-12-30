@@ -1531,6 +1531,11 @@ const (
 	DeviceTypeCamera = "camera"
 	// DeviceTypeIntercom — домофон, трубка или вызывная панель.
 	DeviceTypeIntercom = "intercom"
+	// DeviceTypeRecorder — сетевой видеорегистратор (DVR/NVR/HVR).
+	//
+	// Заводить его надо не карточкой камеры, а регистратором: у него свои
+	// каналы и свой архив, и в сканере это отдельная находка.
+	DeviceTypeRecorder = "recorder"
 )
 
 // DiscoveredCamera — камера, найденная при сканировании
@@ -1581,6 +1586,12 @@ type DiscoveredCamera struct {
 	// учётную запись правильного вида: вид определяет драйвер Asterisk,
 	// а от драйвера зависит, будет ли устройство звонить вообще.
 	SipKind  string `json:"sip_kind,omitempty"`
+	// Serial — серийный номер устройства, если оно себя назвало (у
+	// регистраторов XM он приходит в ответе службы обнаружения).
+	Serial string `json:"serial,omitempty"`
+	// Channels — сколько видеоканалов у устройства. Заполняется у
+	// регистраторов: по нему видно, сколько камер на нём всего.
+	Channels int    `json:"channels,omitempty"`
 	Snapshot string `json:"snapshot,omitempty"`
 	Username string `json:"username,omitempty"` // учётные данные, которые подошли
 	Password string `json:"password,omitempty"`

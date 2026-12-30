@@ -3171,6 +3171,13 @@ export default {
   },
 
   scannerPage: {
+    recorderBadge: 'Регистратор',
+    recorderChannels: 'каналов: {{n}}',
+    recorderAdd: 'Завести регистратором',
+    recorderAdded: 'Регистратор {{ip}} добавлен — откройте его карточку',
+    recorderAddFailed: 'Не удалось завести регистратор',
+    howDvrip: 'по протоколу DVRIP (поиск регистраторов Xiongmai)',
+    sourceDvrip: 'поиск регистраторов DVRIP',
     title: 'Сканер камер',
     subtitle:
       'Поиск камер в локальной сети и в подключённых подсетях — OpenIPC, Hikvision, Dahua, Vivotek, ONVIF',

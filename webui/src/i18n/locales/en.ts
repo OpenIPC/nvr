@@ -3138,6 +3138,13 @@ export default {
   },
 
   scannerPage: {
+    recorderBadge: 'Recorder',
+    recorderChannels: 'channels: {{n}}',
+    recorderAdd: 'Add as recorder',
+    recorderAdded: 'Recorder {{ip}} added — open its card',
+    recorderAddFailed: 'Could not add the recorder',
+    howDvrip: 'by DVRIP protocol (Xiongmai recorder discovery)',
+    sourceDvrip: 'DVRIP recorder discovery',
     title: 'Camera scanner',
     subtitle:
       'Finding cameras on the local network and in routed subnets — OpenIPC, Hikvision, Dahua, Vivotek, ONVIF',

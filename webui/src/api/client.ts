@@ -652,7 +652,7 @@ export interface DiscoveredCamera {
    * Домофон заводится не камерой, а абонентом SIP — иначе у него не будет
    * ни изображения, ни звонка.
    */
-  device_type?: 'camera' | 'intercom'
+  device_type?: 'camera' | 'intercom' | 'recorder'
   /**
    * Вид абонента SIP для домофона: panel, camera, monitor, softphone.
    * Вид определяет драйвер Asterisk, а от драйвера зависит, будет ли
@@ -670,6 +670,16 @@ export interface DiscoveredCamera {
   already_added?: boolean
   /** Идентификатор заведённой камеры — если already_added = true. */
   added_id?: string
+  /**
+   * Серийный номер устройства, если оно себя назвало: у регистраторов XM
+   * он приходит в ответе службы обнаружения DVRIP.
+   */
+  serial?: string
+  /** Сколько видеоканалов у устройства (заполняется у регистраторов). */
+  channels?: number
+  /** Учётные данные, которые подошли при опросе устройства. */
+  username?: string
+  password?: string
 }
 
 export interface ScanResult {

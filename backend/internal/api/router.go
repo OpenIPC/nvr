@@ -312,6 +312,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		// идёт с абонентами SIP, а не только с камерами.
 		scannerH = scannerH.WithSipAccounts(cfg.SIPRepo)
 	}
+	if cfg.DB != nil {
+		// И регистраторы: они живут в своей таблице, а не среди камер,
+		// поэтому сверка нужна отдельная.
+		scannerH = scannerH.WithRecorders(postgres.NewRecorderRepo(cfg.DB))
+	}
 	camHealthH := handlers.NewCameraHealthHandler(cfg.HealthSvc)
 	camSettingsH := handlers.NewCameraSettingsHandler(cfg.SettingsSvc)
 	camPreviewH := handlers.NewCameraPreviewHandler(cfg.PreviewSvc, tokenAuth)

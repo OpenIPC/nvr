@@ -13,11 +13,22 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"time"
 
 	"github.com/nvr/backend/internal/dvr"
 )
+
+// incIP переводит адрес к следующему: перебор подсети без внешних библиотек.
+func incIP(ip net.IP) {
+	for i := len(ip) - 1; i >= 0; i-- {
+		ip[i]++
+		if ip[i] != 0 {
+			return
+		}
+	}
+}
 
 func main() {
 	host := flag.String("host", "", "адрес регистратора")
@@ -26,7 +37,38 @@ func main() {
 	user := flag.String("user", "admin", "имя пользователя")
 	pass := flag.String("pass", "", "пароль")
 	days := flag.Int("days", 1, "за сколько суток показать записи")
+	// discovered — только поиск в сети: печатает найденные регистраторы и
+	// выходит. Нужен, чтобы проверить обнаружение без заведения устройства.
+	search := flag.Bool("discover", false, "найти регистраторы в сети по DVRIP")
+	subnet := flag.String("subnet", "", "подсеть для адресного поиска (например, 192.168.1.0/24)")
 	flag.Parse()
+
+	if *search {
+		opts := dvr.DiscoverOptions{Timeout: 3 * time.Second}
+		if *subnet != "" {
+			_, ipnet, err := net.ParseCIDR(*subnet)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "подсеть:", err)
+				os.Exit(2)
+			}
+			for ip := ipnet.IP.Mask(ipnet.Mask); ipnet.Contains(ip); incIP(ip) {
+				opts.Targets = append(opts.Targets, ip.String())
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		found, err := dvr.Discover(ctx, opts)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "поиск:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("найдено регистраторов: %d\n", len(found))
+		for _, f := range found {
+			fmt.Printf("  %s: серийник %s, mac %s, имя %q, каналов %d, порты tcp %d / http %d\n",
+				f.IP, f.Serial, f.MAC, f.Name, f.Channels, f.TCPPort, f.HTTPPort)
+		}
+		return
+	}
 
 	if *host == "" {
 		fmt.Fprintln(os.Stderr, "нужен -host")
