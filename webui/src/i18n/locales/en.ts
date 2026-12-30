@@ -1360,7 +1360,7 @@ export default {
     rulePlateCooldown: 'Per-plate cooldown, s',
     rulePlates: 'Plates (comma-separated, "*" matches anything)',
     rulePlatesPlaceholder: 'A123BC77, A123*, *147',
-    rulePlatesHint: 'The rule fires only when the recognised plate matches one of the patterns. Empty — no plate condition. Applies to plate events (class plate); Cyrillic/Latin look-alikes are equivalent.',
+    rulePlatesHint: 'The rule fires only when the recognised plate matches one of the patterns. Empty — no plate condition. Applies to plate events (class plate); Cyrillic/Latin look-alikes are equivalent. Without «*» the whole plate must match: «A123BC77» — exactly that plate, «A123*» — anything starting with A123, «*147» — any plate of region 147.',
     ruleAnyMode: 'Run in any security mode, including disarmed',
     ruleModes: 'Modes (empty — all except disarmed)',
     ruleZones: 'Zones (empty — any)',

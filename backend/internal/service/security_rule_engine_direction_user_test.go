@@ -79,3 +79,55 @@ func TestNormalizeDirections(t *testing.T) {
 		}
 	}
 }
+
+// TestRuleMatchesPlatePrefixStaysExact — живой случай сценария «катя финик
+// открытие ворот откатных»: в поле номеров было написано «E217HY» без «*»,
+// и сценарий не срабатывал ни разу, хотя номер E217HY147 распознавался.
+// Без звёздочки шаблон обязан совпасть целиком, поэтому префикс номера
+// нужно задавать как «E217HY*». Тест держит это правило вместе с остальными
+// условиями того сценария: known + привязка номера к пользователю.
+func TestRuleMatchesPlatePrefixStaysExact(t *testing.T) {
+	e := acsTestEngine(t)
+	katya := uuid.New()
+
+	// Как в сценарии после исправления шаблона.
+	rule := domain.SecurityRule{
+		Source:        "detection",
+		ObjectClasses: []string{"plate"},
+		MatchTypes:    []string{"known"},
+		PlatePatterns: []string{"E217HY*"},
+		UserIDs:       []uuid.UUID{katya},
+	}
+	known := ruleEvent{
+		ObjectClass: "plate", PlateText: "E217HY147",
+		MatchType: "known", MatchedUserID: &katya,
+	}
+	if !e.ruleMatchesEvent(rule, known) {
+		t.Error("известный номер кати E217HY147 должен подходить под шаблон E217HY*")
+	}
+
+	// Та же ошибка OCR, что была на камере «забор»: 167 вместо 147.
+	// Номер не найден в справочнике — условие «есть в базе» не выполнено,
+	// даже если шаблон-префикс его пропускает.
+	misread := ruleEvent{
+		ObjectClass: "plate", PlateText: "E217HY167", MatchType: "unknown",
+	}
+	if e.ruleMatchesEvent(rule, misread) {
+		t.Error("ошибочно прочитанный номер не должен открывать ворота")
+	}
+
+	// Номер из справочника, но без привязки к пользователю.
+	orphan := ruleEvent{
+		ObjectClass: "plate", PlateText: "E217HY147", MatchType: "known",
+	}
+	if e.ruleMatchesEvent(rule, orphan) {
+		t.Error("номер без привязки к пользователю не должен подходить")
+	}
+
+	// Тот самый капкан: шаблон без «*» не совпадает с полным номером.
+	exact := rule
+	exact.PlatePatterns = []string{"E217HY"}
+	if e.ruleMatchesEvent(exact, known) {
+		t.Error("шаблон без «*» не должен совпадать с E217HY147 — только целиком")
+	}
+}

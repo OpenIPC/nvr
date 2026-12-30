@@ -1229,7 +1229,7 @@ export default {
     ruleCooldown: '冷却，秒',
     rulePlateCooldown: '按车牌冷却，秒',
     rulePlates: '车牌（逗号分隔，"*" 匹配任意字符）',
-    rulePlatesHint: '仅当识别的车牌与其中一个模板匹配时规则才触发。留空则不按车牌限制。仅适用于车牌事件（类别 plate）；西里尔/拉丁形似字母视为相同。',
+    rulePlatesHint: '仅当识别的车牌与其中一个模板匹配时规则才触发。留空则不按车牌限制。仅适用于车牌事件（类别 plate）；西里尔/拉丁形似字母视为相同。没有「*」时必须整个车牌完全一致：「A123BC77」— 仅该车牌，「A123*」— 以 A123 开头的车牌，「*147」— 147 地区的任意车牌。',
     rulePlatesPlaceholder: 'A123BC77, A123*, *147',
     ruleAnyMode: '在任何布防模式下执行（包括撤防）',
     ruleModes: '模式（留空表示除“已撤防”外的全部）',
