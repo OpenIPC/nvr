@@ -5138,3 +5138,108 @@ export const securitySchedulesAPI = {
     api.put<SecuritySchedule>(`/security/schedules/${id || 'new'}`, s),
   remove: (id: string) => api.delete(`/security/schedules/${id}`),
 }
+
+
+// --- Видеорегистраторы (DVR/NVR/HVR) ---
+
+/** Раздел диска регистратора. */
+export interface RecorderDisk {
+  number: number
+  size_mb: number
+  free_mb: number
+  ready: boolean
+}
+
+/** Канал регистратора и его связь с камерой сервера. */
+export interface RecorderChannel {
+  recorder_id: string
+  number: number
+  name: string
+  online: boolean
+  recording: boolean
+  bitrate: number
+  camera_id?: string
+  camera_name?: string
+}
+
+/**
+ * Видеорегистратор в сети: каналы, диск, производитель.
+ *
+ * Это не камера: у регистратора свои каналы и свой архив, а камеры сервера
+ * по его каналам лишь заводятся отдельно (кнопкой «Подключить»).
+ */
+export interface Recorder {
+  id: string
+  name: string
+  vendor: string
+  host: string
+  port: number
+  username: string
+  has_password: boolean
+  model: string
+  firmware: string
+  serial: string
+  channels_total: number
+  online: boolean
+  last_seen_at?: string
+  last_error: string
+  device_time?: string
+  disks: RecorderDisk[]
+  channels: RecorderChannel[]
+  attached: number
+  created_at: string
+  updated_at: string
+}
+
+/** Запись из архива регистратора (для шкалы времени). */
+export interface RecorderTimelineItem {
+  id: string
+  recorder_id: string
+  channel: number
+  file: string
+  start_time: string
+  end_time: string
+  size_bytes: number
+}
+
+export interface RecorderTimelineData {
+  date: string
+  channel: number
+  items: RecorderTimelineItem[]
+  note: string
+  playback: boolean
+}
+
+export const recordersAPI = {
+  list: () => api.get<Recorder[]>('/recorders'),
+  get: (id: string) => api.get<Recorder>(`/recorders/${id}`),
+  create: (body: {
+    name: string
+    vendor?: string
+    host: string
+    port?: number
+    username?: string
+    password?: string
+  }) => api.post<Recorder>('/recorders', body),
+  update: (id: string, body: {
+    name?: string
+    vendor?: string
+    host?: string
+    port?: number
+    username?: string
+    password?: string
+  }) => api.patch<Recorder>(`/recorders/${id}`, body),
+  remove: (id: string) => api.delete(`/recorders/${id}`),
+  // Опрос устройства по требованию: ждёт ответа регистратора.
+  refresh: (id: string) => api.post<Recorder>(`/recorders/${id}/refresh`),
+  // Завести камеру сервера по каналу регистратора.
+  attach: (id: string, channel: number) =>
+    api.post<Camera>(`/recorders/${id}/channels/${channel}/attach`),
+  detach: (id: string, channel: number) =>
+    api.delete(`/recorders/${id}/channels/${channel}/attach`),
+  // Записи канала из архива регистратора за сутки.
+  timeline: (id: string, channel: number, date: string) =>
+    api.get<RecorderTimelineData>(`/recorders/${id}/channels/${channel}/timeline`, {
+      params: { date },
+    }),
+}

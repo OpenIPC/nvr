@@ -282,6 +282,14 @@ func main() {
 	switchRepo := postgres.NewSwitchRepo(db)
 	switchSvc := service.NewSwitchService(switchRepo, "", 0)
 
+	// Видеорегистраторы: чужие DVR/NVR/HVR со своими каналами и архивом.
+	//
+	// Опрашиваются фоново, как и коммутаторы: каналы на регистраторе меняет
+	// человек у устройства, а не наш интерфейс, и узнать об этом можно только
+	// опросом.
+	dvrRepo := postgres.NewRecorderRepo(db)
+	dvrSvc := service.NewDVRService(dvrRepo, cameraSvc)
+
 	// Доступ к камерам по их собственным протоколам.
 	//
 	// Способ обращения выбирается по производителю и проверяется опросом:
@@ -1247,6 +1255,7 @@ func main() {
 		TrackStore:        trackStore,
 		DecisionStore:     decisionStore,
 		SwitchSvc:         switchSvc,
+		DVRService:        dvrSvc,
 		CameraAPISvc:      cameraAPISvc,
 		CameraFirmwareSvc: cameraFirmwareSvc,
 		CameraSIPSvc:      cameraSIPSvc,
@@ -1340,6 +1349,10 @@ func main() {
 	pollCtx, stopPolling := context.WithCancel(context.Background())
 	defer stopPolling()
 	go switchSvc.RunPolling(pollCtx)
+
+	// Тот же цикл для регистраторов: их карточка должна быть свежей и без
+	// открытой страницы — по ней видно, идёт ли запись и есть ли диск.
+	go dvrSvc.RunPolling(pollCtx)
 
 	go func() {
 		log.Info().Int("port", cfg.Port).Msg("server starting")

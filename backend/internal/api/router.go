@@ -81,6 +81,13 @@ type RouterConfig struct {
 	// и обслуживает не только камеры, а питание порта — действие над
 	// физическим устройством, а не над записью в базе.
 	SwitchSvc *service.SwitchService
+	// DVRService — видеорегистраторы (DVR/NVR/HVR): карточка, каналы, диск и
+	// подключение каналов камерами.
+	//
+	// nil допустим: тогда раздел просто не работает. Как и у коммутаторов,
+	// это не часть камер — у регистратора свои каналы и свой архив, которых у
+	// камеры нет.
+	DVRService *service.DVRService
 	// CameraAPISvc — доступ к камерам по их собственным протоколам:
 	// сведения об устройстве, состояние, перезагрузка.
 	//
@@ -347,6 +354,14 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	liveH = liveH.WithTracks(cfg.TrackStore)
 	// Коммутаторы: питание портов и мониторинг.
 	switchH := handlers.NewSwitchHandler(cfg.SwitchSvc)
+	// Видеорегистраторы: карточка устройства, каналы, диск.
+	//
+	// nil допустим — тогда раздел не подключается: без опроса устройств он
+	// всё равно показывал бы пустые карточки.
+	var recorderH *handlers.RecorderHandler
+	if cfg.DVRService != nil {
+		recorderH = handlers.NewRecorderHandler(cfg.DVRService)
+	}
 	// Доступ к камерам по их собственным протоколам.
 	cameraAPIH := handlers.NewCameraAPIHandler(cfg.CameraAPISvc)
 	// Прошивки камер: адрес для скачивания образа камерой — из настройки,
@@ -1287,6 +1302,21 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// физическом подключении, которых у самой камеры нет.
 			r.Get("/switches", switchH.List)
 			r.Post("/switches", switchH.Create)
+
+				// Видеорегистраторы: список, карточка, опрос и подключение
+				// каналов камерами. Живут в одном блоке с коммутаторами: это
+				// такие же устройства в сети, а не камеры.
+				if recorderH != nil {
+					r.Get("/recorders", recorderH.List)
+					r.Post("/recorders", recorderH.Create)
+					r.Get("/recorders/{id}", recorderH.Get)
+					r.Patch("/recorders/{id}", recorderH.Update)
+					r.Delete("/recorders/{id}", recorderH.Delete)
+					r.Post("/recorders/{id}/refresh", recorderH.Refresh)
+					r.Post("/recorders/{id}/channels/{channel}/attach", recorderH.AttachChannel)
+					r.Delete("/recorders/{id}/channels/{channel}/attach", recorderH.DetachChannel)
+					r.Get("/recorders/{id}/channels/{channel}/timeline", recorderH.RecorderTimeline)
+				}
 			// Поиск рассылает широковещательный запрос, поэтому вынесен
 			// отдельно от списка: список читается из базы мгновенно, а
 			// поиск ждёт ответа устройств несколько секунд.

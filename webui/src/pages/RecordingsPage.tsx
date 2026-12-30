@@ -2,7 +2,8 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
 import {
-  eventsAPI, recordingsAPI, camerasAPI, archiveAPI, savedSearchAPI,
+  eventsAPI, recordingsAPI, camerasAPI, archiveAPI, savedSearchAPI, recordersAPI,
+  type Recorder, type RecorderChannel,
   type CalendarDay, type TimelineItem, type Camera, type DetectionEvent,
   type TimelineDetectionMark, type TimelineMatch, type TimelineSearchInfo,
   type SemanticMatch, type SavedSearch, type ArchiveSearchDiagnostics,
@@ -12,7 +13,7 @@ import { useToast } from '../context/ToastContext'
 import { vehicleAttrsText, vehicleFromApi } from '../utils/vehicleAttrs'
 import {
   Calendar, ChevronLeft, ChevronRight, Play, Loader2, Film, Clock,
-  X, Video, Search, RotateCcw, Bell, Save,
+  X, Video, Search, RotateCcw, Bell, Save, HardDrive,
 } from 'lucide-react'
 
 /**
@@ -386,6 +387,27 @@ export default function RecordingsPage() {
   const [tracks, setTracks] = useState<Track[]>([])
 
   /**
+   * Источник архива: наш (MinIO) или диск подключённого регистратора.
+   *
+   * У регистратора свой архив на своём диске, и живёт он по часам
+   * устройства: записи ищутся его протоколом, а не в нашей базе.
+   * Переключатель показывается только для камеры, заведённой по каналу
+   * регистратора, — у остальных второго источника просто нет.
+   */
+  const [archiveSource, setArchiveSource] = useState<'local' | 'recorder'>('local')
+  const [recorders, setRecorders] = useState<Recorder[]>([])
+
+  // Список регистраторов нужен только для переключателя источника: если
+  // ни одна камера не с регистратора, страница работает как раньше.
+  useEffect(() => {
+    let cancelled = false
+    recordersAPI.list()
+      .then((res) => { if (!cancelled) setRecorders(res.data || []) })
+      .catch(() => { /* без регистраторов архив работает как прежде */ })
+    return () => { cancelled = true }
+  }, [])
+
+  /**
    * Режим показа камер: все в одной дорожке или только выбранные.
    *
    * Отдельный переключатель, а не «пустой выбор = все»: оператору нужно
@@ -591,6 +613,27 @@ export default function RecordingsPage() {
     [cameraMode, selected],
   )
 
+  // Камера → регистратор и канал, с которых она заведена.
+  const recorderLink = useMemo(() => {
+    const map = new Map<string, { recorder: Recorder; channel: RecorderChannel }>()
+    for (const rec of recorders) {
+      for (const ch of rec.channels || []) {
+        if (ch.camera_id) map.set(ch.camera_id, { recorder: rec, channel: ch })
+      }
+    }
+    return map
+  }, [recorders])
+
+  // Источник архива регистратора доступен только одной выбранной камере:
+  // у «всех камер в одной дорожке» один источник выбрать нельзя.
+  const recorderSource = selected.length === 1 ? recorderLink.get(selected[0]) : undefined
+
+  // Выбор сбрасывается, как только камера перестала быть камерой
+  // регистратора: иначе шкала осталась бы пустой без объяснения.
+  useEffect(() => {
+    if (!recorderSource && archiveSource === 'recorder') setArchiveSource('local')
+  }, [recorderSource, archiveSource])
+
   // Дни месяца, в которые есть записи.
   //
   // Пересчитываем вместе с фильтрами: календарь — часть того же запроса
@@ -638,6 +681,60 @@ export default function RecordingsPage() {
     const load = async () => {
       const names = new Map(cameras.map((c) => [c.id, c.name]))
       const ids = camerasKey ? camerasKey.split(',') : ['']
+
+      // Архив на диске регистратора: записи отдаёт само устройство, а не
+      // наша база, поэтому и запрос другой. Показываем только выбранную
+      // камеру — у «всех камер в одной дорожке» источника не выбрать.
+      if (archiveSource === 'recorder' && recorderSource && ids.length === 1 && ids[0]) {
+        const camID = ids[0]
+        const camName = names.get(camID) || t('recordingsPage.cameraFallback')
+        setTracks([{
+          cameraID: camID, cameraName: camName, color: TRACK_COLORS[0],
+          items: [], loading: true,
+        }])
+        try {
+          const res = await recordersAPI.timeline(
+            recorderSource.recorder.id, recorderSource.channel.number, selectedDate,
+          )
+          const dayStart = new Date(`${selectedDate}T00:00:00`).getTime()
+          const dayMs = 86400000
+          const items: TimelineItem[] = (res.data.items || []).map((it) => {
+            const start = new Date(it.start_time).getTime()
+            const end = new Date(it.end_time).getTime()
+            return {
+              id: it.id,
+              camera_id: camID,
+              camera_name: camName,
+              start_time: it.start_time,
+              end_time: it.end_time,
+              trigger_type: 'recorder',
+              trigger_detail: it.file,
+              file_path: `dvr:${recorderSource.recorder.id}:${recorderSource.channel.number}:${it.file}`,
+              start_ratio: Math.max(0, (start - dayStart) / dayMs),
+              end_ratio: Math.min(1, (end - dayStart) / dayMs),
+            }
+          })
+          if (!cancelled) {
+            setTracks([{
+              cameraID: camID, cameraName: camName, color: TRACK_COLORS[0],
+              items, loading: false,
+            }])
+            // Пустой список с пояснением — не сбой: например, на
+            // регистраторе нет диска. Сказать об этом важнее, чем
+            // показать пустую шкалу без объяснений.
+            if (res.data.note) toast.info(res.data.note)
+          }
+        } catch (err: any) {
+          if (!cancelled) {
+            setTracks([{
+              cameraID: camID, cameraName: camName, color: TRACK_COLORS[0],
+              items: [], loading: false,
+            }])
+            toast.error(err.response?.data?.error || t('recordingsPage.recorderFailed'))
+          }
+        }
+        return
+      }
 
       // Сразу показываем дорожки в состоянии загрузки — оператор видит,
       // что запрос ушёл, вместо пустого места.
@@ -732,7 +829,7 @@ export default function RecordingsPage() {
     // Имена камер читаются из замыкания: список нужен только для подписи,
     // и его обновление не должно перезапускать загрузку записей.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDate, camerasKey, timeFrom, timeTo, searchQuery, toast, detectionFilter, reloadToken])
+  }, [selectedDate, camerasKey, timeFrom, timeTo, searchQuery, toast, detectionFilter, reloadToken, archiveSource, recorderSource])
 
   /**
    * Открытие записи в момент события из уведомления.
@@ -1483,6 +1580,31 @@ export default function RecordingsPage() {
             )
           })}
         </div>
+
+        {/* Источник архива: наш или диск регистратора. Показывается, только
+            когда выбрана одна камера, заведённая по каналу регистратора. */}
+        {recorderSource && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <HardDrive size={16} style={{ color: 'var(--accent)' }} />
+            <span style={{ fontSize: 13 }}>{t('recordingsPage.archiveSource')}</span>
+            <button
+              className={`btn ${archiveSource === 'local' ? 'btn-primary' : 'btn-outline'} btn-sm`}
+              onClick={() => setArchiveSource('local')}
+            >
+              {t('recordingsPage.archiveSourceLocal')}
+            </button>
+            <button
+              className={`btn ${archiveSource === 'recorder' ? 'btn-primary' : 'btn-outline'} btn-sm`}
+              onClick={() => setArchiveSource('recorder')}
+              title={recorderSource.recorder.name}
+            >
+              {t('recordingsPage.archiveSourceRecorder')}
+            </button>
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              {recorderSource.recorder.name} · канал {recorderSource.channel.number + 1}
+            </span>
+          </div>
+        )}
 
         {/* Вид записи, тип детекции и свободный запрос */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -2340,7 +2462,17 @@ export default function RecordingsPage() {
                       return (
                         <button
                           key={item.id}
-                          onClick={() => setPlaying({ item, color: track.color })}
+                          onClick={() => {
+                            // Записи регистратора показываются на шкале, но
+                            // не проигрываются: поток архива отдаёт само
+                            // устройство своим протоколом, и это отдельная
+                            // работа. Честнее сказать это сразу.
+                            if (item.file_path?.startsWith('dvr:')) {
+                              toast.info(t('recordingsPage.recorderPlaybackSoon'))
+                              return
+                            }
+                            setPlaying({ item, color: track.color })
+                          }}
                           onDoubleClick={() => exportClip(item)}
                           title={`${item.camera_name}\n${fmtTime(item.start_time)} — ${fmtTime(item.end_time)}${item.trigger_type ? `\n${triggerLabel(item.trigger_type)}` : ''}${
                             matchInfo
