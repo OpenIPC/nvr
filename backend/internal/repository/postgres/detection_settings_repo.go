@@ -186,6 +186,18 @@ func (r *DetectionSettingsRepo) listSettings(ctx context.Context, filter string)
 // Update применяет частичное обновление и возвращает итоговые настройки.
 // Поля-указатели со значением nil означают «не менять».
 func (r *DetectionSettingsRepo) Update(ctx context.Context, cameraID uuid.UUID, req domain.UpdateDetectionSettingsRequest) (*domain.DetectionSettings, error) {
+	// Строки настроек может ещё не быть — камеру только завели. Запрос ниже
+	// вставляет только camera_id, а переданные значения применяются лишь
+	// в ветке ON CONFLICT DO UPDATE: при первой записи конфликта нет, и
+	// настройки терялись (оператор включал запись, а она оставалась «off»,
+	// помогало только повторное сохранение). Поэтому сначала гарантируем,
+	// что строка существует, и только потом обновляем её.
+	if _, err := r.db.Exec(ctx,
+		`INSERT INTO detection_settings (camera_id) VALUES ($1)
+		 ON CONFLICT (camera_id) DO NOTHING`, cameraID); err != nil {
+		return nil, fmt.Errorf("ensure detection settings: %w", err)
+	}
+
 	// COALESCE: если параметр NULL — оставляем текущее значение.
 	const q = `
 		INSERT INTO detection_settings (camera_id) VALUES ($1)
