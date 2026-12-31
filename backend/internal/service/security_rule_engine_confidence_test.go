@@ -24,21 +24,21 @@ func TestRuleMatchesMinConfidence(t *testing.T) {
 		MinConfidence: 0.7,
 	}
 
-	if e.ruleMatchesEvent(rule, ruleEvent{ObjectClass: "face", Confidence: 0.58}) {
+	if e.ruleMatchesBool(rule, ruleEvent{ObjectClass: "face", Confidence: 0.58}) {
 		t.Error("слабая детекция 0.58 не должна проходить порог 0.7")
 	}
-	if !e.ruleMatchesEvent(rule, ruleEvent{ObjectClass: "face", Confidence: 0.85}) {
+	if !e.ruleMatchesBool(rule, ruleEvent{ObjectClass: "face", Confidence: 0.85}) {
 		t.Error("уверенная детекция 0.85 должна проходить порог 0.7")
 	}
 	// Событие без уверенности (СКУД, внешний сигнал): ноль меньше любого
 	// порога, и правило с порогом на такие события не срабатывает.
-	if e.ruleMatchesEvent(rule, ruleEvent{ObjectClass: "face"}) {
+	if e.ruleMatchesBool(rule, ruleEvent{ObjectClass: "face"}) {
 		t.Error("событие без уверенности не должно проходить порог")
 	}
 
 	// Ноль — условие не задано, проходит что угодно.
 	any := domain.SecurityRule{Source: "detection", ObjectClasses: []string{"face"}}
-	if !e.ruleMatchesEvent(any, ruleEvent{ObjectClass: "face", Confidence: 0.1}) {
+	if !e.ruleMatchesBool(any, ruleEvent{ObjectClass: "face", Confidence: 0.1}) {
 		t.Error("без порога уверенности должна проходить любая детекция")
 	}
 }
@@ -57,19 +57,19 @@ func TestRuleMatchesMinSimilarity(t *testing.T) {
 	}
 
 	weak := ruleEvent{ObjectClass: "face", MatchType: "known", MatchedID: himik, Similarity: 0.4}
-	if e.ruleMatchesEvent(rule, weak) {
+	if e.ruleMatchesBool(rule, weak) {
 		t.Error("похожесть 0.40 не должна проходить порог 0.5")
 	}
 	sure := ruleEvent{ObjectClass: "face", MatchType: "known", MatchedID: himik, Similarity: 0.78}
-	if !e.ruleMatchesEvent(rule, sure) {
+	if !e.ruleMatchesBool(rule, sure) {
 		t.Error("похожесть 0.78 должна проходить порог 0.5")
 	}
-	if e.ruleMatchesEvent(rule, ruleEvent{ObjectClass: "face", MatchType: "unknown"}) {
+	if e.ruleMatchesBool(rule, ruleEvent{ObjectClass: "face", MatchType: "unknown"}) {
 		t.Error("неопознанное лицо условие по похожести не выполняет")
 	}
 
 	any := domain.SecurityRule{Source: "detection", ObjectClasses: []string{"face"}}
-	if !e.ruleMatchesEvent(any, ruleEvent{ObjectClass: "face", MatchType: "known", MatchedID: himik}) {
+	if !e.ruleMatchesBool(any, ruleEvent{ObjectClass: "face", MatchType: "known", MatchedID: himik}) {
 		t.Error("без порога похожести совпадение с нулевой похожестью должно проходить")
 	}
 }

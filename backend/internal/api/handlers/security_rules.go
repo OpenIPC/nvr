@@ -106,6 +106,37 @@ func (h *SecurityRulesHandler) Hits(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"hits": items})
 }
 
+// Rejects отдаёт последние пропуски сценариев: события, которые подходили
+// правилу по всем условиям, но отсеклись порогом уверенности/похожести или
+// паузой. Отвечает на «лицо распознали, почему сценарий не сработал».
+// GET /api/v1/security/rejects?rule_id=&limit=
+func (h *SecurityRulesHandler) Rejects(w http.ResponseWriter, r *http.Request) {
+	if h.engine == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "правила недоступны"})
+		return
+	}
+	ruleID := uuid.Nil
+	if raw := strings.TrimSpace(r.URL.Query().Get("rule_id")); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid rule_id"})
+			return
+		}
+		ruleID = parsed
+	}
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= 200 {
+			limit = parsed
+		}
+	}
+	items := h.engine.Rejects(ruleID, limit)
+	if items == nil {
+		items = []domain.SecurityRuleReject{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rejects": items})
+}
+
 // Delete удаляет правило.
 // DELETE /api/v1/security/rules/{id}
 func (h *SecurityRulesHandler) Delete(w http.ResponseWriter, r *http.Request) {

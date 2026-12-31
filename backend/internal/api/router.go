@@ -1195,6 +1195,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// История сработок: по каким кадрам правило сработало и что сделало.
 			// Нужна разбором «почему открылась калитка в 12:58».
 			r.Get("/security/hits", securityRulesH.Hits)
+                        // Пропуски: события подходили правилу, но отсеклись порогом
+                        // или паузой. Отвечает на «лицо распознали, почему сценарий
+                        // не сработал» — иначе только сверять пороги руками.
+                        r.Get("/security/rejects", securityRulesH.Rejects)
 
 			r.Get("/security/schedules", securitySchedulesH.List)
 			r.Put("/security/schedules/{id}", securitySchedulesH.Save)

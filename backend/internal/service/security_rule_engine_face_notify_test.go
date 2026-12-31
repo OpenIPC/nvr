@@ -26,23 +26,23 @@ func TestRuleMatchesFaceIDs(t *testing.T) {
 		MatchTypes:    []string{"known"},
 		FaceIDs:       []uuid.UUID{ivan},
 	}
-	if !e.ruleMatchesEvent(rule, ruleEvent{
+	if !e.ruleMatchesBool(rule, ruleEvent{
 		ObjectClass: "face", MatchType: "known", MatchedID: ivan,
 	}) {
 		t.Error("лицо из условия должно подходить")
 	}
-	if e.ruleMatchesEvent(rule, ruleEvent{
+	if e.ruleMatchesBool(rule, ruleEvent{
 		ObjectClass: "face", MatchType: "known", MatchedID: other,
 	}) {
 		t.Error("другое лицо не должно подходить")
 	}
-	if e.ruleMatchesEvent(rule, ruleEvent{ObjectClass: "face", MatchType: "unknown"}) {
+	if e.ruleMatchesBool(rule, ruleEvent{ObjectClass: "face", MatchType: "unknown"}) {
 		t.Error("неопознанное лицо не должно подходить")
 	}
 
 	// Пустой список — условие не задано.
 	any := domain.SecurityRule{Source: "detection", ObjectClasses: []string{"face"}}
-	if !e.ruleMatchesEvent(any, ruleEvent{ObjectClass: "face", MatchType: "unknown"}) {
+	if !e.ruleMatchesBool(any, ruleEvent{ObjectClass: "face", MatchType: "unknown"}) {
 		t.Error("без условия по лицам неопознанное лицо должно подходить")
 	}
 }
@@ -55,12 +55,12 @@ func TestRuleMatchesFaceUser(t *testing.T) {
 	face := uuid.New()
 
 	rule := domain.SecurityRule{Source: "detection", UserIDs: []uuid.UUID{katya}}
-	if !e.ruleMatchesEvent(rule, ruleEvent{
+	if !e.ruleMatchesBool(rule, ruleEvent{
 		ObjectClass: "face", MatchType: "known", MatchedID: face, MatchedUserID: &katya,
 	}) {
 		t.Error("лицо пользователя должно подходить под условие по пользователю")
 	}
-	if e.ruleMatchesEvent(rule, ruleEvent{
+	if e.ruleMatchesBool(rule, ruleEvent{
 		ObjectClass: "face", MatchType: "known", MatchedID: face,
 	}) {
 		t.Error("лицо без привязки к пользователю не должно подходить")

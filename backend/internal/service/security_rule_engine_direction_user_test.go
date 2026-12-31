@@ -15,20 +15,20 @@ func TestRuleMatchesDirection(t *testing.T) {
 	e := acsTestEngine(t)
 
 	rule := domain.SecurityRule{Source: "detection", Directions: []string{"forward"}}
-	if !e.ruleMatchesEvent(rule, ruleEvent{ObjectClass: "car", Crossing: "forward"}) {
+	if !e.ruleMatchesBool(rule, ruleEvent{ObjectClass: "car", Crossing: "forward"}) {
 		t.Error("пересечение вперёд должно подходить под условие «вперёд»")
 	}
-	if e.ruleMatchesEvent(rule, ruleEvent{ObjectClass: "car", Crossing: "backward"}) {
+	if e.ruleMatchesBool(rule, ruleEvent{ObjectClass: "car", Crossing: "backward"}) {
 		t.Error("пересечение назад не должно подходить под условие «вперёд»")
 	}
-	if e.ruleMatchesEvent(rule, ruleEvent{ObjectClass: "car"}) {
+	if e.ruleMatchesBool(rule, ruleEvent{ObjectClass: "car"}) {
 		t.Error("событие без направления не должно подходить под условие по направлению")
 	}
 
 	// Без условия по направлению событие без crossing проходит: обычная
 	// детекция объекта линию не пересекает и направления не имеет.
 	any := domain.SecurityRule{Source: "detection"}
-	if !e.ruleMatchesEvent(any, ruleEvent{ObjectClass: "car"}) {
+	if !e.ruleMatchesBool(any, ruleEvent{ObjectClass: "car"}) {
 		t.Error("без условия по направлению событие должно подходить")
 	}
 }
@@ -43,23 +43,23 @@ func TestRuleMatchesPlateUser(t *testing.T) {
 
 	rule := domain.SecurityRule{Source: "detection", UserIDs: []uuid.UUID{katya}}
 
-	if !e.ruleMatchesEvent(rule, ruleEvent{
+	if !e.ruleMatchesBool(rule, ruleEvent{
 		ObjectClass: "plate", PlateText: "E217HY147", MatchedUserID: &katya,
 	}) {
 		t.Error("номер пользователя должен подходить под условие по пользователю")
 	}
-	if e.ruleMatchesEvent(rule, ruleEvent{
+	if e.ruleMatchesBool(rule, ruleEvent{
 		ObjectClass: "plate", PlateText: "K136TK147", MatchedUserID: &other,
 	}) {
 		t.Error("номер другого пользователя не должен подходить")
 	}
-	if e.ruleMatchesEvent(rule, ruleEvent{ObjectClass: "plate", PlateText: "A000AA77"}) {
+	if e.ruleMatchesBool(rule, ruleEvent{ObjectClass: "plate", PlateText: "A000AA77"}) {
 		t.Error("номер без привязки к пользователю не должен подходить")
 	}
 
 	// Пустой список пользователей — условие не задано.
 	any := domain.SecurityRule{Source: "detection"}
-	if !e.ruleMatchesEvent(any, ruleEvent{ObjectClass: "plate", PlateText: "A000AA77"}) {
+	if !e.ruleMatchesBool(any, ruleEvent{ObjectClass: "plate", PlateText: "A000AA77"}) {
 		t.Error("без условия по пользователю номер должен подходить")
 	}
 }
@@ -102,7 +102,7 @@ func TestRuleMatchesPlatePrefixStaysExact(t *testing.T) {
 		ObjectClass: "plate", PlateText: "E217HY147",
 		MatchType: "known", MatchedUserID: &katya,
 	}
-	if !e.ruleMatchesEvent(rule, known) {
+	if !e.ruleMatchesBool(rule, known) {
 		t.Error("известный номер кати E217HY147 должен подходить под шаблон E217HY*")
 	}
 
@@ -112,7 +112,7 @@ func TestRuleMatchesPlatePrefixStaysExact(t *testing.T) {
 	misread := ruleEvent{
 		ObjectClass: "plate", PlateText: "E217HY167", MatchType: "unknown",
 	}
-	if e.ruleMatchesEvent(rule, misread) {
+	if e.ruleMatchesBool(rule, misread) {
 		t.Error("ошибочно прочитанный номер не должен открывать ворота")
 	}
 
@@ -120,14 +120,14 @@ func TestRuleMatchesPlatePrefixStaysExact(t *testing.T) {
 	orphan := ruleEvent{
 		ObjectClass: "plate", PlateText: "E217HY147", MatchType: "known",
 	}
-	if e.ruleMatchesEvent(rule, orphan) {
+	if e.ruleMatchesBool(rule, orphan) {
 		t.Error("номер без привязки к пользователю не должен подходить")
 	}
 
 	// Тот самый капкан: шаблон без «*» не совпадает с полным номером.
 	exact := rule
 	exact.PlatePatterns = []string{"E217HY"}
-	if e.ruleMatchesEvent(exact, known) {
+	if e.ruleMatchesBool(exact, known) {
 		t.Error("шаблон без «*» не должен совпадать с E217HY147 — только целиком")
 	}
 }

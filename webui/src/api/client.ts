@@ -5068,6 +5068,25 @@ export interface SecurityRule {
   last_trigger_detail?: string
 }
 
+// SecurityRuleReject — пропуск сценария: событие подходило правилу по всем
+// условиям, но не прошло порог уверенности/похожести или попало в паузу.
+// detail — готовая строка с числами от сервера.
+export interface SecurityRuleReject {
+  rule_id: string
+  rule_name: string
+  at: string
+  camera_id?: string
+  camera_name?: string
+  event_id?: string
+  object_class?: string
+  matched_id?: string
+  matched_name?: string
+  plate_text?: string
+  similarity: number
+  confidence: number
+  detail: string
+}
+
 // SecurityRuleHit — одна сработка правила: когда, по какому кадру и что
 // сценарий сделал.
 export interface SecurityRuleHit {
@@ -5101,6 +5120,14 @@ export const securityRulesAPI = {
   remove: (id: string) => api.delete(`/security/rules/${id}`),
   // История сработок: без rule_id — по всем правилам сразу.
   hits: (ruleId?: string, limit?: number) => api.get<{ hits: SecurityRuleHit[] }>('/security/hits', {
+    params: {
+      ...(ruleId ? { rule_id: ruleId } : {}),
+      ...(limit ? { limit } : {}),
+    },
+  }),
+  // Пропуски: события подходили сценарию, но отсеклись порогом
+  // уверенности/похожести или паузой. Живут в памяти движка.
+  rejects: (ruleId?: string, limit?: number) => api.get<{ rejects: SecurityRuleReject[] }>('/security/rejects', {
     params: {
       ...(ruleId ? { rule_id: ruleId } : {}),
       ...(limit ? { limit } : {}),

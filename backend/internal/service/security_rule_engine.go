@@ -72,7 +72,17 @@ type SecurityRuleEngine struct {
 	// срабатывать столько раз, сколько камер.
 	recentMu sync.Mutex
 	recent   map[string]time.Time
+	// rejects — кольцо последних пропусков сценариев: события, которые
+	// подходили правилу, но отсеклись порогом или паузой. Отвечает на
+	// «лицо распознали, почему сценарий не сработал» без чтения логов.
+	rejectsMu sync.Mutex
+	rejects   []domain.SecurityRuleReject
 }
+
+// ruleRejectKeep — сколько последних пропусков держим в памяти. Пропуск
+// относится к конкретному событию, которое уже не вернуть, поэтому кольца
+// на двести записей хватает: разбор всегда идёт по свежим.
+const ruleRejectKeep = 200
 
 // doorGrantWindow — сколько секунд после прохода открытие двери считается
 // законным. Взлом приходит сразу после прохода, а бытовое «придержал
@@ -692,10 +702,15 @@ func (e *SecurityRuleEngine) observe(ctx context.Context, ev ruleEvent) {
 		if !rule.AnyMode && !ruleMatchesMode(rule, mode.Code) {
 			continue
 		}
-		if !e.ruleMatchesEvent(rule, ev) {
+		if fails := e.ruleMatchesEvent(rule, ev); len(fails) > 0 {
+			e.noteReject(rule, ev, fails)
 			continue
 		}
 		if !e.cooldownAllows(rule, ev.CameraID) {
+			e.noteReject(rule, ev, []ruleReject{{
+				key: "cooldown",
+				detail: fmt.Sprintf("пауза между срабатываниями: %d с", rule.CooldownSec),
+			}})
 			continue
 		}
 		// Пауза по номеру: один проезд даёт несколько чтений, и открывать
@@ -732,6 +747,84 @@ func ruleMatchesMode(rule domain.SecurityRule, modeCode string) bool {
 		return modeCode != domain.SecurityModeDisarmed
 	}
 	return containsStr(rule.ModeCodes, modeCode)
+}
+
+// noteReject запоминает пропуск ради разбора «почему не сработало».
+//
+// В памяти держим только «почти подошедшие» события: те, где условия уже
+// совпали (камера, класс, человек), а отказали числовые пороги либо пауза.
+// Событие с другой камеры — не пропуск сценария, а обычная жизнь: писать
+// его в журнал пропусков значит утопить в нём то самое объяснение.
+func (e *SecurityRuleEngine) noteReject(rule domain.SecurityRule, ev ruleEvent, fails []ruleReject) {
+	if e == nil || len(fails) == 0 {
+		return
+	}
+	for _, f := range fails {
+		switch f.key {
+		case "confidence", "similarity", "cooldown":
+		default:
+			return
+		}
+	}
+	details := make([]string, 0, len(fails))
+	for _, f := range fails {
+		details = append(details, f.detail)
+	}
+	detail := strings.Join(details, "; ")
+
+	at := ev.Time
+	if at.IsZero() {
+		at = time.Now()
+	}
+	rec := domain.SecurityRuleReject{
+		RuleID:      rule.ID,
+		RuleName:    rule.Name,
+		At:          at,
+		CameraID:    ev.CameraID,
+		CameraName:  ev.CameraName,
+		EventID:     ev.EventID,
+		ObjectClass: ev.ObjectClass,
+		MatchedID:   ev.MatchedID,
+		MatchedName: ev.MatchedName,
+		PlateText:   ev.PlateText,
+		Similarity:  ev.Similarity,
+		Confidence:  ev.Confidence,
+		Detail:      detail,
+	}
+	e.rejectsMu.Lock()
+	e.rejects = append(e.rejects, rec)
+	if len(e.rejects) > ruleRejectKeep {
+		e.rejects = append([]domain.SecurityRuleReject(nil), e.rejects[len(e.rejects)-ruleRejectKeep:]...)
+	}
+	e.rejectsMu.Unlock()
+
+	// В лог — тоже: разбор «почему не открылась калитка» часто смотрят
+	// через docker logs, не открывая интерфейс.
+	log.Info().Str("rule", rule.Name).Str("camera", ev.CameraName).
+		Str("object", ev.ObjectClass).Str("matched", ev.MatchedName).
+		Str("reason", detail).Msg("охрана: сценарий не сработал")
+}
+
+// Rejects отдаёт последние пропуски сценариев: свежие сверху. ruleID —
+// uuid.Nil значит по всем правилам сразу.
+func (e *SecurityRuleEngine) Rejects(ruleID uuid.UUID, limit int) []domain.SecurityRuleReject {
+	if e == nil {
+		return nil
+	}
+	if limit <= 0 || limit > ruleRejectKeep {
+		limit = 50
+	}
+	e.rejectsMu.Lock()
+	defer e.rejectsMu.Unlock()
+	out := make([]domain.SecurityRuleReject, 0, limit)
+	for i := len(e.rejects) - 1; i >= 0 && len(out) < limit; i-- {
+		r := e.rejects[i]
+		if ruleID != uuid.Nil && r.RuleID != ruleID {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // rememberGrant запоминает законное открытие двери.
@@ -812,9 +905,23 @@ func (e *SecurityRuleEngine) cardKnown(ctx context.Context, ev domain.ACSEvent) 
 	return exists
 }
 
+// ruleReject — почему событие не прошло условие сценария.
+//
+// Ключ машинный: по нему решается, показывать ли пропуск оператору (см.
+// noteReject). Подробность — готовая строка с числами: «похожесть 0.45
+// ниже порога 0.50». Без неё на вопрос «лицо распознали, почему сценарий
+// не сработал» приходилось отвечать сверкой порогов руками.
+type ruleReject struct {
+	key    string
+	detail string
+}
+
 // ruleMatchesEvent проверяет условия события: источник, класс, справочник,
-// зону.
-func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleEvent) bool {
+// зону. Возвращает пустой список, если событие подходит правилу; иначе —
+// все причины отказа, чтобы разбор не начинался с догадок.
+func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleEvent) []ruleReject {
+	var fails []ruleReject
+
 	// Источник: внешние сигналы приходят с классом external.
 	source := "detection"
 	switch ev.ObjectClass {
@@ -824,7 +931,8 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 		source = "acs"
 	}
 	if rule.Source != "" && rule.Source != source {
-		return false
+		fails = append(fails, ruleReject{key: "source",
+			detail: fmt.Sprintf("источник события «%s», сценарий ждёт «%s»", source, rule.Source)})
 	}
 
 	// У СКУД класса объекта нет, зато есть условия доступа, и они лежат
@@ -832,14 +940,16 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	// интерфейсе для источника «СКУД» показываются условия доступа.
 	if ev.ACS != nil {
 		if !e.acsConditionsMatch(rule, *ev.ACS) {
-			return false
+			fails = append(fails, ruleReject{key: "acs", detail: "условие доступа не выполнено"})
 		}
 	} else {
 		if len(rule.ObjectClasses) > 0 && !containsStr(rule.ObjectClasses, ev.ObjectClass) {
-			return false
+			fails = append(fails, ruleReject{key: "class",
+				detail: fmt.Sprintf("класс события «%s» не входит в условия сценария", ev.ObjectClass)})
 		}
 		if len(rule.MatchTypes) > 0 && !containsStr(rule.MatchTypes, ev.MatchType) {
-			return false
+			fails = append(fails, ruleReject{key: "match",
+				detail: fmt.Sprintf("совпадение «%s» не входит в условия сценария", ev.MatchType)})
 		}
 	}
 
@@ -847,20 +957,22 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	// Без текста номера (человек, машина без чтения) условие не выполнено:
 	// иначе правило «А123ВС77 → открыть ворота» срабатывало бы на любого.
 	if len(rule.PlatePatterns) > 0 && !plateMatchesAny(ev.PlateText, rule.PlatePatterns) {
-		return false
+		fails = append(fails, ruleReject{key: "plate", detail: "номер не подходит ни под один шаблон сценария"})
 	}
 
 	// Камеры сценария: пусто — любая. Сравнение по ID, а не по имени:
 	// камеру могут переименовать, а событие остаётся её.
 	if len(rule.CameraIDs) > 0 && (ev.CameraID == uuid.Nil || !containsUUID(rule.CameraIDs, ev.CameraID)) {
-		return false
+		fails = append(fails, ruleReject{key: "camera",
+			detail: fmt.Sprintf("камера «%s» не входит в условия сценария", ev.CameraName)})
 	}
 
 	// Цвет объекта: «белая машина» — это цвет из детекции (white), а не
 	// номер. Сравниваем без учёта регистра и с обоими полями: общий color
 	// пишет детектор, vehicle_color — модель атрибутов машины.
 	if len(rule.Colors) > 0 && !colorMatchesAny(ev.Color, ev.VehicleColor, rule.Colors) {
-		return false
+		fails = append(fails, ruleReject{key: "color",
+			detail: fmt.Sprintf("цвет «%s» не входит в условия сценария", ev.Color)})
 	}
 
 	// Направление пересечения линии: пусто в правиле — не важно. Событие без
@@ -868,7 +980,8 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	// crossing) условие не выполняет: лучше не сработать, чем открыть ворота
 	// не в ту сторону.
 	if len(rule.Directions) > 0 && !containsStr(rule.Directions, ev.Crossing) {
-		return false
+		fails = append(fails, ruleReject{key: "direction",
+			detail: fmt.Sprintf("направление «%s» не входит в условия сценария", ev.Crossing)})
 	}
 
 	// Пользователь сервера, к которому привязан номер: «приехал пользователь
@@ -876,7 +989,8 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	// справочнике, но без привязки — условие не выполнено.
 	if len(rule.UserIDs) > 0 {
 		if ev.MatchedUserID == nil || !containsUUID(rule.UserIDs, *ev.MatchedUserID) {
-			return false
+			fails = append(fails, ruleReject{key: "user",
+				detail: "распознанная запись не привязана к пользователю сценария"})
 		}
 	}
 
@@ -885,7 +999,8 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	// «пришёл Иван — открыть дверь» срабатывал бы на кого угодно.
 	if len(rule.FaceIDs) > 0 {
 		if ev.MatchedID == uuid.Nil || !containsUUID(rule.FaceIDs, ev.MatchedID) {
-			return false
+			fails = append(fails, ruleReject{key: "face",
+				detail: fmt.Sprintf("распознанная запись «%s» не входит в условия сценария", ev.MatchedName)})
 		}
 	}
 
@@ -895,34 +1010,44 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	// У СКУД и внешних сигналов уверенности нет (ноль), и условие по ним
 	// не выполнено — сценарий с порогом всё равно останется про детекцию.
 	if rule.MinConfidence > 0 && ev.Confidence < rule.MinConfidence {
-		return false
+		fails = append(fails, ruleReject{key: "confidence",
+			detail: fmt.Sprintf("уверенность детекции %.2f ниже порога %.2f",
+				ev.Confidence, rule.MinConfidence)})
 	}
 
 	// Похожесть совпадения со справочником: событие без опознанной записи
 	// (unknown) условие не выполняет — «лицо, похожее на himik с
 	// уверенностью 0.5» без himik'а в кадре ничего не значит.
 	if rule.MinSimilarity > 0 {
-		if ev.MatchedID == uuid.Nil || ev.Similarity < rule.MinSimilarity {
-			return false
+		switch {
+		case ev.MatchedID == uuid.Nil:
+			fails = append(fails, ruleReject{key: "similarity",
+				detail: fmt.Sprintf("запись не опознана, а сценарий требует похожесть не ниже %.2f",
+					rule.MinSimilarity)})
+		case ev.Similarity < rule.MinSimilarity:
+			fails = append(fails, ruleReject{key: "similarity",
+				detail: fmt.Sprintf("похожесть %.2f ниже порога %.2f",
+					ev.Similarity, rule.MinSimilarity)})
 		}
 	}
 
 	// Окно времени и дни недели — по местному времени сервера: оператор
 	// задаёт «с 8 до 20 по будням» в том же часовом поясе, в котором живёт.
 	if !ruleTimeMatches(rule, ev.Time) {
-		return false
+		fails = append(fails, ruleReject{key: "time", detail: "время события вне окна сценария"})
 	}
 
-	if len(rule.ZoneIDs) > 0 {
+	// Зоны — запрос в базу, поэтому только когда остальное уже сошлось:
+	// отсеянному по камере событию зона ничего не добавит к ответу.
+	if len(fails) == 0 && len(rule.ZoneIDs) > 0 {
 		zones, err := e.security.Zones(context.Background())
 		if err != nil {
-			return false
-		}
-		if !zoneHit(rule, ev, zones) {
-			return false
+			fails = append(fails, ruleReject{key: "zone", detail: "зоны сценария не прочитаны"})
+		} else if !zoneHit(rule, ev, zones) {
+			fails = append(fails, ruleReject{key: "zone", detail: "событие вне зон сценария"})
 		}
 	}
-	return true
+	return fails
 }
 
 // zoneHit сообщает, попадает ли событие в одну из зон правила.

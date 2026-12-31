@@ -255,6 +255,30 @@ type SecurityRuleHit struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// SecurityRuleReject — пропущенное событие сценария: событие подходило
+// правилу по всем условиям, но не прошло числовой порог уверенности или
+// похожести либо попало в паузу.
+//
+// Живёт только в памяти движка (не в базе): вопрос «почему лицо распознали,
+// а сценарий не сработал» задают сразу после события, и хранить ради него
+// поток чужих событий в базе незачем. Detail — готовая строка с числами:
+// «похожесть 0.45 ниже порога 0.50».
+type SecurityRuleReject struct {
+	RuleID      uuid.UUID `json:"rule_id"`
+	RuleName    string    `json:"rule_name"`
+	At          time.Time `json:"at"`
+	CameraID    uuid.UUID `json:"camera_id,omitempty"`
+	CameraName  string    `json:"camera_name,omitempty"`
+	EventID     uuid.UUID `json:"event_id,omitempty"`
+	ObjectClass string    `json:"object_class,omitempty"`
+	MatchedID   uuid.UUID `json:"matched_id,omitempty"`
+	MatchedName string    `json:"matched_name,omitempty"`
+	PlateText   string    `json:"plate_text,omitempty"`
+	Similarity  float64   `json:"similarity"`
+	Confidence  float64   `json:"confidence"`
+	Detail      string    `json:"detail"`
+}
+
 // SecurityActions — что сделать при срабатывании.
 //
 // Указатели, а не значения: пустое действие должно отличаться от

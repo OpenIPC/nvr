@@ -6,7 +6,7 @@ import {
 import {
   acsAPI, archiveAPI, camerasAPI, facesAPI, homeAssistantAPI, securityRulesAPI, usersAPI,
   type ACSController, type Camera as CameraInfo, type HomeAssistantEntity,
-  type SecurityRule, type SecurityRuleHit,
+  type SecurityRule, type SecurityRuleHit, type SecurityRuleReject,
 } from '../api/client'
 import { useToast } from '../context/ToastContext'
 import { usePermissions } from '../context/PermissionsContext'
@@ -101,6 +101,9 @@ export default function ScenariosPage() {
   const [hitsRule, setHitsRule] = useState<SecurityRule | null>(null)
   const [hits, setHits] = useState<SecurityRuleHit[]>([])
   const [hitsLoading, setHitsLoading] = useState(false)
+  // Пропуски: события подходили сценарию, но не прошли порог или паузу.
+  // Нужны на вопрос «лицо распознали, почему сценарий не сработал».
+  const [rejects, setRejects] = useState<SecurityRuleReject[]>([])
 
   // Home Assistant: адрес и токен для действий сценария, и список его
   // сущностей (реле ворот, кнопки) для выбора. Связь необязательна: без
@@ -215,10 +218,17 @@ export default function ScenariosPage() {
   const openHits = async (rule: SecurityRule) => {
     setHitsRule(rule)
     setHits([])
+    setRejects([])
     setHitsLoading(true)
     try {
-      const res = await securityRulesAPI.hits(rule.id, 50)
+      // Пропуски — память движка: их недоступность (старый сервер) не
+      // должна мешать показу сработок.
+      const [res, rej] = await Promise.all([
+        securityRulesAPI.hits(rule.id, 50),
+        securityRulesAPI.rejects(rule.id, 20).catch(() => ({ data: { rejects: [] as SecurityRuleReject[] } })),
+      ])
       setHits(res.data.hits ?? [])
+      setRejects(rej.data.rejects ?? [])
     } catch (e: any) {
       error(e?.response?.data?.error || t('scenariosPage.loadFailed'))
     } finally {
@@ -1160,6 +1170,52 @@ export default function ScenariosPage() {
                 </div>
               </div>
             ))}
+
+            {/* Пропуски: события подходили сценарию, но не прошли порог
+                уверенности/похожести либо попали в паузу. Рядом с историей —
+                потому что читают их вместе: «сработало вот так, а вот это
+                не сработало и вот почему». */}
+            {!hitsLoading && (
+              <div style={{ display: 'grid', gap: 8, marginTop: 4 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  {t('scenariosPage.rejectsTitle')}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {t('scenariosPage.rejectsHint')}
+                </div>
+                {rejects.length === 0 && (
+                  <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.rejectsEmpty')}
+                  </div>
+                )}
+                {rejects.map((rej, idx) => (
+                  <div key={`${rej.at}-${idx}`} style={{
+                    display: 'grid', gap: 3, padding: 10, fontSize: 12,
+                    border: '1px dashed var(--border)', borderRadius: 8,
+                  }}>
+                    <div>
+                      <strong>{formatWhen(rej.at)}</strong>
+                      {rej.camera_name ? ` · ${rej.camera_name}` : ''}
+                      {rej.matched_name ? ` · ${rej.matched_name}` : ''}
+                      {rej.plate_text ? ` · ${rej.plate_text}` : ''}
+                      {rej.object_class ? ` · ${rej.object_class}` : ''}
+                    </div>
+                    <div style={{ color: 'var(--text-secondary)' }}>
+                      {rej.detail}
+                    </div>
+                    <div style={{ color: 'var(--text-secondary)' }}>
+                      {rej.similarity > 0
+                        ? `${t('scenariosPage.hitSimilarity', { value: Math.round(rej.similarity * 100) })}`
+                        : ''}
+                      {rej.similarity > 0 && rej.confidence > 0 ? ' · ' : ''}
+                      {rej.confidence > 0
+                        ? `${t('scenariosPage.hitConfidence', { value: Math.round(rej.confidence * 100) })}`
+                        : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
