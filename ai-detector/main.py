@@ -347,19 +347,33 @@ class AIDetector:
         """
         if not expected:
             return True
+        found = self.snapshot_objects(jpeg_bytes)
+        if found is None:
+            # Сбой проверки не повод терять снимок.
+            return True
+        return keeps_object(expected, found, ignore_position=True)
+
+    def snapshot_objects(self, jpeg_bytes: bytes) -> list[dict] | None:
+        """Объекты, найденные на самом снимке события (доли кадра).
+
+        Возвращает None, если проверка не удалась (битый JPEG, сбой модели).
+        Нужен не только ответ «есть ли объект», но и его рамка: между кадром
+        детекции и снимком проходит секунда-другая, и рамка из кадра детекции
+        на снимке оказывается мимо человека или машины.
+        """
         try:
             # .copy() по той же причине, что и в detect: np.frombuffer отдаёт
             # read-only буфер, а cv2.imdecode в OpenCV 4.11 требует writable.
             nparr = np.frombuffer(jpeg_bytes, np.uint8).copy()
             img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
         except Exception:
-            return True
+            return None
         if img is None:
-            return True
+            return None
 
         h, w = img.shape[:2]
         if h <= 0 or w <= 0:
-            return True
+            return None
 
         # Тот же замок, что и у detect: predictor модели общий на все камеры.
         with self._lock:
@@ -373,7 +387,7 @@ class AIDetector:
                     device=self.device, half=self.half, verbose=False)
             except Exception as e:
                 logger.warning(f"проверка снимка события не удалась: {e}")
-                return True
+                return None
 
         found = []
         if results and results[0].boxes:
@@ -387,7 +401,7 @@ class AIDetector:
                     "bbox": {"x": x1 / w, "y": y1 / h,
                              "w": (x2 - x1) / w, "h": (y2 - y1) / h},
                 })
-        return keeps_object(expected, found, ignore_position=True)
+        return found
 
 def build_plate_format(cfg) -> PlateFormat:
     """Собирает правила проверки номера из настроек камеры.
@@ -1194,7 +1208,7 @@ async def main():
         return shots
 
     async def choose_snapshot(camera_id: str, shots: list[str],
-                              expected: list[dict]) -> str | None:
+                              expected: list[dict]) -> tuple[str | None, list[dict]]:
         """Самый резкий снимок среди тех, где объект ещё в кадре.
 
         Проверка идёт по КАЖДОМУ кадру серии, а не по одному: снимок делается
@@ -1206,21 +1220,30 @@ async def main():
         """
         started = time.monotonic()
         total = len(shots)
+        # Объекты, найденные на каждом кадре серии: по ним же строится
+        # карточка события — рамка тогда лежит ровно на объекте.
+        found_for: dict[str, list[dict]] = {}
         if snapshot_verify and detector is not None and expected:
             left: list[str] = []
             for shot in shots:
+                found = None
                 try:
                     raw = base64.b64decode(shot)
-                    keep = await asyncio.to_thread(
-                        detector.snapshot_has_object, raw, expected)
+                    found = await asyncio.to_thread(detector.snapshot_objects, raw)
                 except Exception:
                     # Сбой проверки не повод терять снимок.
+                    found = None
+                if found is None:
                     keep = True
+                else:
+                    keep = keeps_object(expected, found, ignore_position=True)
+                    if keep:
+                        found_for[shot] = found
                 if keep:
                     left.append(shot)
             shots = left
         if not shots:
-            return None
+            return None, []
         region = snapshot_best.largest_region(expected)
         # Оценка резкости — декодирование JPEG в отдельном потоке: 4K-кадр
         # разбирается десятки миллисекунд, и в общем цикле кадров это
@@ -1231,7 +1254,7 @@ async def main():
             logger.debug(
                 f"[{camera_id[:8]}] снимок: кадров {total}, с объектом {len(shots)}, "
                 f"резкость {score:.0f}, всего {(time.monotonic() - started) * 1000:.0f} мс")
-        return best
+        return best, found_for.get(best, [])
 
     async def refine_vehicle_attrs(camera_id: str, probes: list, plate_rec) -> None:
         """Досчитывает марку машины по соседним кадрам, если с одного не вышло.
@@ -1913,6 +1936,9 @@ async def main():
             # кадр детекции. Пишется в метаданные события, чтобы после
             # обновления было видно, как часто срабатывает откат.
             snapshot_source = None
+            # Объекты, найденные на выбранном снимке (проверкой снимка): из них
+            # строятся рамки на карточке события.
+            snapshot_found: list[dict] = []
             if with_snapshot:
                 # Сначала просим полный кадр основного потока: кадр детекции
                 # приходит из субпотока, а его 704×576 для снимка события
@@ -1931,7 +1957,8 @@ async def main():
                     shots = await request_snapshots(camera_id)
                 snapshot_b64 = None
                 if shots:
-                    snapshot_b64 = await choose_snapshot(camera_id, shots, expected)
+                    snapshot_b64, snapshot_found = await choose_snapshot(
+                        camera_id, shots, expected)
                     if snapshot_b64:
                         snapshot_source = "full"
                     elif snapshot_verify and expected and detector is not None:
@@ -2032,14 +2059,27 @@ async def main():
                     frame_objects.append({"bbox": getattr(probe, "bbox", None),
                                           "label": probe.text})
 
-                def decorated(focus_bbox, lines):
+                def decorated(focus_bbox, lines, by_shot=False):
                     """Снимок события с рамкой, вырезом и подписями.
+
+                    by_shot — рамки берутся по самому снимку (их нашла проверка
+                    снимка). Между кадром детекции и снимком объект успевает
+                    сдвинуться, и рамка из кадра детекции на снимке оказывается
+                    мимо человека или машины.
 
                     Оформление — надстройка: не разобрался кадр или упал
                     шрифт, остаётся исходный снимок. Событие важнее красоты.
                     """
                     if not snapshot_b64:
                         return None
+                    if by_shot and snapshot_found:
+                        objects = []
+                        for item in snapshot_found:
+                            objects.append({
+                                "bbox": item["bbox"],
+                                "label": snapshot_card.object_label(item.get("object_class")),
+                            })
+                        return card_snapshot(snapshot_b64, objects, lines, (1, 1))
                     objects = []
                     for obj in frame_objects:
                         marked = dict(obj)
@@ -2050,7 +2090,8 @@ async def main():
                 for ev in events:
                     if snapshot_b64:
                         ev["snapshot_jpeg"] = decorated(
-                            ev.get("bbox"), snapshot_card.object_caption(ev))
+                            ev.get("bbox"), snapshot_card.object_caption(ev),
+                            by_shot=True)
                     if snapshot_source:
                         # Источник снимка виден в событии: по нему проверяется
                         # на живом стенде, что откат на кадр детекции работает.

@@ -250,7 +250,11 @@ def compose(
     # Если фокус не указан, берём самый крупный: он и есть главный.
     focus = [box for box, obj in boxes if obj.get("focus")]
     if not focus and boxes:
-        focus = [max(boxes, key=lambda item: (item[0][2] - item[0][0]) * (item[0][3] - item[0][1]))[0]]
+        focus = [box for box, _ in boxes]
+    if focus:
+        # Вырез один: если подходящих объектов несколько (два человека в
+        # кадре), увеличиваем самый крупный — он и есть главный.
+        focus = [max(focus, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))]
     # Рамки объектов — в том же виде (x, y, w, h), что ждёт _overlap.
     obstacles = [(x1, y1, x2 - x1, y2 - y1) for (x1, y1, x2, y2), _ in boxes]
     for box in focus:
