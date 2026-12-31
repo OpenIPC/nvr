@@ -496,6 +496,10 @@ export default function RecordingsPage() {
   // Плеер: запись, цвет дорожки и — при переходе из уведомления — секунда,
   // с которой начать просмотр.
   const [playing, setPlaying] = useState<{ item: TimelineItem; color: string; startAt?: number } | null>(null)
+  // Отдаёт ли регистратор ссылки на воспроизведение своих записей. У XM
+  // (DVRIP) их нет: записи в шкале есть, а посмотреть их нельзя — тогда
+  // честнее сказать об этом, чем открыть плеер и показать ошибку.
+  const [recorderPlayback, setRecorderPlayback] = useState(true)
   // Счётчик перезагрузки дня: после удаления записи или смены защиты шкалу
   // надо перечитать — иначе удалённый клип остался бы нарисованным.
   const [reloadToken, setReloadToken] = useState(0)
@@ -715,6 +719,7 @@ export default function RecordingsPage() {
             }
           })
           if (!cancelled) {
+            setRecorderPlayback(res.data.playback !== false)
             setTracks([{
               cameraID: camID, cameraName: camName, color: TRACK_COLORS[0],
               items, loading: false,
@@ -2522,7 +2527,15 @@ export default function RecordingsPage() {
                       return (
                         <button
                           key={item.id}
-                          onClick={() => setPlaying({ item, color: track.color })}
+                          onClick={() => {
+                            // Запись с регистратора, который не отдаёт
+                            // архив потоком: плеер тут бессилен.
+                            if (item.file_path?.startsWith('dvr:') && !recorderPlayback) {
+                              toast.info(t('recordingsPage.recorderNoPlayback'))
+                              return
+                            }
+                            setPlaying({ item, color: track.color })
+                          }}
                           onDoubleClick={() => exportClip(item)}
                           title={`${item.camera_name}\n${fmtTime(item.start_time)} — ${fmtTime(item.end_time)}${item.trigger_type ? `\n${triggerLabel(item.trigger_type)}` : ''}${
                             matchInfo

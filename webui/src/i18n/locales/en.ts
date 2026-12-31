@@ -2642,6 +2642,7 @@ export default {
     timeline: 'Timeline of the day',
     scale: 'Scale:',
     noRecordsThatDay: 'No recordings on this day',
+    recorderNoPlayback: 'The recorder does not provide this recording for playback',
     legendHint: 'click — watch, double click — download',
     clipTooltip: 'Double click to download the clip',
 

@@ -2444,6 +2444,7 @@ export default {
     timeline: '当天时间轴',
     scale: '缩放：',
     noRecordsThatDay: '当天没有录像',
+    recorderNoPlayback: '录像机不提供该录像的回放',
     legendHint: '单击——观看，双击——下载',
     clipTooltip: '双击下载该片段',
 

@@ -2479,6 +2479,7 @@ export default {
     timeline: '하루 시간 축',
     scale: '배율:',
     noRecordsThatDay: '이 날에는 녹화가 없습니다',
+    recorderNoPlayback: '녹화기에서 이 녹화를 재생할 수 없습니다',
     legendHint: '클릭 — 보기, 더블클릭 — 내려받기',
     clipTooltip: '더블클릭하면 클립을 내려받습니다',
 

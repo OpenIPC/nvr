@@ -2672,6 +2672,7 @@ export default {
     timeline: 'Шкала дня',
     scale: 'Масштаб:',
     noRecordsThatDay: 'За этот день записей нет',
+    recorderNoPlayback: 'Регистратор не отдаёт эту запись для просмотра',
     legendHint: 'щелчок — смотреть, двойной — скачать',
     clipTooltip: 'Двойной щелчок — скачать клип',
 
