@@ -69,6 +69,7 @@ from attributes import dominant_color, dominant_colors_by_parts
 from snapshot_verify import keeps_object, to_fraction
 import snapshot_best
 import snapshot_card
+import snapshot_faces
 # Классы событий от движков распознавания лежат в detection_config: этот
 # модуль импортируют и детектор, и тесты без загрузки тяжёлых моделей.
 from detection_config import RECOGNITION_CLASSES
@@ -440,6 +441,52 @@ MAX_DECISIONS_PER_FRAME = int(os.getenv("DECISIONS_PER_FRAME", "12"))
 # номер в нескольких кадрах ПОДРЯД — так отбрасываются одиночные
 # срабатывания на текстурах.
 plate_confirm = PlateConfirm(confirm_frames=PLATE_CONFIRM_FRAMES)
+
+
+def face_shot_objects(snapshot_b64, probes, face_rec):
+    """Объекты карточки для лиц события — по самому снимку.
+
+    Возвращает список по зондам: готовые объекты для snapshot_card.compose
+    либо None — тогда карточка строится прежним путём (по объектам,
+    найденным на снимке, то есть по человеку).
+
+    Почему не рамка из кадра детекции. Она приходит из субпотока
+    (704×576), а снимок — кадр основного потока: у потоков разное
+    соотношение сторон и угол обзора, и доли кадра не переносятся.
+    31.12.2026 на «домофоне» рамка «лицо» висела на заборе рядом с
+    человеком. Лицо ищется заново на снимке тем же детектором, из
+    найденных берётся то, чей вектор ближе всего к вектору события.
+    """
+    probes = list(probes or [])
+    if not probes:
+        return []
+    none = [None] * len(probes)
+    if not snapshot_b64 or face_rec is None:
+        return none
+    try:
+        raw = base64.b64decode(snapshot_b64)
+    except Exception:
+        return none
+    faces = snapshot_faces.faces_on_snapshot(raw, face_rec)
+    if not faces:
+        return none
+
+    idx = snapshot_faces.match_faces(
+        [getattr(p, "embedding", None) for p in probes], faces)
+    out = []
+    for fi in idx:
+        if fi is None:
+            out.append(None)
+            continue
+        # Все лица снимка: совпавшее — фокусное (по нему и вырез), остальные
+        # — для обстановки: видно, что человек был не один.
+        out.append([
+            {"bbox": face["bbox"],
+             "label": snapshot_card.object_label("face"),
+             "focus": i == fi}
+            for i, face in enumerate(faces)
+        ])
+    return out
 
 
 def card_snapshot(snapshot_b64, objects, lines, frame_size=None):
@@ -2059,7 +2106,7 @@ async def main():
                     frame_objects.append({"bbox": getattr(probe, "bbox", None),
                                           "label": probe.text})
 
-                def decorated(focus_bbox, lines, by_shot=False):
+                def decorated(focus_bbox, lines, by_shot=False, shot_objects=None):
                     """Снимок события с рамкой, вырезом и подписями.
 
                     by_shot — рамки берутся по самому снимку (их нашла проверка
@@ -2067,11 +2114,17 @@ async def main():
                     сдвинуться, и рамка из кадра детекции на снимке оказывается
                     мимо человека или машины.
 
+                    shot_objects — готовые объекты по снимку (доли кадра): так
+                    строится карточка лица, где рамку даёт детектор лиц на
+                    снимке, а не пересчёт из субпотока.
+
                     Оформление — надстройка: не разобрался кадр или упал
                     шрифт, остаётся исходный снимок. Событие важнее красоты.
                     """
                     if not snapshot_b64:
                         return None
+                    if shot_objects:
+                        return card_snapshot(snapshot_b64, shot_objects, lines, (1, 1))
                     if by_shot and snapshot_found:
                         objects = []
                         for item in snapshot_found:
@@ -2141,10 +2194,18 @@ async def main():
                     p for p in plate_to_send
                     if not config_store.plate_reported_recently(camera_id, p.text, cfg)
                 ]
+            # Рамки лиц на карточке — по самому снимку: рамка из кадра
+            # детекции (субпоток) на снимке основного потока уезжает мимо
+            # лица. Не нашлось лицо на снимке — карточка строится по
+            # объектам снимка (человек), а не по чужой рамке.
+            face_cards = await asyncio.to_thread(
+                face_shot_objects, snapshot_b64, face_probes,
+                face_holder.get() if face_holder is not None else None)
             await publish_recognition(
                 nc, camera_id, "face", face_probes,
-                [decorated(getattr(p, "bbox", None), snapshot_card.face_caption(p))
-                 for p in face_probes],
+                [decorated(getattr(p, "bbox", None), snapshot_card.face_caption(p),
+                            by_shot=True, shot_objects=face_cards[i])
+                 for i, p in enumerate(face_probes)],
                 frame_size)
             await publish_recognition(
                 nc, camera_id, "plate", plate_to_send,

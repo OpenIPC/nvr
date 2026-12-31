@@ -115,3 +115,41 @@ func TestRuleRejectCooldown(t *testing.T) {
 		t.Fatalf("пауза не записана в журнал пропусков: %+v", got)
 	}
 }
+
+// TestRuleRejectFaceMismatch проверяет разбор случая 31.12.2026: лицо himik
+// распознали на своей камере, но его идентификатора не было в списке лиц
+// сценария (остались удалённые эталоны). Такой отказ обязан быть виден.
+func TestRuleRejectFaceMismatch(t *testing.T) {
+	e := NewSecurityRuleEngine(nil, nil)
+	camera := uuid.New()
+	rule := domain.SecurityRule{
+		ID:            uuid.New(),
+		Name:          "himik лицо",
+		Source:        "detection",
+		ObjectClasses: []string{"face"},
+		MatchTypes:    []string{"known"},
+		CameraIDs:     []uuid.UUID{camera},
+		FaceIDs:       []uuid.UUID{uuid.New()},
+	}
+	ev := ruleEvent{
+		CameraID:    camera,
+		CameraName:  "домофон",
+		ObjectClass: "face",
+		MatchType:   "known",
+		MatchedID:   uuid.New(),
+		MatchedName: "himik",
+		Confidence:  0.79,
+		Time:        time.Now(),
+	}
+	e.noteReject(rule, ev, e.ruleMatchesEvent(rule, ev))
+	got := e.Rejects(rule.ID, 10)
+	if len(got) != 1 {
+		t.Fatalf("отказ по лицу не попал в журнал пропусков: %+v", got)
+	}
+	if !strings.Contains(got[0].Detail, "himik") {
+		t.Errorf("в подробности отказа нет распознанной записи: %q", got[0].Detail)
+	}
+	if got[0].Confidence != 0.79 {
+		t.Errorf("в записи пропуска нет уверенности события: %+v", got[0])
+	}
+}
