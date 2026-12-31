@@ -68,6 +68,7 @@ from embeddings import crop_with_padding
 from attributes import dominant_color, dominant_colors_by_parts
 from snapshot_verify import keeps_object, to_fraction
 import snapshot_best
+import snapshot_card
 # Классы событий от движков распознавания лежат в detection_config: этот
 # модуль импортируют и детектор, и тесты без загрузки тяжёлых моделей.
 from detection_config import RECOGNITION_CLASSES
@@ -1273,7 +1274,7 @@ async def main():
                      f"{len(frames)}, марка "
                      f"{'есть' if best.make else 'не найдена'}")
 
-    async def publish_recognition(nc, camera_id, kind, probes, snapshot_b64,
+    async def publish_recognition(nc, camera_id, kind, probes, snapshots,
                                   frame=None, plate_directions=None):
         """Публикует события распознавания лиц или номеров.
 
@@ -1291,7 +1292,14 @@ async def main():
         if not probes:
             return
 
-        for probe in probes:
+        for index, probe in enumerate(probes):
+            # Снимок у каждой пробы свой: карточка события строится вокруг
+            # её номера или лица. Один снимок на всех — запасной путь для
+            # вызовов, где карточку не собирали.
+            if isinstance(snapshots, (list, tuple)):
+                snapshot_b64 = snapshots[index] if index < len(snapshots) else None
+            else:
+                snapshot_b64 = snapshots
             ev = {
                 "camera_id": camera_id,
                 "timestamp": time.time(),
@@ -1986,9 +1994,52 @@ async def main():
                                 meta["color_bottom"] = bottom_color
                             ev["metadata"] = meta
 
+                # Карточка события: рамка объекта, увеличенный вырез и
+                # подписи. Рамки берём у всех объектов кадра — по снимку
+                # должно быть видно не только «виновника», но и обстановку.
+                frame_objects = []
+                for item in events:
+                    frame_objects.append({
+                        "bbox": item.get("bbox"),
+                        "label": snapshot_card.object_label(item.get("object_class")),
+                    })
+                for probe in face_probes:
+                    frame_objects.append({"bbox": getattr(probe, "bbox", None),
+                                          "label": "лицо"})
+                for probe in plate_probes:
+                    frame_objects.append({"bbox": getattr(probe, "bbox", None),
+                                          "label": probe.text})
+
+                def decorated(focus_bbox, lines):
+                    """Снимок события с рамкой, вырезом и подписями.
+
+                    Оформление — надстройка: не разобрался кадр или упал
+                    шрифт, остаётся исходный снимок. Событие важнее красоты.
+                    """
+                    if not snapshot_b64:
+                        return None
+                    objects = []
+                    for obj in frame_objects:
+                        marked = dict(obj)
+                        marked["focus"] = obj.get("bbox") == focus_bbox
+                        objects.append(marked)
+                    try:
+                        out = snapshot_card.compose(
+                            base64.b64decode(snapshot_b64),
+                            frame_size=frame_size,
+                            objects=objects,
+                            lines=lines,
+                        )
+                        if out:
+                            return base64.b64encode(out).decode("ascii")
+                    except Exception as e:
+                        logger.debug(f"[{camera_id[:8]}] карточка снимка: {e}")
+                    return snapshot_b64
+
                 for ev in events:
                     if snapshot_b64:
-                        ev["snapshot_jpeg"] = snapshot_b64
+                        ev["snapshot_jpeg"] = decorated(
+                            ev.get("bbox"), snapshot_card.object_caption(ev))
                     if snapshot_source:
                         # Источник снимка виден в событии: по нему проверяется
                         # на живом стенде, что откат на кадр детекции работает.
@@ -2038,10 +2089,16 @@ async def main():
                     p for p in plate_to_send
                     if not config_store.plate_reported_recently(camera_id, p.text, cfg)
                 ]
-            await publish_recognition(nc, camera_id, "face", face_probes,
-                                      snapshot_b64, frame_size)
-            await publish_recognition(nc, camera_id, "plate", plate_to_send,
-                                      snapshot_b64, frame_size)
+            await publish_recognition(
+                nc, camera_id, "face", face_probes,
+                [decorated(getattr(p, "bbox", None), snapshot_card.face_caption(p))
+                 for p in face_probes],
+                frame_size)
+            await publish_recognition(
+                nc, camera_id, "plate", plate_to_send,
+                [decorated(getattr(p, "bbox", None), snapshot_card.plate_caption(p))
+                 for p in plate_to_send],
+                frame_size)
 
         if want_snapshot:
             asyncio.create_task(emit(True))
