@@ -428,6 +428,28 @@ MAX_DECISIONS_PER_FRAME = int(os.getenv("DECISIONS_PER_FRAME", "12"))
 plate_confirm = PlateConfirm(confirm_frames=PLATE_CONFIRM_FRAMES)
 
 
+def card_snapshot(snapshot_b64, objects, lines, frame_size=None):
+    """Снимок события с карточкой: рамки, увеличенный вырез, подписи.
+
+    Оформление — надстройка: кадр не разобрался или упал шрифт — остаётся
+    исходный снимок. Событие важнее красоты.
+    """
+    if not snapshot_b64:
+        return None
+    try:
+        out = snapshot_card.compose(
+            base64.b64decode(snapshot_b64),
+            frame_size=frame_size,
+            objects=objects,
+            lines=lines,
+        )
+        if out:
+            return base64.b64encode(out).decode("ascii")
+    except Exception as e:
+        logger.debug(f"карточка снимка: {e}")
+    return snapshot_b64
+
+
 def ensure_plate_model() -> None:
     """Скачивает веса детектора номеров, если их ещё нет.
 
@@ -2023,18 +2045,7 @@ async def main():
                         marked = dict(obj)
                         marked["focus"] = obj.get("bbox") == focus_bbox
                         objects.append(marked)
-                    try:
-                        out = snapshot_card.compose(
-                            base64.b64decode(snapshot_b64),
-                            frame_size=frame_size,
-                            objects=objects,
-                            lines=lines,
-                        )
-                        if out:
-                            return base64.b64encode(out).decode("ascii")
-                    except Exception as e:
-                        logger.debug(f"[{camera_id[:8]}] карточка снимка: {e}")
-                    return snapshot_b64
+                    return card_snapshot(snapshot_b64, objects, lines, frame_size)
 
                 for ev in events:
                     if snapshot_b64:
@@ -2275,6 +2286,10 @@ async def main():
                 logger.debug(f"[{camera_id[:8]}] уточнение атрибутов: {e}")
 
         snapshot_b64 = None
+        # Полный кадр и место, куда вставлен кадр зоны: нужны и после блока
+        # съёмки — по ним пересчитываются координаты рамки для карточки.
+        full = None
+        patch_rect = None
         if send_snapshot and cfg.save_snapshots:
             # Снимок делаем с ПОЛНОГО кадра основного потока, а не с кадра
             # зоны: зона — это вырезка, по ней не видно ни машины целиком,
@@ -2285,7 +2300,6 @@ async def main():
             # берётся из субпотока и для снимка мелок. Если запрос не
             # удался, берём последний кадр детекции — номер в событии
             # важнее качества снимка.
-            full = None
             # Ждём снимок под общим ограничением и с коротким таймаутом:
             # пока задача ждёт, она занимает место разбора кадра зоны, а
             # кадры зоны идут 2,5 раза в секунду и не должны копиться.
@@ -2311,10 +2325,44 @@ async def main():
                         patch = cv2.resize(img, (x2 - x1, y2 - y1))
                         snapshot_frame = full.copy()
                         snapshot_frame[y1:y2, x1:x2] = patch
+                        patch_rect = (x1, y1, x2, y2)
             jpeg = detector.encode_jpeg(snapshot_frame)
             if jpeg:
                 snapshot_b64 = base64.b64encode(jpeg).decode("ascii")
-        await publish_recognition(nc, camera_id, "plate", probes, snapshot_b64,
+
+        # Карточка события: рамка номера, увеличенный вырез и подписи.
+        # Рамка пришла из кадра зоны, а снимок — полный кадр (в него вставлен
+        # тот же кадр зоны), поэтому её координаты пересчитываются под снимок.
+        snapshots = None
+        if snapshot_b64:
+            snapshots = []
+            for p in probes:
+                bbox = getattr(p, "bbox", None)
+                shot_bbox = bbox
+                size_for_bbox = None
+                if patch_rect is not None:
+                    zx1, zy1, zx2, zy2 = patch_rect
+                    iw, ih = img.shape[1], img.shape[0]
+                    sx = (zx2 - zx1) / iw if iw else 1.0
+                    sy = (zy2 - zy1) / ih if ih else 1.0
+                    if isinstance(bbox, dict) and bbox:
+                        shot_bbox = {
+                            "x": zx1 + float(bbox.get("x", 0.0)) * sx,
+                            "y": zy1 + float(bbox.get("y", 0.0)) * sy,
+                            "w": float(bbox.get("w", 0.0)) * sx,
+                            "h": float(bbox.get("h", 0.0)) * sy,
+                        }
+                elif full is None:
+                    # Снимок — сам кадр зоны: его координаты и есть координаты
+                    # рамки.
+                    size_for_bbox = (img.shape[1], img.shape[0])
+                snapshots.append(card_snapshot(
+                    snapshot_b64,
+                    [{"bbox": shot_bbox, "label": p.text, "focus": True}],
+                    snapshot_card.plate_caption(p),
+                    size_for_bbox,
+                ))
+        await publish_recognition(nc, camera_id, "plate", probes, snapshots,
                                   plate_directions=plate_directions)
 
     async def plate_worker(worker_id: int):
