@@ -2634,6 +2634,7 @@ export default {
     archiveSource: 'Источник архива:',
     archiveSourceLocal: 'Наш архив',
     archiveSourceRecorder: 'Регистратор',
+    archiveSourceHint: 'Выберите одну камеру, заведённую с регистратора',
     recorderFailed: 'Не удалось получить записи с регистратора',
     recorderPlaybackSoon:
       'Просмотр записей с диска регистратора ещё не подключён: записи видны на шкале, но не проигрываются',

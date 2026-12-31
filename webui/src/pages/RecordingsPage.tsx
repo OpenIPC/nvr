@@ -41,6 +41,36 @@ const ZOOM_MAX = 24
 const MAX_TRACKS = 4
 
 /**
+ * Ключ, под которым страница запоминает выбор оператора.
+ *
+ * Шкала дня — рабочий инструмент на всю смену: вкладку обновляют (или
+ * браузер её перезагружает), и каждый раз заново выбирать камеру и
+ * источник архива — лишняя работа. Храним только это: дату и фильтры
+ * оператор задаёт осознанно и от обновления страницы они не должны
+ * «оживать» устаревшими.
+ */
+const RECORDINGS_STORAGE = 'nvr.recordings.choice'
+
+/** Что запомнили с прошлого раза: выбранные камеры и источник архива. */
+function loadRecordingsChoice(): { cameras: string[]; source: 'local' | 'recorder' } {
+  try {
+    const raw = localStorage.getItem(RECORDINGS_STORAGE)
+    if (!raw) return { cameras: [], source: 'local' }
+    const parsed = JSON.parse(raw) as { cameras?: unknown; source?: unknown }
+    const cameras = Array.isArray(parsed.cameras)
+      ? parsed.cameras.filter((id): id is string => typeof id === 'string').slice(0, MAX_TRACKS)
+      : []
+    return {
+      cameras,
+      source: parsed.source === 'recorder' ? 'recorder' : 'local',
+    }
+  } catch {
+    // Приватный режим или испорченное значение: начинаем с чистого листа.
+    return { cameras: [], source: 'local' }
+  }
+}
+
+/**
  * Кнопка-чип разобранного условия поиска.
  *
  * Клик снимает условие (сервер не применяет этот фильтр) — так «person · red»
@@ -383,7 +413,8 @@ export default function RecordingsPage() {
    * Выбранные камеры. Пустой список означает «все камеры в одну дорожку» —
    * так выглядит архив по умолчанию, когда оператор ещё ничего не выбрал.
    */
-  const [selected, setSelected] = useState<string[]>([])
+  const [storedChoice] = useState(loadRecordingsChoice)
+  const [selected, setSelected] = useState<string[]>(storedChoice.cameras)
   const [tracks, setTracks] = useState<Track[]>([])
 
   /**
@@ -394,16 +425,35 @@ export default function RecordingsPage() {
    * Переключатель показывается только для камеры, заведённой по каналу
    * регистратора, — у остальных второго источника просто нет.
    */
-  const [archiveSource, setArchiveSource] = useState<'local' | 'recorder'>('local')
+  const [archiveSource, setArchiveSource] = useState<'local' | 'recorder'>(storedChoice.source)
+  // Загружен ли список регистраторов (см. эффект ниже).
+  const [recordersLoaded, setRecordersLoaded] = useState(false)
   const [recorders, setRecorders] = useState<Recorder[]>([])
+
+  // Запоминаем выбор между загрузками страницы (см. loadRecordingsChoice).
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        RECORDINGS_STORAGE,
+        JSON.stringify({ cameras: selected, source: archiveSource }),
+      )
+    } catch {
+      // Приватный режим или переполненное хранилище — просто не запомнили.
+    }
+  }, [selected, archiveSource])
 
   // Список регистраторов нужен только для переключателя источника: если
   // ни одна камера не с регистратора, страница работает как раньше.
+  //
+  // Признак «список уже пришёл» нужен отдельно: до него мы ещё не знаем,
+  // заведена ли выбранная камера с регистратора, и сбрасывать сохранённый
+  // оператором источник архива было бы рано.
   useEffect(() => {
     let cancelled = false
     recordersAPI.list()
       .then((res) => { if (!cancelled) setRecorders(res.data || []) })
       .catch(() => { /* без регистраторов архив работает как прежде */ })
+      .finally(() => { if (!cancelled) setRecordersLoaded(true) })
     return () => { cancelled = true }
   }, [])
 
@@ -415,7 +465,9 @@ export default function RecordingsPage() {
    * список — это не «все камеры», а «ничего не выбрано», и подменить одно
    * другим значило бы показать не то, что человек попросил.
    */
-  const [cameraMode, setCameraMode] = useState<'all' | 'selected'>('all')
+  const [cameraMode, setCameraMode] = useState<'all' | 'selected'>(
+    storedChoice.cameras.length > 0 ? 'selected' : 'all',
+  )
 
   // Окно внутри суток. Пустой период — весь день: поле времени можно
   // очистить, и это должно означать «без ограничения», а не «с полуночи».
@@ -599,7 +651,19 @@ export default function RecordingsPage() {
   useEffect(() => {
     let cancelled = false
     camerasAPI.list()
-      .then((res) => { if (!cancelled) setCameras(res.data || []) })
+      .then((res) => {
+        if (cancelled) return
+        const list = res.data || []
+        setCameras(list)
+        // Камеру могли удалить, пока страница была закрыта: её идентификатор
+        // в памяти браузера уже ничего не значит.
+        setSelected((prev) => {
+          if (prev.length === 0) return prev
+          const known = new Set(list.map((c) => c.id))
+          const kept = prev.filter((id) => known.has(id))
+          return kept.length === prev.length ? prev : kept
+        })
+      })
       .catch(() => {})
     return () => { cancelled = true }
   }, [])
@@ -633,10 +697,12 @@ export default function RecordingsPage() {
   const recorderSource = selected.length === 1 ? recorderLink.get(selected[0]) : undefined
 
   // Выбор сбрасывается, как только камера перестала быть камерой
-  // регистратора: иначе шкала осталась бы пустой без объяснения.
+  // регистратора: иначе шкала осталась бы пустой без объяснения. Но только
+  // когда список регистраторов уже пришёл: до него связей мы не знаем.
   useEffect(() => {
+    if (!recordersLoaded) return
     if (!recorderSource && archiveSource === 'recorder') setArchiveSource('local')
-  }, [recorderSource, archiveSource])
+  }, [recordersLoaded, recorderSource, archiveSource])
 
   // Дни месяца, в которые есть записи.
   //
@@ -1602,9 +1668,11 @@ export default function RecordingsPage() {
           })}
         </div>
 
-        {/* Источник архива: наш или диск регистратора. Показывается, только
-            когда выбрана одна камера, заведённая по каналу регистратора. */}
-        {recorderSource && (
+        {/* Источник архива: наш или диск регистратора.
+            Показываем всегда, когда к регистратору вообще что-то подключено:
+            иначе оператор не догадывается, что второй источник существует, —
+            он виден только у камеры, заведённой по каналу регистратора. */}
+        {recorderLink.size > 0 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <HardDrive size={16} style={{ color: 'var(--accent)' }} />
             <span style={{ fontSize: 13 }}>{t('recordingsPage.archiveSource')}</span>
@@ -1616,13 +1684,17 @@ export default function RecordingsPage() {
             </button>
             <button
               className={`btn ${archiveSource === 'recorder' ? 'btn-primary' : 'btn-outline'} btn-sm`}
+              disabled={!recorderSource}
+              style={recorderSource ? undefined : { opacity: 0.45, cursor: 'not-allowed' }}
               onClick={() => { setArchiveSource('recorder'); setPlaying(null) }}
-              title={recorderSource.recorder.name}
+              title={recorderSource ? recorderSource.recorder.name : t('recordingsPage.archiveSourceHint')}
             >
               {t('recordingsPage.archiveSourceRecorder')}
             </button>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              {recorderSource.recorder.name} · канал {recorderSource.channel.number + 1}
+              {recorderSource
+                ? `${recorderSource.recorder.name} · канал ${recorderSource.channel.number + 1}`
+                : t('recordingsPage.archiveSourceHint')}
             </span>
           </div>
         )}

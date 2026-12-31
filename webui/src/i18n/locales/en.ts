@@ -2605,6 +2605,7 @@ export default {
     archiveSource: 'Archive source:',
     archiveSourceLocal: 'Our archive',
     archiveSourceRecorder: 'Recorder',
+    archiveSourceHint: 'Select one camera that belongs to a recorder',
     recorderFailed: 'Could not load recordings from the recorder',
     recorderPlaybackSoon:
       'Playback of recordings from the recorder disk is not connected yet: the clips are shown on the timeline but cannot be played',
