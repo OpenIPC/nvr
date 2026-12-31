@@ -306,7 +306,13 @@ class SpeechPipeline:
             wanted.add(camera_id)
             if camera_id not in self._captures:
                 blocks: queue.Queue = queue.Queue(maxsize=200)
-                url = f"rtsp://{self.go2rtc_host}/{camera_id}_audio"
+                # Берём ОСНОВНОЙ путь камеры: он есть у всех камер go2rtc.
+                # Путь <id>_audio создаёт сервис аудио только когда у камеры
+                # включено перекодирование для браузера — на остальных его
+                # нет, ffmpeg молча падал, и речь не распознавалась никогда
+                # (проверено 01.01.2027: флаг detect_speech включён, фраз
+                # ноль, в журнале только класс «Речь» от YAMNet).
+                url = f"rtsp://{self.go2rtc_host}/{camera_id}"
                 capture = AudioCapture(url, blocks=blocks)
                 capture.start()
                 self._captures[camera_id] = capture

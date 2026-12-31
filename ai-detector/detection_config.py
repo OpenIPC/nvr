@@ -108,7 +108,6 @@ class DetectionConfig:
     # Whisper дороже классификатора и нужен там, где микрофон рядом с
     # говорящим (домофон, вход), а не на всех камерах сразу.
     speech_enabled: bool = False
-    # Idle: путь звука в go2rtc — <cameraID>_audio. Нужен для подключения.
 
     @property
     def wants_audio(self) -> bool:

@@ -2627,6 +2627,9 @@ async def main():
             config_store=config_store,
             go2rtc_host=go2rtc_host,
             model_path=os.getenv("AUDIO_MODEL_PATH", ""),
+            # Класс «Речь» от YAMNet уступает место настоящим фразам
+            # Whisper — но только пока распознаватель жив.
+            speech_ready=lambda: asr is not None and asr.available,
         )
         audio_task = asyncio.create_task(pipeline.run())
 
