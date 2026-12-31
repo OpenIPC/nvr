@@ -3392,6 +3392,7 @@ export default {
     emptyHint: '请在摄像机卡片的「声音」页打开「识别声音事件」',
     total: '事件总数：{{count}}',
 
+    thCamera: '摄像头',
     thTime: '时间',
     thClass: '类别',
     thTranscript: '识别文本',

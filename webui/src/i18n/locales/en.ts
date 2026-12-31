@@ -4008,6 +4008,7 @@ export default {
     emptyHint: 'Turn on «Recognise sound events» on the «Sound» tab of the camera card',
     total: 'Events in total: {{count}}',
 
+    thCamera: 'Camera',
     thTime: 'Time',
     thClass: 'Class',
     thTranscript: 'Transcript',

@@ -240,6 +240,7 @@ export default function AudioEventsPage() {
                 <thead>
                   <tr>
                     <th>{t('audioEventsPage.thTime')}</th>
+                    <th>{t('audioEventsPage.thCamera')}</th>
                     <th>{t('audioEventsPage.thClass')}</th>
                     <th>{t('audioEventsPage.thTranscript')}</th>
                     <th>{t('audioEventsPage.thClip')}</th>
@@ -255,6 +256,17 @@ export default function AudioEventsPage() {
                       <tr key={ev.id}>
                         <td style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
                           {new Date(ev.timestamp).toLocaleString()}
+                        </td>
+                        <td style={{ fontSize: 13 }}>
+                          {/* Камера, откуда пришёл звук: в журнале события
+                              со всех камер сразу, и без неё непонятно, где
+                              это кричали. У событий, чью камеру уже
+                              удалили, остаётся короткий id. */}
+                          {ev.camera_name || (
+                            <span style={{ fontFamily: 'monospace', fontSize: 12, color: 'var(--text-secondary)' }}>
+                              {ev.camera_id.slice(0, 8)}
+                            </span>
+                          )}
                         </td>
                         <td>
                           <span style={{

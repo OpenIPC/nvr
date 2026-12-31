@@ -3435,6 +3435,7 @@ export default {
     emptyHint: '카메라 카드의 「소리」 화면에서 「소리 이벤트 인식」을 켜십시오',
     total: '전체 이벤트: {{count}}',
 
+    thCamera: '카메라',
     thTime: '시간',
     thClass: '분류',
     thTranscript: '인식된 문장',
