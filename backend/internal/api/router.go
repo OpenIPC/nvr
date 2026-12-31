@@ -456,6 +456,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	liveH = liveH.WithGuard(accessGuard)
 	eventH = eventH.WithGuard(accessGuard)
 	recH = recH.WithGuard(accessGuard)
+	if recorderH != nil {
+		// Поток архива регистратора играет тег <video>: пользователя
+		// опознаём по токену из ссылки, как и у файлов архива.
+		recorderH = recorderH.WithGuard(accessGuard)
+	}
 	snapH = snapH.WithGuard(accessGuard)
 	archiveH = archiveH.WithGuard(accessGuard)
 	if camSDH != nil {
@@ -686,6 +691,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		// Файл записи с локального диска: воспроизводится в теге <video>,
 		// который не передаёт заголовок Authorization — токен идёт в query.
 		r.Get("/recordings/file", recH.File)
+		// Запись из архива регистратора: тоже <video>, поэтому вне
+		// JWT-группы, а токен и право проверяет guard в обработчике.
+		if recorderH != nil {
+			r.Get("/recorders/{id}/channels/{channel}/stream", recorderH.Stream)
+		}
 		// Клип с SD-карты камеры: тоже <video>, поэтому вне JWT-группы;
 		// токен и доступ к камере проверяет guard.
 		if camSDH != nil {
@@ -1308,20 +1318,20 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/switches", switchH.List)
 			r.Post("/switches", switchH.Create)
 
-				// Видеорегистраторы: список, карточка, опрос и подключение
-				// каналов камерами. Живут в одном блоке с коммутаторами: это
-				// такие же устройства в сети, а не камеры.
-				if recorderH != nil {
-					r.Get("/recorders", recorderH.List)
-					r.Post("/recorders", recorderH.Create)
-					r.Get("/recorders/{id}", recorderH.Get)
-					r.Patch("/recorders/{id}", recorderH.Update)
-					r.Delete("/recorders/{id}", recorderH.Delete)
-					r.Post("/recorders/{id}/refresh", recorderH.Refresh)
-					r.Post("/recorders/{id}/channels/{channel}/attach", recorderH.AttachChannel)
-					r.Delete("/recorders/{id}/channels/{channel}/attach", recorderH.DetachChannel)
-					r.Get("/recorders/{id}/channels/{channel}/timeline", recorderH.RecorderTimeline)
-				}
+			// Видеорегистраторы: список, карточка, опрос и подключение
+			// каналов камерами. Живут в одном блоке с коммутаторами: это
+			// такие же устройства в сети, а не камеры.
+			if recorderH != nil {
+				r.Get("/recorders", recorderH.List)
+				r.Post("/recorders", recorderH.Create)
+				r.Get("/recorders/{id}", recorderH.Get)
+				r.Patch("/recorders/{id}", recorderH.Update)
+				r.Delete("/recorders/{id}", recorderH.Delete)
+				r.Post("/recorders/{id}/refresh", recorderH.Refresh)
+				r.Post("/recorders/{id}/channels/{channel}/attach", recorderH.AttachChannel)
+				r.Delete("/recorders/{id}/channels/{channel}/attach", recorderH.DetachChannel)
+				r.Get("/recorders/{id}/channels/{channel}/timeline", recorderH.RecorderTimeline)
+			}
 			// Поиск рассылает широковещательный запрос, поэтому вынесен
 			// отдельно от списка: список читается из базы мгновенно, а
 			// поиск ждёт ответа устройств несколько секунд.

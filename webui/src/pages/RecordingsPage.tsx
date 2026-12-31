@@ -1448,6 +1448,22 @@ export default function RecordingsPage() {
     return () => setPlaying({ item: next, color: track.color })
   }
 
+  /*
+   * Смещение внутри записи регистратора.
+   *
+   * Такую запись браузер перемотать не может: это поток RTSP, а не файл, и
+   * перемотка делается новым запросом с другого времени. Поэтому смещение
+   * живёт здесь, а ссылка и границы пересчитываются от него.
+   */
+  const playingIsDvr = Boolean(playing?.item.file_path?.startsWith('dvr:'))
+  const seekOffset = playingIsDvr ? (playing?.startAt ?? 0) : 0
+  const dvrStart = playing && playingIsDvr
+    ? new Date(new Date(playing.item.start_time).getTime() + seekOffset * 1000)
+    : null
+  const dvrDuration = dvrStart && playing
+    ? Math.max(0, (new Date(playing.item.end_time).getTime() - dvrStart.getTime()) / 1000)
+    : 0
+
   return (
     <div>
       <div className="page-header">
@@ -1589,13 +1605,13 @@ export default function RecordingsPage() {
             <span style={{ fontSize: 13 }}>{t('recordingsPage.archiveSource')}</span>
             <button
               className={`btn ${archiveSource === 'local' ? 'btn-primary' : 'btn-outline'} btn-sm`}
-              onClick={() => setArchiveSource('local')}
+              onClick={() => { setArchiveSource('local'); setPlaying(null) }}
             >
               {t('recordingsPage.archiveSourceLocal')}
             </button>
             <button
               className={`btn ${archiveSource === 'recorder' ? 'btn-primary' : 'btn-outline'} btn-sm`}
-              onClick={() => setArchiveSource('recorder')}
+              onClick={() => { setArchiveSource('recorder'); setPlaying(null) }}
               title={recorderSource.recorder.name}
             >
               {t('recordingsPage.archiveSourceRecorder')}
@@ -2299,10 +2315,24 @@ export default function RecordingsPage() {
           {playing && (
             <div className="card" ref={playerRef} style={{ padding: 10 }}>
               <ArchivePlayer
-                key={playing.item.id}
-                src={recordingsAPI.fileUrl(playing.item.file_path || '')}
-                startTime={playing.item.start_time}
-                durationSec={Math.max(
+                // Смещение в ключе: перемотка записи регистратора — это
+                // новый поток с другого места, значит и плеер новый.
+                key={`${playing.item.id}:${seekOffset}`}
+                src={
+                  // Запись из архива регистратора играет тот же плеер, но
+                  // поток отдаёт сам регистратор: ссылка ведёт на наш
+                  // обработчик, который читает архив устройства.
+                  playingIsDvr && recorderSource && dvrStart
+                    ? recordersAPI.streamUrl(
+                        recorderSource.recorder.id,
+                        recorderSource.channel.number,
+                        dvrStart.toISOString(),
+                        playing.item.end_time,
+                      )
+                    : recordingsAPI.fileUrl(playing.item.file_path || '')
+                }
+                startTime={dvrStart ? dvrStart.toISOString() : playing.item.start_time}
+                durationSec={dvrStart ? dvrDuration : Math.max(
                   0,
                   (new Date(playing.item.end_time).getTime() -
                     new Date(playing.item.start_time).getTime()) / 1000,
@@ -2325,14 +2355,44 @@ export default function RecordingsPage() {
                 fileNameBase={playing.item.camera_name
                   || t('recordingsPage.cameraFallback')}
                 detectionFilter={detectionFilter}
-                startAtSec={playing.startAt ?? 0}
+                // Поток регистратора стартует уже с нужного места, поэтому
+                // начальную секунду передаём только файлу.
+                startAtSec={dvrStart ? 0 : (playing.startAt ?? 0)}
+                onSeekRequest={
+                  playingIsDvr
+                    ? (sec) => setPlaying((prev) => (
+                        prev && prev.item.id === playing.item.id
+                          ? { ...prev, startAt: (prev.startAt ?? 0) + sec }
+                          : prev
+                      ))
+                    : undefined
+                }
                 onClose={() => setPlaying(null)}
                 onPrev={adjacentClip(-1)}
                 onNext={adjacentClip(1)}
-                onDownload={() => exportClip(playing.item)}
-                onSaveClip={saveClipFragment}
-                onToggleProtect={() => void toggleProtectClip(playing.item)}
-                onDelete={() => void deleteClip(playing.item)}
+                // У записи регистратора нет нашего файла: её нельзя
+                // скачать, защитить, удалить или вырезать из неё фрагмент —
+                // кнопки просто не показываем.
+                onDownload={
+                  playing.item.file_path?.startsWith('dvr:')
+                    ? undefined
+                    : () => exportClip(playing.item)
+                }
+                onSaveClip={
+                  playing.item.file_path?.startsWith('dvr:')
+                    ? undefined
+                    : saveClipFragment
+                }
+                onToggleProtect={
+                  playing.item.file_path?.startsWith('dvr:')
+                    ? undefined
+                    : () => void toggleProtectClip(playing.item)
+                }
+                onDelete={
+                  playing.item.file_path?.startsWith('dvr:')
+                    ? undefined
+                    : () => void deleteClip(playing.item)
+                }
                 protected={Boolean(playing.item.protected)}
                 busy={clipBusy}
               />
@@ -2462,17 +2522,7 @@ export default function RecordingsPage() {
                       return (
                         <button
                           key={item.id}
-                          onClick={() => {
-                            // Записи регистратора показываются на шкале, но
-                            // не проигрываются: поток архива отдаёт само
-                            // устройство своим протоколом, и это отдельная
-                            // работа. Честнее сказать это сразу.
-                            if (item.file_path?.startsWith('dvr:')) {
-                              toast.info(t('recordingsPage.recorderPlaybackSoon'))
-                              return
-                            }
-                            setPlaying({ item, color: track.color })
-                          }}
+                          onClick={() => setPlaying({ item, color: track.color })}
                           onDoubleClick={() => exportClip(item)}
                           title={`${item.camera_name}\n${fmtTime(item.start_time)} — ${fmtTime(item.end_time)}${item.trigger_type ? `\n${triggerLabel(item.trigger_type)}` : ''}${
                             matchInfo

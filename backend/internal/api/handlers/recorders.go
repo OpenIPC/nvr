@@ -1,18 +1,23 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os/exec"
 	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/nvr/backend/internal/domain"
+	"github.com/nvr/backend/internal/dvr"
 	"github.com/nvr/backend/internal/repository/postgres"
 	"github.com/nvr/backend/internal/service"
+	"github.com/rs/zerolog/log"
 )
 
 // RecorderHandler — видеорегистраторы: карточка устройства, его каналы и
@@ -24,10 +29,19 @@ import (
 // методов решает чужие задачи.
 type RecorderHandler struct {
 	svc *service.DVRService
+	// guard опознаёт пользователя по токену из ссылки: поток архива играет
+	// тег <video>, а он не умеет передавать заголовок Authorization.
+	guard *AccessGuard
 }
 
 func NewRecorderHandler(svc *service.DVRService) *RecorderHandler {
 	return &RecorderHandler{svc: svc}
+}
+
+// WithGuard подключает проверку токена из ссылки — она нужна потоку архива.
+func (h *RecorderHandler) WithGuard(g *AccessGuard) *RecorderHandler {
+	h.guard = g
+	return h
 }
 
 // List отдаёт все регистраторы с каналами и дисками.
@@ -196,13 +210,13 @@ func (h *RecorderHandler) DetachChannel(w http.ResponseWriter, r *http.Request) 
 // Поля те же, что у обычной записи сервера: так страница архива рисует
 // дорожку одинаково, независимо от того, откуда взялись записи.
 type RecorderTimelineItem struct {
-	ID        string  `json:"id"`
-	Recorder  string  `json:"recorder_id"`
-	Channel   int     `json:"channel"`
-	File      string  `json:"file"`
-	StartTime string  `json:"start_time"`
-	EndTime   string  `json:"end_time"`
-	SizeBytes int64   `json:"size_bytes"`
+	ID        string `json:"id"`
+	Recorder  string `json:"recorder_id"`
+	Channel   int    `json:"channel"`
+	File      string `json:"file"`
+	StartTime string `json:"start_time"`
+	EndTime   string `json:"end_time"`
+	SizeBytes int64  `json:"size_bytes"`
 }
 
 // RecorderTimeline — записи канала из архива регистратора за сутки.
@@ -253,7 +267,13 @@ func (h *RecorderHandler) RecorderTimeline(w http.ResponseWriter, r *http.Reques
 	}
 
 	items := make([]RecorderTimelineItem, 0, len(files))
+	// Воспроизводима ли запись: устройство должно отдавать адрес потока.
+	// У Hikvision он есть, у XM (DVRIP) — пока нет.
+	playable := false
 	for _, f := range files {
+		if f.URI != "" {
+			playable = true
+		}
 		items = append(items, RecorderTimelineItem{
 			ID:        fmt.Sprintf("dvr:%s:%s", rec.ID, f.Name),
 			Recorder:  rec.ID.String(),
@@ -279,8 +299,181 @@ func (h *RecorderHandler) RecorderTimeline(w http.ResponseWriter, r *http.Reques
 		"channel": channel,
 		"items":   items,
 		"note":    note,
-		// Воспроизведение архива регистратора появится отдельно: пока
-		// устройство отдаёт только список файлов.
-		"playback": false,
+		// Воспроизводима ли запись: у Hikvision устройство отдаёт адрес
+		// потока, у XM (DVRIP) — пока нет.
+		"playback": playable,
 	})
+}
+
+// Stream отдаёт поток записи из архива регистратора.
+//
+// Маршрут вне JWT-группы: поток играет тег <video>, который не умеет
+// передавать заголовок Authorization, поэтому токен идёт в query и
+// пользователя опознаёт guard.
+//
+// Как работает. Сервер находит запись в архиве устройства по времени, берёт
+// адрес воспроизведения, который отдал сам регистратор, и читает его через
+// ffmpeg: видео копируется как есть, звук перекодируется в AAC (G.711 в mp4
+// не кладётся), результат уходит клиенту MP4-потоком. Ничего не сохраняется
+// на диск — оператор просто смотрит запись.
+func (h *RecorderHandler) Stream(w http.ResponseWriter, r *http.Request) {
+	if h.guard == nil || h.guard.User(r) == nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "требуется авторизация"})
+		return
+	}
+	if !h.guard.User(r).HasPermission(domain.PermRecordersManage) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "нет права на просмотр архива регистратора"})
+		return
+	}
+
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "неверный идентификатор"})
+		return
+	}
+	channel, err := strconv.Atoi(chi.URLParam(r, "channel"))
+	if err != nil || channel < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "неверный номер канала"})
+		return
+	}
+	start, err := time.Parse(time.RFC3339, r.URL.Query().Get("start"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "нужна дата начала записи"})
+		return
+	}
+	end, err := time.Parse(time.RFC3339, r.URL.Query().Get("end"))
+	if err != nil || !end.After(start) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "нужна дата конца записи"})
+		return
+	}
+
+	ctx := r.Context()
+	rec, err := h.svc.Get(ctx, id)
+	if errors.Is(err, postgres.ErrRecorderNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "регистратор не найден"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	// Ищем записи за сутки, в которые попадает запрошенное время: начало
+	// просмотра может быть как началом записи, так и её серединой —
+	// перемотка внутри записи приходит сюда тем же запросом.
+	dayStart := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, start.Location())
+	files, err := h.svc.Files(ctx, rec, channel, dayStart, dayStart.Add(24*time.Hour))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": "не удалось прочитать архив регистратора: " + err.Error(),
+		})
+		return
+	}
+	var (
+		uri       string
+		fileStart time.Time
+	)
+	for _, f := range files {
+		if f.URI == "" {
+			continue
+		}
+		// Запись, внутрь которой попадает начало просмотра.
+		if !start.After(f.End) && !end.Before(f.Start) {
+			uri, fileStart = f.URI, f.Start
+			break
+		}
+	}
+	if uri == "" {
+		// Запись не нашлась — либо её уже нет на диске, либо устройство не
+		// отдаёт адрес воспроизведения (у XM такого поля нет вовсе).
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "у регистратора нет адреса воспроизведения для этой записи",
+		})
+		return
+	}
+
+	// Начало просмотра внутри записи: в адрес устройства подставляем нужное
+	// время, иначе поток пойдёт с начала записи.
+	if start.After(fileStart.Add(2*time.Second)) {
+		uri = dvr.ShiftPlaybackStart(uri, start)
+	}
+	// Hikvision отдаёт в ссылке порт веб-службы вместо RTSP — без правки
+	// поток не открывается.
+	uri = dvr.FixRTSPPort(uri, rec.Port)
+	streamURL, err := dvr.WithCredentials(uri, rec.Username, rec.Password)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	// Сколько читать: длительность записи плюс небольшой запас. Предел в
+	// четыре часа — чтобы случайно не занять ffmpeg на сутки, если пришло
+	// окно «за весь день».
+	seconds := int(end.Sub(start).Seconds()) + 2
+	if seconds <= 0 {
+		seconds = 60
+	}
+	if seconds > 4*3600 {
+		seconds = 4 * 3600
+	}
+
+	args := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-rtsp_transport", "tcp",
+		"-i", streamURL,
+		"-t", strconv.Itoa(seconds),
+		// Видео не перекодируем: запись уже готова, а перекодирование
+		// съело бы процессор без пользы. Звук — да: G.711 в mp4 не кладётся.
+		"-c:v", "copy",
+		"-c:a", "aac", "-b:a", "64k",
+		"-f", "mp4", "-movflags", "frag_keyframe+empty_moov",
+		"pipe:1",
+	}
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": "ffmpeg недоступен: " + err.Error(),
+		})
+		return
+	}
+	// Оператор закрыл плеер или перемотал запись — ffmpeg больше не нужен.
+	// Отмена контекста запроса приходит не всегда: соединение может
+	// закрыться в тот момент, когда мы ещё не писали в него, и тогда процесс
+	// остался бы висеть, держа поток с регистратора.
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+
+	// Первый кусок читаем до заголовков ответа: если устройство не отдало
+	// поток, честнее ответить ошибкой, чем начать отдавать пустое видео.
+	first := make([]byte, 32*1024)
+	n, readErr := stdout.Read(first)
+	if n == 0 {
+		log.Warn().Err(readErr).Str("регистратор", rec.Name).
+			Str("канал", strconv.Itoa(channel)).
+			Msg("архив регистратора: поток не открылся")
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": "регистратор не отдал запись: " + stderr.String(),
+		})
+		return
+	}
+
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+
+	if _, err := w.Write(first[:n]); err != nil {
+		return
+	}
+	// Дальше — до конца записи или пока оператор не закроет плеер.
+	// Процесс добьёт defer выше.
+	_, _ = io.Copy(w, stdout)
 }

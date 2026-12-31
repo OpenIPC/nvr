@@ -47,6 +47,12 @@ const (
 	// hikMaxSearchPages — предел страниц поиска, чтобы не зациклиться, если
 	// устройство отдаёт «есть ещё» бесконечно.
 	hikMaxSearchPages = 40
+
+	// hikLayoutTime — как устройство понимает время: своё локальное, без
+	// пояса. Если послать время с поясом, часть прошивок отбрасывает его и
+	// трактует значение как локальное — тогда окно поиска уезжает на
+	// разницу поясов.
+	hikLayoutTime = "2006-01-02T15:04:05"
 )
 
 // hikClient — доступ к NVR/DVR Hikvision по ISAPI.
@@ -376,7 +382,7 @@ func (c *hikClient) searchPage(ctx context.Context, trackID int, from, to time.T
   <metadataList><metadataDescriptor>//recordType.meta.std-cgi.com</metadataDescriptor></metadataList>
 </CMSearchDescription>`,
 		hikSearchID(), trackID,
-		from.Format(time.RFC3339), to.Format(time.RFC3339),
+		from.In(time.Local).Format(hikLayoutTime), to.In(time.Local).Format(hikLayoutTime),
 		hikSearchPage, offset))
 
 	reply, err := c.postXML(ctx, hikPathSearch, body)
@@ -399,8 +405,8 @@ func (c *hikClient) searchPage(ctx context.Context, trackID int, from, to time.T
 
 	out := make([]File, 0, len(res.Matches))
 	for _, m := range res.Matches {
-		start, err1 := time.Parse(time.RFC3339, m.StartTime)
-		end, err2 := time.Parse(time.RFC3339, m.EndTime)
+		start, err1 := hikParseTime(m.StartTime)
+		end, err2 := hikParseTime(m.EndTime)
 		if err1 != nil || err2 != nil || !end.After(start) {
 			continue
 		}
@@ -444,3 +450,23 @@ func hikSearchID() string {
 
 // Close ничего не закрывает: HTTP-клиент держит соединения сам.
 func (c *hikClient) Close() error { return nil }
+
+// hikParseTime разбирает время записи из ответа NVR.
+//
+// Устройство пишет время в своём локальном поясе, но с суффиксом «Z»: на
+// NVR в Москве запись 09:26 приходит как «09:26:23Z». Читать это как UTC —
+// значит сдвинуть архив на разницу поясов (на три часа), и оператор искал бы
+// запись не на той строке шкалы. Поэтому пояс отбрасываем и берём время в
+// локальном поясе сервера — так же, как его понимает само устройство.
+func hikParseTime(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, fmt.Errorf("hik: пустое время")
+	}
+	if len(s) >= len(hikLayoutTime) {
+		if t, err := time.ParseInLocation(hikLayoutTime, s[:len(hikLayoutTime)], time.Local); err == nil {
+			return t, nil
+		}
+	}
+	return time.Parse(time.RFC3339, s)
+}

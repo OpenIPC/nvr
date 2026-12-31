@@ -292,7 +292,9 @@ func TestHikClientFiles(t *testing.T) {
 	if f.Channel != 1 {
 		t.Fatalf("канал = %d", f.Channel)
 	}
-	if f.Start.UTC().Format("15:04:05") != "09:26:23" {
+	// Время из ответа NVR — локальное (с суффиксом Z, который ничего не
+	// значит): 09:26:23 по часам сервера, а не по UTC.
+	if f.Start.Format("15:04:05") != "09:26:23" {
 		t.Fatalf("начало = %v", f.Start)
 	}
 	if f.Size != 20870964 {
@@ -317,5 +319,35 @@ func TestHikParseBitrate(t *testing.T) {
 		if got := hikParseBitrate(desc); got != want {
 			t.Fatalf("hikParseBitrate(%q) = %d, ожидалось %d", desc, got, want)
 		}
+	}
+}
+
+func TestFixRTSPPort(t *testing.T) {
+	uri := "rtsp://192.168.1.37:80/Streaming/tracks/201/?starttime=1&endtime=2"
+	got := FixRTSPPort(uri, 80)
+	want := "rtsp://192.168.1.37:554/Streaming/tracks/201/?starttime=1&endtime=2"
+	if got != want {
+		t.Fatalf("адрес = %q, ожидалось %q", got, want)
+	}
+	// Ссылка без порта и с верным портом не меняется.
+	if got := FixRTSPPort("rtsp://192.168.1.37/Streaming/tracks/201/", 80); got != "rtsp://192.168.1.37/Streaming/tracks/201/" {
+		t.Fatalf("ссылка без порта изменена: %q", got)
+	}
+	if got := FixRTSPPort("rtsp://192.168.1.37:554/x", 80); got != "rtsp://192.168.1.37:554/x" {
+		t.Fatalf("ссылка с портом 554 изменена: %q", got)
+	}
+}
+
+func TestShiftPlaybackStart(t *testing.T) {
+	uri := "rtsp://192.168.1.37:554/Streaming/tracks/201/?starttime=20261231T092623Z&endtime=20261231T101500Z"
+	at := time.Date(2026, 12, 31, 9, 40, 0, 0, time.Local)
+	got := ShiftPlaybackStart(uri, at)
+	want := "rtsp://192.168.1.37:554/Streaming/tracks/201/?starttime=20261231T094000Z&endtime=20261231T101500Z"
+	if got != want {
+		t.Fatalf("адрес = %q, ожидалось %q", got, want)
+	}
+	// Адрес без времени начала не трогаем: чужие форматы лучше не ломать.
+	if got := ShiftPlaybackStart("rtsp://192.168.1.37:554/live", at); got != "rtsp://192.168.1.37:554/live" {
+		t.Fatalf("адрес без starttime изменён: %q", got)
 	}
 }

@@ -5247,6 +5247,18 @@ export const recordersAPI = {
     api.post<Camera>(`/recorders/${id}/channels/${channel}/attach`),
   detach: (id: string, channel: number) =>
     api.delete(`/recorders/${id}/channels/${channel}/attach`),
+  /**
+   * Ссылка на поток записи архива регистратора — для тега <video>.
+   *
+   * Токен идёт в query, потому что video не передаёт заголовок
+   * Authorization. Времена — начало и конец записи (ISO).
+   */
+  streamUrl: (id: string, channel: number, start: string, end: string) => {
+    const params = new URLSearchParams({ start, end })
+    const token = authToken()
+    if (token) params.set('token', token)
+    return `/api/v1/recorders/${id}/channels/${channel}/stream?${params.toString()}`
+  },
   // Записи канала из архива регистратора за сутки.
   timeline: (id: string, channel: number, date: string) =>
     api.get<RecorderTimelineData>(`/recorders/${id}/channels/${channel}/timeline`, {

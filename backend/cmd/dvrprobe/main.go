@@ -142,6 +142,9 @@ func main() {
 				f.Start.Format("2006-01-02 15:04:05"),
 				f.End.Format("2006-01-02 15:04:05"),
 				float64(f.Size)/1048576)
+			if f.URI != "" {
+				fmt.Printf("      адрес воспроизведения: %s\n", f.URI)
+			}
 		}
 	}
 }
