@@ -1492,6 +1492,27 @@ export default {
     periodMonth: '한 달',
     tabFaces: '얼굴',
     tabPlates: '차량 번호판',
+    tabVoices: '목소리',
+    voicesHint: '목소리 지문: 누가 말했는지 알려줍니다',
+    addVoice: '목소리 추가',
+    voicesEmpty: '목소리가 없습니다',
+    voicesEmptyHint:
+      '목소리 녹음을 업로드하거나(또는 음성 이벤트에서 목소리를 저장하고) 사용자에게 연결하세요 — 그러면 시나리오가 누가 말했는지 알 수 있습니다',
+    thVoice: '목소리',
+    voiceModel: '모델',
+    voiceBindHint: '이름 변경 또는 사용자 연결',
+    voiceNamePlaceholder: '이름, 예: Катя',
+    editVoiceTitle: '목소리 수정',
+    newVoiceTitle: '새 목소리',
+    voiceFile: '목소리 녹음',
+    voiceFileHint:
+      '메신저 음성 메시지, 휴대폰이나 녹음기 녹음 — ogg, mp3, m4a, wav 모두 가능합니다. 1초 이상, 한 사람의 깨끗한 음성 3–10초가 좋습니다.',
+    voiceFileRequired: '목소리 녹음 파일을 선택하세요',
+    voiceUserHint:
+      '목소리가 계정에 연결됩니다: 시나리오에서 «사용자 …가 말함» 조건을 쓸 수 있고, 문에서는 같은 사람의 얼굴을 요구할 수 있습니다.',
+    voiceAdded: '목소리가 추가되었습니다',
+    voiceDeleted: '목소리가 삭제되었습니다',
+    confirmDeleteVoice: '목소리 «{{name}}»을(를) 삭제할까요?',
     showDisabled: '꺼진 항목도 표시',
     deleteRecordFailed: '기록을 삭제하지 못했습니다',
     updateFailed: '기록을 변경하지 못했습니다',
@@ -3457,6 +3478,10 @@ export default {
     uploadHint: '메신저 음성 메시지, 휴대폰 녹음 등 ogg, mp3, m4a, wav 모두 가능합니다. 한 사람의 맑은 음성이 1초 이상 필요하며 3~10초가 좋습니다.',
     voiceUploaded: '목소리를 저장했습니다',
     voiceUploadFailed: '목소리를 저장하지 못했습니다',
+    fieldFile: '소리',
+    fieldName: '목소리 이름',
+    fieldUser: '사용자',
+    fieldUserHint: '목소리가 계정에 연결됩니다: 시나리오에서 «사용자 …가 말함»을 알 수 있고, 음성 문은 같은 사람의 얼굴을 요구합니다. 연결은 «인식 → 목소리»에서 변경할 수 있습니다.',
   },
 
   streamProbe: {

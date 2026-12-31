@@ -1105,6 +1105,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/voices", recogH.ListVoices)
 			r.Post("/voices", recogH.CreateVoice)
 			r.Post("/voices/from-audio", recogH.CreateVoiceFromAudio)
+			// Переименовать эталон и привязать его к пользователю
+			// (или отвязать) — голос без владельца не годится
+			// сценарию «пришла Катя».
+			r.Put("/voices/{id}", recogH.UpdateVoice)
 			r.Delete("/voices/{id}", recogH.DeleteVoice)
 
 			r.Get("/plates", recogH.ListPlates)

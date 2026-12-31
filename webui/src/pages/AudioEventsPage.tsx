@@ -50,6 +50,11 @@ const CLASS_KEYS: Record<string, string> = {
   music: 'audioEventsPage.classMusic',
 }
 
+/** Подпись поля в модалке: селект без подписи читается как «ещё одна настройка». */
+const captionStyle: React.CSSProperties = {
+  fontSize: 12, color: 'var(--text-secondary)', marginBottom: -6,
+}
+
 export default function AudioEventsPage() {
   const { t } = useTranslation()
   const toast = useToast()
@@ -366,18 +371,21 @@ export default function AudioEventsPage() {
             <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               {t('audioEventsPage.uploadHint')}
             </div>
+            <label style={captionStyle}>{t('audioEventsPage.fieldFile')}</label>
             <input
               type="file"
               accept="audio/*"
               className="input"
               onChange={(e) => setUpload({ ...upload, file: e.target.files?.[0] || null })}
             />
+            <label style={captionStyle}>{t('audioEventsPage.fieldName')}</label>
             <input
               className="input"
               placeholder={t('audioEventsPage.enrollName')}
               value={upload.name}
               onChange={(e) => setUpload({ ...upload, name: e.target.value })}
             />
+            <label style={captionStyle}>{t('audioEventsPage.fieldUser')}</label>
             <select
               className="input"
               value={upload.userId}
@@ -388,6 +396,9 @@ export default function AudioEventsPage() {
                 <option key={u.id} value={u.id}>{u.username}</option>
               ))}
             </select>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+              {t('audioEventsPage.fieldUserHint')}
+            </div>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
               <button className="btn btn-outline btn-sm" onClick={() => setUpload(null)}>
                 {t('audioEventsPage.cancel')}
@@ -422,12 +433,14 @@ export default function AudioEventsPage() {
             <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               «{enroll.event.transcript}»
             </div>
+            <label style={captionStyle}>{t('audioEventsPage.fieldName')}</label>
             <input
               className="input"
               placeholder={t('audioEventsPage.enrollName')}
               value={enroll.name}
               onChange={(e) => setEnroll({ ...enroll, name: e.target.value })}
             />
+            <label style={captionStyle}>{t('audioEventsPage.fieldUser')}</label>
             <select
               className="input"
               value={enroll.userId}
@@ -438,6 +451,9 @@ export default function AudioEventsPage() {
                 <option key={u.id} value={u.id}>{u.username}</option>
               ))}
             </select>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+              {t('audioEventsPage.fieldUserHint')}
+            </div>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
               <button className="btn btn-outline btn-sm" onClick={() => setEnroll(null)}>
                 {t('audioEventsPage.cancel')}

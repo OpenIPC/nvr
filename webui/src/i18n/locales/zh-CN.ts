@@ -1476,6 +1476,27 @@ export default {
     periodMonth: '一个月',
     tabFaces: '人脸',
     tabPlates: '车牌',
+    tabVoices: '声纹',
+    voicesHint: '声纹模板：据此判断是谁在说话',
+    addVoice: '添加声纹',
+    voicesEmpty: '暂无声纹',
+    voicesEmptyHint:
+      '上传一段语音（或在语音事件中保存声纹）并关联到用户 —— 之后场景就能知道是谁在说话',
+    thVoice: '声纹',
+    voiceModel: '模型',
+    voiceBindHint: '修改名称或关联用户',
+    voiceNamePlaceholder: '名称，例如 卡佳',
+    editVoiceTitle: '修改声纹',
+    newVoiceTitle: '新声纹',
+    voiceFile: '语音录音',
+    voiceFileHint:
+      '即时通讯语音、手机或录音笔录音均可 —— 支持 ogg、mp3、m4a、wav。至少 1 秒，最好是 3–10 秒单人清晰语音。',
+    voiceFileRequired: '请选择语音文件',
+    voiceUserHint:
+      '声纹属于某个账号：场景可使用条件“用户……说了”，门禁还可要求同一人的面孔出现在画面中。',
+    voiceAdded: '声纹已添加',
+    voiceDeleted: '声纹已删除',
+    confirmDeleteVoice: '删除声纹“{{name}}”？',
     showDisabled: '显示已停用的',
     deleteRecordFailed: '无法删除记录',
     updateFailed: '无法修改记录',
@@ -3414,6 +3435,10 @@ export default {
     uploadHint: '聊天软件语音、手机录音或录音笔均可——支持 ogg、mp3、m4a、wav。需要至少 1 秒单人清晰语音，3–10 秒更好。',
     voiceUploaded: '声音已保存',
     voiceUploadFailed: '无法保存声音',
+    fieldFile: '声音',
+    fieldName: '声纹名称',
+    fieldUser: '用户',
+    fieldUserHint: '声纹属于某个账号：场景可见“用户……说了”，语音门禁还会要求同一人的面孔。可在“识别 → 声纹”中修改关联。',
   },
 
   streamProbe: {

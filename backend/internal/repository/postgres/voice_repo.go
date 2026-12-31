@@ -126,6 +126,33 @@ func (r *RecognitionRepo) CreateVoicePrint(ctx context.Context, vp *domain.Voice
 	return nil
 }
 
+// UpdateVoicePrint переименовывает эталон и меняет его владельца.
+// Возвращает запись целиком (с именем пользователя): справочник в
+// интерфейсе обновляется по ответу, без повторного запроса списка.
+func (r *RecognitionRepo) UpdateVoicePrint(ctx context.Context, id uuid.UUID,
+	name string, userID *uuid.UUID) (domain.VoicePrint, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE voice_prints
+		SET name = $2, user_id = $3, updated_at = now()
+		WHERE id = $1`, id, name, userID)
+	if err != nil {
+		return domain.VoicePrint{}, fmt.Errorf("update voice print: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.VoicePrint{}, ErrNotFound
+	}
+
+	row := r.db.QueryRow(ctx, voiceSelect+` WHERE v.id = $1`, id)
+	vp, err := scanVoice(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.VoicePrint{}, ErrNotFound
+		}
+		return domain.VoicePrint{}, fmt.Errorf("read voice print: %w", err)
+	}
+	return vp, nil
+}
+
 // DeleteVoicePrint удаляет эталон голоса.
 func (r *RecognitionRepo) DeleteVoicePrint(ctx context.Context, id uuid.UUID) error {
 	tag, err := r.db.Exec(ctx, `DELETE FROM voice_prints WHERE id = $1`, id)

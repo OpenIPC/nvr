@@ -2395,6 +2395,13 @@ export const voicesAPI = {
     return api.post<VoicePrint>('/voices/from-audio', form)
   },
   remove: (id: string) => api.delete(`/voices/${id}`),
+  // Переименовать эталон и привязать его к пользователю (user_id: null —
+  // отвязать): по привязке работают условия сценария «кто сказал».
+  update: (id: string, data: { name: string; user_id?: string | null }) =>
+    api.put<VoicePrint>(`/voices/${id}`, {
+      name: data.name,
+      user_id: data.user_id || null,
+    }),
 }
 
 export const audioAPI = {

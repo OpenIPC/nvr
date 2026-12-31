@@ -85,6 +85,38 @@ func (h *RecognitionHandler) CreateVoice(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, voice)
 }
 
+// UpdateVoice переименовывает эталон и привязывает его к учётной записи.
+//
+// Привязка к пользователю — то, из-за чего голос и живёт в справочнике:
+// по ней сценарий понимает «пришла Катя», не перечисляя её голос в
+// условиях, и она же связывает голос с лицом владельца (require_face_sec).
+// Отвязать тоже можно: user_id = null.
+// PUT /api/v1/voices/{id}
+func (h *RecognitionHandler) UpdateVoice(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	var req domain.UpdateVoicePrintRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "имя обязательно"})
+		return
+	}
+
+	voice, err := h.repo.UpdateVoicePrint(r.Context(), id, name, req.UserID)
+	if err != nil {
+		writeRecognitionError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, voice)
+}
+
 // DeleteVoice удаляет эталон голоса.
 // DELETE /api/v1/voices/{id}
 func (h *RecognitionHandler) DeleteVoice(w http.ResponseWriter, r *http.Request) {

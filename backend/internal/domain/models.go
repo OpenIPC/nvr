@@ -1352,6 +1352,14 @@ type CreateVoicePrintRequest struct {
 	UserID  *uuid.UUID `json:"user_id,omitempty"`
 }
 
+// UpdateVoicePrintRequest — переименовать эталон голоса и привязать его
+// к учётной записи (или отвязать: user_id = null). Вектор не меняется:
+// голос — это звук, а не подпись.
+type UpdateVoicePrintRequest struct {
+	Name   string     `json:"name"`
+	UserID *uuid.UUID `json:"user_id"`
+}
+
 // TriggerType — причина, по которой была создана запись архива.
 type TriggerType string
 

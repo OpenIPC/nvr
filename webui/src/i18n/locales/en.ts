@@ -1609,6 +1609,27 @@ export default {
     periodMonth: 'month',
     tabFaces: 'Faces',
     tabPlates: 'Vehicle plates',
+    tabVoices: 'Voices',
+    voicesHint: 'Voice prints: they tell the system who spoke',
+    addVoice: 'Add a voice',
+    voicesEmpty: 'No voices yet',
+    voicesEmptyHint:
+      'Upload a voice sample (or save a voice from a speech event) and link it to a user — then a scenario knows exactly who spoke',
+    thVoice: 'Voice',
+    voiceModel: 'Model',
+    voiceBindHint: 'Rename or link to a user',
+    voiceNamePlaceholder: 'Name, e.g. Kate',
+    editVoiceTitle: 'Edit voice',
+    newVoiceTitle: 'New voice',
+    voiceFile: 'Voice recording',
+    voiceFileHint:
+      'A voice message from a messenger, a phone or a recorder — ogg, mp3, m4a, wav will do. At least one second, 3–10 seconds of clean speech of one person is best.',
+    voiceFileRequired: 'Choose a voice recording file',
+    voiceUserHint:
+      'The voice belongs to an account: a scenario can require “user … spoke”, and for a door it can require the same person’s face in frame.',
+    voiceAdded: 'Voice added',
+    voiceDeleted: 'Voice deleted',
+    confirmDeleteVoice: 'Delete voice “{{name}}”?',
     showDisabled: 'Show disabled ones',
     deleteRecordFailed: 'Could not delete the record',
     updateFailed: 'Could not change the record',
@@ -4030,6 +4051,10 @@ export default {
     uploadHint: 'A voice message from a messenger, a phone or recorder clip — ogg, mp3, m4a, wav all work. At least a second of clear single-speaker speech is needed, 3–10 seconds is better.',
     voiceUploaded: 'Voice saved',
     voiceUploadFailed: 'Could not save the voice',
+    fieldFile: 'Sound',
+    fieldName: 'Voice name',
+    fieldUser: 'User',
+    fieldUserHint: 'The voice belongs to an account: a scenario sees “user … spoke”, and a door by voice requires the same person’s face in frame. You can change the link in “Recognition → Voices”.',
   },
 
   streamProbe: {
