@@ -34,6 +34,7 @@ from collections import deque
 import numpy as np
 
 from audio_detection import AudioCapture, loudness_db
+from speaker import SpeakerEmbedder
 
 logger = logging.getLogger("ai-detector.speech")
 
@@ -242,12 +243,16 @@ class SpeechPipeline:
         go2rtc_host: str = "localhost:8554",
         threshold_db: float = DEFAULT_VAD_DB,
         language: str = "",
+        embedder=None,
     ):
         self.nc = nats_client
         self.config_store = config_store
         self.recognizer = recognizer
         self.go2rtc_host = go2rtc_host
         self.threshold_db = threshold_db
+        # Голосовой отпечаток (CAM++): отвечает на «кто сказал». Может быть
+        # None — тогда речь распознаётся без определения говорящего.
+        self.embedder = embedder
         # Пусто — язык распознавателя (русский по умолчанию): на короткой
         # фразе автоопределение языка врёт.
         self.language = language or ""
@@ -268,6 +273,11 @@ class SpeechPipeline:
         logger.info(
             f"конвейер распознавания речи запущен "
             f"(модель {self.recognizer.label}, порог {self.threshold_db:.0f} дБ)")
+
+        # Модель голоса грузим в фоне: первое скачивание весов (28 МБ) не
+        # должно задерживать приём звука, а без неё речь всё равно работает.
+        if self.embedder is not None:
+            asyncio.get_running_loop().run_in_executor(None, self.embedder.load)
 
         try:
             while not self._stop.is_set():
@@ -362,6 +372,17 @@ class SpeechPipeline:
                 return
         recent.append((text, now))
 
+        # Голосовой отпечаток — «кто сказал». Не посчитался (короткая
+        # фраза, модель ещё грузится) — событие всё равно уходит: текст
+        # важнее, а говорящего сервер просто не назовёт.
+        embedding = None
+        meta = {"model": self.recognizer.label}
+        if self.embedder is not None and self.embedder.available:
+            embedding = await asyncio.to_thread(self.embedder.embed,
+                                                phrase["samples"])
+            if embedding:
+                meta["speaker_model"] = self.embedder.label
+
         payload = {
             "camera_id": camera_id,
             "timestamp": now,
@@ -370,8 +391,10 @@ class SpeechPipeline:
             "confidence": res.get("confidence", 0.0),
             "loudness_db": phrase.get("loudness_db", 0.0),
             "duration_sec": phrase.get("duration", 0.0),
-            "metadata": {"model": self.recognizer.label},
+            "metadata": meta,
         }
+        if embedding:
+            payload["speaker_embedding"] = embedding
         try:
             await self.nc.publish(f"cameras.{camera_id}.speech",
                                   json.dumps(payload).encode())

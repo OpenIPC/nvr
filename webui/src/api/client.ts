@@ -1563,6 +1563,33 @@ export interface AudioEvent {
   duration_sec?: number
   transcript?: string
   clip_path?: string
+  // У речевых событий: язык, модель распознавания, модель голоса и
+  // найденный говорящий (speaker: {id, name, similarity, user_id?}).
+  metadata?: {
+    language?: string
+    model?: string
+    speaker_model?: string
+    speaker?: {
+      id: string
+      name: string
+      similarity: number
+      user_id?: string
+      user_name?: string
+    }
+    [key: string]: any
+  }
+}
+
+/** Эталон голоса: «кто сказал» для распознанной речи. */
+export interface VoicePrint {
+  id: string
+  name: string
+  user_id?: string
+  user_name?: string
+  model: string
+  enabled: boolean
+  created_at: string
+  updated_at?: string
 }
 
 export interface PaginatedResponse<T> {
@@ -2346,6 +2373,19 @@ export const imageProfileAPI = {
       `/cameras/${cameraId}/image-profiles/${profile}`,
       {},
     ),
+}
+
+/** Голосовые отпечатки: справочник голосов и запись эталона по событию. */
+export const voicesAPI = {
+  list: (withDisabled = false) =>
+    api.get<{ voices: VoicePrint[]; total: number }>('/voices', {
+      params: withDisabled ? { all: 'true' } : {},
+    }),
+  // Эталон пишется по уже случившемуся событию речи: вектор посчитан
+  // детектором и лежит у события.
+  create: (data: { event_id: string; name: string; user_id?: string }) =>
+    api.post<VoicePrint>('/voices', data),
+  remove: (id: string) => api.delete(`/voices/${id}`),
 }
 
 export const audioAPI = {
@@ -3876,6 +3916,8 @@ export interface PlateRecognitionSettings {
 export interface RecognitionSettings {
   faces: FaceRecognitionSettings
   plates: PlateRecognitionSettings
+  // Узнавание говорящего: включение и порог косинуса вектора голоса.
+  voices?: { enabled: boolean; threshold: number }
 }
 
 // Подписи к причинам записи (триггерам) лежат в переводах

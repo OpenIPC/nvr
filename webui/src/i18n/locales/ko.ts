@@ -3430,6 +3430,20 @@ export default {
     classCarAlarm: '차량 경보',
     classAlarm: '사이렌',
     classMusic: '음악',
+
+    speaker: '{{name}}의 목소리 · 유사도 {{value}} %',
+    enrollVoice: '목소리 기억',
+    enrollTitle: '누구의 목소리인가요?',
+    enrollName: '이름',
+    enrollNoUser: '사용자 없음',
+    enrollSave: '기억',
+    cancel: '취소',
+    voices: '목소리:',
+    voiceRemove: '목소리 삭제',
+    voiceEnrolled: '목소리를 기억했습니다',
+    voiceEnrollFailed: '목소리를 기억하지 못했습니다',
+    voiceDeleted: '목소리가 삭제되었습니다',
+    voiceDeleteConfirm: '“{{name}}” 목소리를 삭제할까요?',
   },
 
   streamProbe: {

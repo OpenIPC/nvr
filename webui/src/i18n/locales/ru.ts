@@ -4061,6 +4061,21 @@ export default {
     classCarAlarm: 'Автосигнализация',
     classAlarm: 'Сирена',
     classMusic: 'Музыка',
+
+    // Голосовые отпечатки: «кто сказал» для распознанной речи.
+    speaker: 'говорит {{name}} · похожесть {{value}} %',
+    enrollVoice: 'Запомнить голос',
+    enrollTitle: 'Чей это голос?',
+    enrollName: 'Имя',
+    enrollNoUser: 'Без пользователя',
+    enrollSave: 'Запомнить',
+    cancel: 'Отмена',
+    voices: 'Голоса:',
+    voiceRemove: 'Удалить голос',
+    voiceEnrolled: 'Голос запомнен',
+    voiceEnrollFailed: 'Не удалось запомнить голос',
+    voiceDeleted: 'Голос удалён',
+    voiceDeleteConfirm: 'Удалить голос «{{name}}»?',
   },
 
   streamProbe: {

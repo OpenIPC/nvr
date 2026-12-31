@@ -1299,12 +1299,57 @@ type PlateRecognitionSettings struct {
 type RecognitionSettings struct {
 	Faces  FaceRecognitionSettings  `json:"faces"`
 	Plates PlateRecognitionSettings `json:"plates"`
+	Voices VoiceRecognitionSettings `json:"voices"`
 }
 
 // UpdateRecognitionSettingsRequest — частичное обновление настроек распознавания.
 type UpdateRecognitionSettingsRequest struct {
 	Faces  *FaceRecognitionSettings  `json:"faces,omitempty"`
 	Plates *PlateRecognitionSettings `json:"plates,omitempty"`
+	Voices *VoiceRecognitionSettings `json:"voices,omitempty"`
+}
+
+// VoiceRecognitionSettings — узнавание говорящего по отпечатку голоса
+// (server_settings.voice_recognition).
+type VoiceRecognitionSettings struct {
+	Enabled bool `json:"enabled"`
+	// Threshold — минимальный косинус вектора фразы с эталоном голоса.
+	//
+	// Замер 31.12.2026 (CAM++, синтез, 3 голоса × 3 фразы по 2–3 с):
+	// один голос, разные фразы — 0.64–0.83, разные голоса — 0.11–0.56.
+	// По нему и выбран 0.6: все «свои» пары проходят, все «чужие» — нет.
+	// На коротких фразах (около секунды) вектор слабее и свой голос может
+	// не дотянуть — поэтому голос это подсказка и условие сценария, а не
+	// единственная проверка для двери.
+	Threshold float64 `json:"threshold"`
+}
+
+// VoicePrint — эталон голоса человека: вектор говорящего, по которому
+// сервер отвечает на вопрос «кто сказал».
+//
+// Живёт по той же логике, что и лицо в справочнике: имя, необязательный
+// пользователь сервера (по нему работают условия сценария) и вектор.
+// Сам вектор в список не отдаётся — он нужен только сравнению.
+type VoicePrint struct {
+	ID       uuid.UUID  `json:"id"`
+	Name     string     `json:"name"`
+	UserID   *uuid.UUID `json:"user_id,omitempty"`
+	UserName string     `json:"user_name,omitempty"`
+	Model    string     `json:"model"`
+	Enabled  bool       `json:"enabled"`
+	// Embedding — сам вектор говорящего. В JSON не отдаётся: он нужен
+	// только сравнению и записи эталона.
+	Embedding []float32 `json:"-"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// CreateVoicePrintRequest — записать эталон голоса по событию речи:
+// «это сказал himik». Вектор берётся у самого события.
+type CreateVoicePrintRequest struct {
+	EventID uuid.UUID  `json:"event_id"`
+	Name    string     `json:"name"`
+	UserID  *uuid.UUID `json:"user_id,omitempty"`
 }
 
 // TriggerType — причина, по которой была создана запись архива.
@@ -1599,7 +1644,7 @@ type DiscoveredCamera struct {
 	// monitor, softphone). Нужен, чтобы интерфейс сразу предложил завести
 	// учётную запись правильного вида: вид определяет драйвер Asterisk,
 	// а от драйвера зависит, будет ли устройство звонить вообще.
-	SipKind  string `json:"sip_kind,omitempty"`
+	SipKind string `json:"sip_kind,omitempty"`
 	// Serial — серийный номер устройства, если оно себя назвало (у
 	// регистраторов XM он приходит в ответе службы обнаружения).
 	Serial string `json:"serial,omitempty"`

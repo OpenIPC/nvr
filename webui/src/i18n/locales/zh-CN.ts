@@ -3387,6 +3387,20 @@ export default {
     classCarAlarm: '汽车警报',
     classAlarm: '警笛',
     classMusic: '音乐',
+
+    speaker: '说话人 {{name}} · 相似度 {{value}} %',
+    enrollVoice: '记住声音',
+    enrollTitle: '这是谁的声音？',
+    enrollName: '姓名',
+    enrollNoUser: '不绑定用户',
+    enrollSave: '记住',
+    cancel: '取消',
+    voices: '声音：',
+    voiceRemove: '删除声音',
+    voiceEnrolled: '声音已记住',
+    voiceEnrollFailed: '无法记住声音',
+    voiceDeleted: '声音已删除',
+    voiceDeleteConfirm: '删除声音“{{name}}”？',
   },
 
   streamProbe: {

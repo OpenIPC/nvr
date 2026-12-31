@@ -728,7 +728,7 @@ func (e *SecurityRuleEngine) observe(ctx context.Context, ev ruleEvent) {
 		}
 		if !e.cooldownAllows(rule, ev.CameraID) {
 			e.noteReject(rule, ev, []ruleReject{{
-				key: "cooldown",
+				key:    "cooldown",
 				detail: fmt.Sprintf("пауза между срабатываниями: %d с", rule.CooldownSec),
 			}})
 			continue
@@ -1531,6 +1531,13 @@ func ruleTriggerDetail(ev ruleEvent) string {
 		parts = append(parts, ev.CameraName)
 	}
 	switch {
+	case ev.ObjectClass == domain.ObjectClassSpeech && ev.SpeechText != "":
+		// У речи главное — что сказали; кто сказал, идёт следом:
+		// «домофон · Караул · himik».
+		parts = append(parts, ev.SpeechText)
+		if ev.MatchedName != "" {
+			parts = append(parts, ev.MatchedName)
+		}
 	case ev.PlateText != "":
 		parts = append(parts, ev.PlateText)
 	case ev.MatchedName != "":

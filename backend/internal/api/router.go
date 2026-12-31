@@ -1092,6 +1092,12 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Post("/faces/{id}/embedding", recogH.RecomputeFaceEmbedding)
 
 			// Справочник известных автомобильных номеров
+			// Голосовые отпечатки: «кто сказал» для распознанной речи.
+			// Эталон пишется по событию речи — вектор уже посчитан детектором.
+			r.Get("/voices", recogH.ListVoices)
+			r.Post("/voices", recogH.CreateVoice)
+			r.Delete("/voices/{id}", recogH.DeleteVoice)
+
 			r.Get("/plates", recogH.ListPlates)
 			r.Post("/plates", recogH.CreatePlate)
 			r.Patch("/plates/{id}", recogH.UpdatePlate)

@@ -172,3 +172,38 @@ def test_speech_louder_than_noise_is_detected():
     phrases = _feed(seg, sound)
     assert len(phrases) == 1
     assert phrases[0]["loudness_db"] > -30
+
+
+class _FakeEmbedder:
+    available = True
+    label = "fake-voice"
+
+    def __init__(self):
+        self.calls = 0
+
+    def embed(self, samples):
+        self.calls += 1
+        return [0.1, 0.2, 0.3]
+
+
+def test_phrase_carries_speaker_embedding():
+    import json
+    nc = _FakeNats()
+    emb = _FakeEmbedder()
+    pipe = sp.SpeechPipeline(nc, None, _FakeRecognizer(), go2rtc_host="host:8554",
+                             embedder=emb)
+    asyncio.run(pipe._handle_phrase("cam-1", _phrase()))
+    assert emb.calls == 1
+    ev = json.loads(nc.published[0][1])
+    assert ev["speaker_embedding"] == [0.1, 0.2, 0.3]
+    assert ev["metadata"]["speaker_model"] == "fake-voice"
+
+
+def test_phrase_without_embedder_has_no_speaker_vector():
+    import json
+    nc = _FakeNats()
+    pipe = sp.SpeechPipeline(nc, None, _FakeRecognizer(), go2rtc_host="host:8554",
+                             embedder=None)
+    asyncio.run(pipe._handle_phrase("cam-1", _phrase()))
+    ev = json.loads(nc.published[0][1])
+    assert "speaker_embedding" not in ev

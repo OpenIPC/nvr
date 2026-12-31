@@ -4003,6 +4003,20 @@ export default {
     classCarAlarm: 'Car alarm',
     classAlarm: 'Siren',
     classMusic: 'Music',
+
+    speaker: 'spoken by {{name}} · similarity {{value}} %',
+    enrollVoice: 'Remember voice',
+    enrollTitle: 'Whose voice is this?',
+    enrollName: 'Name',
+    enrollNoUser: 'No user',
+    enrollSave: 'Remember',
+    cancel: 'Cancel',
+    voices: 'Voices:',
+    voiceRemove: 'Delete voice',
+    voiceEnrolled: 'Voice remembered',
+    voiceEnrollFailed: 'Could not remember the voice',
+    voiceDeleted: 'Voice deleted',
+    voiceDeleteConfirm: 'Delete the voice “{{name}}”?',
   },
 
   streamProbe: {

@@ -531,11 +531,15 @@ func (r *RecognitionRepo) GetRecognitionSettings(ctx context.Context) (*domain.R
 		// если оператор не хочет ошибочных марок в журнале.
 		Plates: domain.PlateRecognitionSettings{Threshold: 0.75, Region: "ru", SnapshotUnknown: true, AlertBlocked: true,
 			VehicleAttributes: true},
+		// Голос: включён по умолчанию — если эталонов нет, сравнение всё равно
+		// не найдёт совпадения. Порог 0.5 — середина между «один голос» и
+		// «разные голоса» по замеру на синтезе (см. VoiceRecognitionSettings).
+		Voices: domain.VoiceRecognitionSettings{Enabled: true, Threshold: 0.6},
 	}
 
 	rows, err := r.db.Query(ctx, `
 		SELECT key, value FROM server_settings
-		WHERE key IN ('face_recognition', 'plate_recognition')`)
+		WHERE key IN ('face_recognition', 'plate_recognition', 'voice_recognition')`)
 	if err != nil {
 		return nil, fmt.Errorf("get recognition settings: %w", err)
 	}
@@ -554,6 +558,10 @@ func (r *RecognitionRepo) GetRecognitionSettings(ctx context.Context) (*domain.R
 			}
 		case "plate_recognition":
 			if err := decodeJSON(raw, &out.Plates); err != nil {
+				return nil, err
+			}
+		case "voice_recognition":
+			if err := decodeJSON(raw, &out.Voices); err != nil {
 				return nil, err
 			}
 		}
@@ -576,10 +584,14 @@ func (r *RecognitionRepo) UpdateRecognitionSettings(ctx context.Context, req dom
 	if req.Plates != nil {
 		cur.Plates = *req.Plates
 	}
+	if req.Voices != nil {
+		cur.Voices = *req.Voices
+	}
 
 	for key, val := range map[string]any{
 		"face_recognition":  cur.Faces,
 		"plate_recognition": cur.Plates,
+		"voice_recognition": cur.Voices,
 	} {
 		if _, err := r.db.Exec(ctx, `
 			INSERT INTO server_settings (key, value, updated_at)

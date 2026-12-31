@@ -65,6 +65,7 @@ from abandoned import AbandonedTracker, abandoned_classes
 from plate_confirm import PlateConfirm
 from audio_pipeline import AudioPipeline
 from speech_pipeline import SpeechPipeline
+from speaker import SpeakerEmbedder
 from embeddings import crop_with_padding
 from attributes import dominant_color, dominant_colors_by_parts
 from snapshot_verify import keeps_object, to_fraction
@@ -2568,12 +2569,20 @@ async def main():
     if (config_store is not None and asr is not None
             and os.getenv("ENABLE_SPEECH", "true").strip().lower()
             not in ("0", "false", "no", "off")):
+        # Голосовые отпечатки (кто сказал): модель CAM++ через sherpa-onnx.
+        # Выключается отдельно — на слабом процессоре её можно не грузить,
+        # тогда речь распознаётся без имени говорящего.
+        speaker_embedder = None
+        if os.getenv("ENABLE_SPEAKER_PRINTS", "true").strip().lower() \
+                not in ("0", "false", "no", "off"):
+            speaker_embedder = SpeakerEmbedder()
         speech_pipeline = SpeechPipeline(
             nats_client=nc,
             config_store=config_store,
             recognizer=asr,
             go2rtc_host=go2rtc_host,
             language=os.getenv("SPEECH_LANGUAGE", ""),
+            embedder=speaker_embedder,
         )
         speech_task = asyncio.create_task(speech_pipeline.run())
 
