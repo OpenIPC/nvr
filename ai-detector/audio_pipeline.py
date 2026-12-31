@@ -19,6 +19,7 @@
 """
 
 import asyncio
+import base64
 import json
 import logging
 import time
@@ -27,6 +28,7 @@ from audio_detection import (
     AUDIOSET_TO_EVENT,
     AudioCapture,
     YamNetClassifier,
+    encode_wav,
 )
 from detection_config import DetectionConfigStore
 
@@ -167,6 +169,12 @@ class AudioPipeline:
                 "duration_sec": ev.duration_sec,
                 "metadata": {"scores": ev.scores},
             }
+            # Звук фрагмента — чтобы событие можно было прослушать в журнале:
+            # «что именно было слышно» информативнее названия класса.
+            try:
+                payload["audio_wav"] = base64.b64encode(encode_wav(pcm)).decode("ascii")
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"клип звукового события не собран: {e}")
             # Публикуем синхронно: вызывается из потока, а publish у nats-py
             # требует работающий event loop — поэтому уходим в
             # run_coroutine_threadsafe.

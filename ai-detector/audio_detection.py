@@ -237,6 +237,24 @@ class YamNetClassifier:
         return events
 
 
+def encode_wav(pcm: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """PCM float32 (-1..1) → WAV 16-бит моно.
+
+    Нужен для прослушивания событий: браузер играет WAV без внешних
+    библиотек, а 16 кГц моно 16 бит — 32 КБ на секунду: короткая фраза
+    уезжает в событие одним куском и не требует отдельного запроса.
+    """
+    samples = np.clip(np.asarray(pcm, dtype=np.float32), -1.0, 1.0)
+    data = (samples * 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sample_rate)
+        w.writeframes(data.tobytes())
+    return buf.getvalue()
+
+
 def loudness_db(pcm: np.ndarray) -> float:
     """
     Средняя громкость фрагмента в дБFS (отрицательное число, 0 = предел).

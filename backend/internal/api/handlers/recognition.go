@@ -28,6 +28,9 @@ type RecognitionHandler struct {
 	// faceEmbedder считает вектор лица по снимку — нужен, когда оператор
 	// называет лицо, а вектора у события ещё нет (см. recognition_unknown.go).
 	faceEmbedder FaceEmbedder
+	// speaker считает вектор говорящего по звуку — чтобы записать эталон
+	// голоса из загруженного файла (см. voices.go).
+	speaker VoiceEmbedder
 }
 
 func NewRecognitionHandler(repo *postgres.RecognitionRepo) *RecognitionHandler {

@@ -33,7 +33,9 @@ from collections import deque
 
 import numpy as np
 
-from audio_detection import AudioCapture, loudness_db
+import base64
+
+from audio_detection import AudioCapture, encode_wav, loudness_db
 from speaker import SpeakerEmbedder
 
 logger = logging.getLogger("ai-detector.speech")
@@ -395,6 +397,15 @@ class SpeechPipeline:
         }
         if embedding:
             payload["speaker_embedding"] = embedding
+
+        # Сам звук фразы — чтобы событие можно было прослушать в журнале.
+        # WAV 16 кГц моно: фраза в пару секунд — десятки килобайт.
+        try:
+            wav = encode_wav(phrase["samples"])
+            if wav:
+                payload["audio_wav"] = base64.b64encode(wav).decode("ascii")
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"клип фразы не собран: {e}")
         try:
             await self.nc.publish(f"cameras.{camera_id}.speech",
                                   json.dumps(payload).encode())

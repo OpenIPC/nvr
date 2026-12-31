@@ -4024,6 +4024,12 @@ export default {
     voiceEnrollFailed: 'Could not remember the voice',
     voiceDeleted: 'Voice deleted',
     voiceDeleteConfirm: 'Delete the voice “{{name}}”?',
+    thClip: 'Sound',
+    uploadVoice: 'Upload voice',
+    uploadTitle: 'Voice print from a file',
+    uploadHint: 'A voice message from a messenger, a phone or recorder clip — ogg, mp3, m4a, wav all work. At least a second of clear single-speaker speech is needed, 3–10 seconds is better.',
+    voiceUploaded: 'Voice saved',
+    voiceUploadFailed: 'Could not save the voice',
   },
 
   streamProbe: {

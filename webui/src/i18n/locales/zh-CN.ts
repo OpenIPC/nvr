@@ -3408,6 +3408,12 @@ export default {
     voiceEnrollFailed: '无法记住声音',
     voiceDeleted: '声音已删除',
     voiceDeleteConfirm: '删除声音“{{name}}”？',
+    thClip: '声音',
+    uploadVoice: '上传声音',
+    uploadTitle: '从文件录入声音',
+    uploadHint: '聊天软件语音、手机录音或录音笔均可——支持 ogg、mp3、m4a、wav。需要至少 1 秒单人清晰语音，3–10 秒更好。',
+    voiceUploaded: '声音已保存',
+    voiceUploadFailed: '无法保存声音',
   },
 
   streamProbe: {

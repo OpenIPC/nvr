@@ -858,6 +858,20 @@ func main() {
 		}
 	}
 
+	// Вектор говорящего по загруженному звуку: эталон голоса можно
+	// записать не только из уже случившейся фразы, но и файлом —
+	// голосовым из мессенджера или записью с телефона. Модель в детекторе.
+	var voiceEmbedder handlers.VoiceEmbedder
+	if cfg.NatsURL != "" {
+		sp, spErr := natspkg.NewSpeakerEmbedder(cfg.NatsURL)
+		if spErr != nil {
+			log.Warn().Err(spErr).Msg("записать эталон голоса из файла не получится: нет связи с NATS")
+		} else {
+			defer sp.Close()
+			voiceEmbedder = sp
+		}
+	}
+
 	// Вектор лица по снимку. Нужен, когда оператор называет человека,
 	// которого система видела раньше: у событий до миграции 063 вектор
 	// не сохранён, и его приходится досчитывать в детекторе.
@@ -1271,6 +1285,7 @@ func main() {
 		// nil допустим: тогда поиск по описанию отвечает «модель недоступна».
 		Embedder:         embedder,
 		FaceEmbedder:     faceEmbedder,
+		VoiceEmbedder:    voiceEmbedder,
 		TelegramSpeaker:  tgSpeaker,
 		TelegramBot:      tgBot,
 		LLM:              llmClient,

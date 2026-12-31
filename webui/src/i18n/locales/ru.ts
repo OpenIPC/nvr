@@ -4083,6 +4083,12 @@ export default {
     voiceEnrollFailed: 'Не удалось запомнить голос',
     voiceDeleted: 'Голос удалён',
     voiceDeleteConfirm: 'Удалить голос «{{name}}»?',
+    thClip: 'Звук',
+    uploadVoice: 'Загрузить голос',
+    uploadTitle: 'Эталон голоса из файла',
+    uploadHint: 'Голосовое из мессенджера, запись с телефона или диктофона — подойдёт ogg, mp3, m4a, wav. Нужна запись от секунды, лучше 3–10 секунд чистой речи одного человека.',
+    voiceUploaded: 'Голос записан',
+    voiceUploadFailed: 'Не удалось записать голос',
   },
 
   streamProbe: {

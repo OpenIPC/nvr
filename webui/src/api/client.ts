@@ -2385,6 +2385,15 @@ export const voicesAPI = {
   // детектором и лежит у события.
   create: (data: { event_id: string; name: string; user_id?: string }) =>
     api.post<VoicePrint>('/voices', data),
+  // Эталон из загруженного файла (голосовое из мессенджера, запись с
+  // телефона): вектор считает детектор по звуку.
+  fromAudio: (data: { file: File; name: string; user_id?: string }) => {
+    const form = new FormData()
+    form.append('file', data.file)
+    form.append('name', data.name)
+    if (data.user_id) form.append('user_id', data.user_id)
+    return api.post<VoicePrint>('/voices/from-audio', form)
+  },
   remove: (id: string) => api.delete(`/voices/${id}`),
 }
 
@@ -2400,6 +2409,12 @@ export const audioAPI = {
   // События аудиодетекции (пока заполняются детектором на стороне камеры)
   events: (params?: { camera_id?: string; event_class?: string; page?: number; page_size?: number }) =>
     api.get<PaginatedResponse<AudioEvent> & { events: AudioEvent[] }>('/audio/events', { params }),
+  // Звук события (WAV). Тег <audio> не передаёт заголовок Authorization,
+  // поэтому токен идёт в query — как у снимка события.
+  clipUrl: (eventId: string) => {
+    const token = authToken()
+    return `/api/v1/audio/events/${eventId}/clip${token ? `?jwt=${encodeURIComponent(token)}` : ''}`
+  },
   classes: () => api.get<{ classes: string[] }>('/audio/classes'),
   stats: () => api.get<{ total_24h: number; by_class: Record<string, number> }>('/audio/stats'),
 

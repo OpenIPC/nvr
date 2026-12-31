@@ -141,6 +141,8 @@ type RouterConfig struct {
 	// FaceEmbedder — модель «снимок → вектор лица». Нужна, чтобы назвать
 	// человека задним числом: у старых событий вектор лица не сохранён.
 	FaceEmbedder handlers.FaceEmbedder
+	// VoiceEmbedder — «звук → вектор говорящего»: эталон голоса из файла.
+	VoiceEmbedder handlers.VoiceEmbedder
 	// LLM — разбор запроса оператора языковой моделью. nil — словарь.
 	LLM *llm.Client
 	// TelegramSpeaker — синтез речи для голосовых ответов бота. nil —
@@ -513,6 +515,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	if cfg.FaceEmbedder != nil {
 		recogH.WithFaceEmbedder(cfg.FaceEmbedder)
 	}
+	if cfg.VoiceEmbedder != nil {
+		recogH.WithSpeaker(cfg.VoiceEmbedder)
+	}
 
 	settingsRepo := postgres.NewDetectionSettingsRepo(cfg.DB)
 
@@ -688,6 +693,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		//   /acs/events/{id}/snapshot — события СКУД (проходы, двери)
 		r.Get("/events/{id}/snapshot", snapH.Get)
 		r.Get("/acs/events/{id}/snapshot", snapH.GetACS)
+		// Звук события аудиодетекции: играется тегом <audio>, который
+		// тоже не передаёт заголовок, поэтому токен идёт в query.
+		r.Get("/audio/events/{id}/clip", snapH.AudioClip)
 		// Файл записи с локального диска: воспроизводится в теге <video>,
 		// который не передаёт заголовок Authorization — токен идёт в query.
 		r.Get("/recordings/file", recH.File)
@@ -1096,6 +1104,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// Эталон пишется по событию речи — вектор уже посчитан детектором.
 			r.Get("/voices", recogH.ListVoices)
 			r.Post("/voices", recogH.CreateVoice)
+			r.Post("/voices/from-audio", recogH.CreateVoiceFromAudio)
 			r.Delete("/voices/{id}", recogH.DeleteVoice)
 
 			r.Get("/plates", recogH.ListPlates)
@@ -1201,10 +1210,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// История сработок: по каким кадрам правило сработало и что сделало.
 			// Нужна разбором «почему открылась калитка в 12:58».
 			r.Get("/security/hits", securityRulesH.Hits)
-                        // Пропуски: события подходили правилу, но отсеклись порогом
-                        // или паузой. Отвечает на «лицо распознали, почему сценарий
-                        // не сработал» — иначе только сверять пороги руками.
-                        r.Get("/security/rejects", securityRulesH.Rejects)
+			// Пропуски: события подходили правилу, но отсеклись порогом
+			// или паузой. Отвечает на «лицо распознали, почему сценарий
+			// не сработал» — иначе только сверять пороги руками.
+			r.Get("/security/rejects", securityRulesH.Rejects)
 
 			r.Get("/security/schedules", securitySchedulesH.List)
 			r.Put("/security/schedules/{id}", securitySchedulesH.Save)

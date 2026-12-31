@@ -244,6 +244,15 @@ type WatchObserver interface {
 // SnapshotSaver сохраняет снимок события и возвращает путь к нему.
 // Реализуется StorageService; вынесен в интерфейс, чтобы не тянуть
 // сервисный слой в пакет nats.
+// AudioClipSaver сохраняет звук события (WAV) и возвращает путь для БД.
+//
+// Отдельный узкий интерфейс, а не метод в SnapshotSaver: подписчику важно
+// только умение сохранить файл, а заглушкам в тестах — не обрастать
+// лишними методами (проверка идёт утверждением типа).
+type AudioClipSaver interface {
+	SaveAudioClip(ctx context.Context, cameraID uuid.UUID, t time.Time, objectClass string, data []byte) (string, error)
+}
+
 type SnapshotSaver interface {
 	SaveSnapshot(ctx context.Context, cameraID uuid.UUID, t time.Time, objectClass string, data []byte) (string, error)
 }
@@ -633,6 +642,9 @@ type AudioEventMessage struct {
 	LoudnessDB  float32        `json:"loudness_db"`
 	DurationSec float32        `json:"duration_sec"`
 	Metadata    map[string]any `json:"metadata,omitempty"`
+	// AudioWAV — сам звук фрагмента в base64 (WAV 16 кГц моно): чтобы
+	// событие можно было прослушать в журнале. Пусто — клип не пришёл.
+	AudioWAV string `json:"audio_wav,omitempty"`
 }
 
 // SpeechEventMessage — распознанная фраза с микрофона камеры.
@@ -654,6 +666,35 @@ type SpeechEventMessage struct {
 	// секунды или модель ещё не готова.
 	SpeakerEmbedding []float32 `json:"speaker_embedding,omitempty"`
 	SpeakerModel     string    `json:"speaker_model,omitempty"`
+	// AudioWAV — звук самой фразы (WAV 16 кГц моно, base64): прослушивание
+	// в журнале и разбор «правильно ли расслышал Whisper».
+	AudioWAV string `json:"audio_wav,omitempty"`
+}
+
+// saveAudioClip сохраняет звук события (WAV из base64) и возвращает путь
+// для БД. Пусто — клипа нет, хранилище не умеет или не приняло файл:
+// событие важнее прослушивания, и без клипа оно сохраняется.
+func (s *DetectionSubscriber) saveAudioClip(ctx context.Context, cameraID uuid.UUID, at time.Time, class, b64 string) string {
+	if b64 == "" {
+		return ""
+	}
+	saver, ok := s.storage.(AudioClipSaver)
+	if !ok {
+		return ""
+	}
+	data, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(data) == 0 {
+		log.Warn().Err(err).Str("camera_id", cameraID.String()[:8]).
+			Msg("клип события не декодировался")
+		return ""
+	}
+	path, err := saver.SaveAudioClip(ctx, cameraID, at, class, data)
+	if err != nil {
+		log.Warn().Err(err).Str("camera_id", cameraID.String()[:8]).
+			Msg("клип события не сохранён")
+		return ""
+	}
+	return path
 }
 
 // saveSpeechEvent сохраняет распознанную фразу в журнал звуковых событий
@@ -727,14 +768,17 @@ func (s *DetectionSubscriber) saveSpeechEvent(ctx context.Context, ev *SpeechEve
 		emb = ev.SpeakerEmbedding
 	}
 
+	clipPath := s.saveAudioClip(ctx, cameraID, eventTime, "speech", ev.AudioWAV)
+
 	var audioEventID uuid.UUID
 	if err := s.db.QueryRow(ctx, `
 		INSERT INTO audio_events
 			(camera_id, timestamp, event_class, confidence, loudness_db, duration_sec,
-			 transcript, metadata, speaker_embedding)
-		VALUES ($1, $2, 'speech', $3, $4, $5, $6, $7, $8)
+			 transcript, metadata, speaker_embedding, clip_path)
+		VALUES ($1, $2, 'speech', $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
 		RETURNING id
-	`, cameraID, eventTime, ev.Confidence, ev.LoudnessDB, ev.DurationSec, text, metadata, emb).Scan(&audioEventID); err != nil {
+	`, cameraID, eventTime, ev.Confidence, ev.LoudnessDB, ev.DurationSec, text, metadata, emb,
+		clipPath).Scan(&audioEventID); err != nil {
 		return err
 	}
 
@@ -799,11 +843,12 @@ func (s *DetectionSubscriber) saveAudioEvent(ctx context.Context, ev *AudioEvent
 	eventTime := time.Unix(int64(ev.Timestamp), int64((ev.Timestamp-float64(int64(ev.Timestamp)))*1e9))
 	metadata, _ := json.Marshal(ev.Metadata)
 
+	clipPath := s.saveAudioClip(ctx, cameraID, eventTime, ev.EventClass, ev.AudioWAV)
 	_, err = s.db.Exec(ctx, `
 		INSERT INTO audio_events
-			(camera_id, timestamp, event_class, confidence, loudness_db, duration_sec, metadata)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, cameraID, eventTime, ev.EventClass, ev.Confidence, ev.LoudnessDB, ev.DurationSec, metadata)
+			(camera_id, timestamp, event_class, confidence, loudness_db, duration_sec, metadata, clip_path)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))
+	`, cameraID, eventTime, ev.EventClass, ev.Confidence, ev.LoudnessDB, ev.DurationSec, metadata, clipPath)
 	if err != nil {
 		return err
 	}

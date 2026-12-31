@@ -207,3 +207,19 @@ def test_phrase_without_embedder_has_no_speaker_vector():
     asyncio.run(pipe._handle_phrase("cam-1", _phrase()))
     ev = json.loads(nc.published[0][1])
     assert "speaker_embedding" not in ev
+
+
+def test_phrase_carries_audio_clip():
+    # Звук фразы едет вместе с событием (WAV 16 кГц моно) — чтобы событие
+    # можно было прослушать в журнале.
+    import base64
+    import json
+    nc = _FakeNats()
+    pipe = sp.SpeechPipeline(nc, None, _FakeRecognizer(), go2rtc_host="host:8554",
+                             embedder=None)
+    asyncio.run(pipe._handle_phrase("cam-1", _phrase(duration=1.5)))
+    ev = json.loads(nc.published[0][1])
+    wav = base64.b64decode(ev["audio_wav"])
+    assert wav[:4] == b"RIFF"
+    # 44 байта заголовка + 1.5 с × 16000 × 2 байта
+    assert len(wav) == 44 + int(1.5 * 16000) * 2

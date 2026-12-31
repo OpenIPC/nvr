@@ -60,6 +60,9 @@ export default function AudioEventsPage() {
   const [voices, setVoices] = useState<VoicePrint[]>([])
   const [users, setUsers] = useState<{ id: string; username: string }[]>([])
   const [enroll, setEnroll] = useState<{ event: AudioEvent; name: string; userId: string } | null>(null)
+  // Загрузка эталона голоса файлом: голосовое из мессенджера или запись
+  // с телефона — не дожидаясь, пока человек что-то скажет перед камерой.
+  const [upload, setUpload] = useState<{ file: File | null; name: string; userId: string } | null>(null)
   const [busy, setBusy] = useState(false)
 
   const loadVoices = useCallback(() => {
@@ -90,6 +93,25 @@ export default function AudioEventsPage() {
       refetch()
     } catch (e: any) {
       toast.error(e?.response?.data?.error || t('audioEventsPage.voiceEnrollFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveUpload = async () => {
+    if (!upload || !upload.file || !upload.name.trim()) return
+    setBusy(true)
+    try {
+      await voicesAPI.fromAudio({
+        file: upload.file,
+        name: upload.name.trim(),
+        ...(upload.userId ? { user_id: upload.userId } : {}),
+      })
+      setUpload(null)
+      loadVoices()
+      toast.success(t('audioEventsPage.voiceUploaded'))
+    } catch (e: any) {
+      toast.error(e?.response?.data?.error || t('audioEventsPage.voiceUploadFailed'))
     } finally {
       setBusy(false)
     }
@@ -158,11 +180,10 @@ export default function AudioEventsPage() {
 
       {/* Голоса: эталоны, по которым сервер узнаёт говорящего. Эталон
           пишется по событию речи (кнопка «Запомнить голос» в строке). */}
-      {voices.length > 0 && (
-        <div className="card" style={{ marginBottom: 16, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-            {t('audioEventsPage.voices')}
-          </span>
+      <div className="card" style={{ marginBottom: 16, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          {t('audioEventsPage.voices')}
+        </span>
           {voices.map((v) => (
             <span key={v.id} style={{
               display: 'flex', alignItems: 'center', gap: 6, fontSize: 12,
@@ -178,8 +199,14 @@ export default function AudioEventsPage() {
               </button>
             </span>
           ))}
-        </div>
-      )}
+        <button
+          className="btn btn-outline btn-sm"
+          style={{ fontSize: 12 }}
+          onClick={() => setUpload({ file: null, name: '', userId: '' })}
+        >
+          {t('audioEventsPage.uploadVoice')}
+        </button>
+      </div>
 
       <div className="card">
         {loading ? (
@@ -210,6 +237,7 @@ export default function AudioEventsPage() {
                     <th>{t('audioEventsPage.thTime')}</th>
                     <th>{t('audioEventsPage.thClass')}</th>
                     <th>{t('audioEventsPage.thTranscript')}</th>
+                    <th>{t('audioEventsPage.thClip')}</th>
                     <th>{t('audioEventsPage.thConfidence')}</th>
                     <th>{t('audioEventsPage.thLoudness')}</th>
                     <th>{t('audioEventsPage.thDuration')}</th>
@@ -255,6 +283,18 @@ export default function AudioEventsPage() {
                               {t('audioEventsPage.enrollVoice')}
                             </button>
                           )}
+                        </td>
+                        <td>
+                          {/* Звук события: играем прямо в строке. У старых
+                              событий клипа нет — прочерк, а не пустой плеер. */}
+                          {ev.clip_path ? (
+                            <audio
+                              controls
+                              preload="none"
+                              src={audioAPI.clipUrl(ev.id)}
+                              style={{ height: 30, width: 190 }}
+                            />
+                          ) : '—'}
                         </td>
                         <td>
                           {/* Полоса уверенности: нагляднее числа при просмотре ленты */}
@@ -307,6 +347,62 @@ export default function AudioEventsPage() {
           </>
         )}
       </div>
+
+      {upload && (
+        <div
+          onClick={() => setUpload(null)}
+          style={{
+            position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            zIndex: 1000, padding: 20,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="card"
+            style={{ maxWidth: 460, width: '100%', display: 'grid', gap: 10 }}
+          >
+            <h3 style={{ margin: 0, fontSize: 15 }}>{t('audioEventsPage.uploadTitle')}</h3>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              {t('audioEventsPage.uploadHint')}
+            </div>
+            <input
+              type="file"
+              accept="audio/*"
+              className="input"
+              onChange={(e) => setUpload({ ...upload, file: e.target.files?.[0] || null })}
+            />
+            <input
+              className="input"
+              placeholder={t('audioEventsPage.enrollName')}
+              value={upload.name}
+              onChange={(e) => setUpload({ ...upload, name: e.target.value })}
+            />
+            <select
+              className="input"
+              value={upload.userId}
+              onChange={(e) => setUpload({ ...upload, userId: e.target.value })}
+            >
+              <option value="">{t('audioEventsPage.enrollNoUser')}</option>
+              {users.map((u) => (
+                <option key={u.id} value={u.id}>{u.username}</option>
+              ))}
+            </select>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button className="btn btn-outline btn-sm" onClick={() => setUpload(null)}>
+                {t('audioEventsPage.cancel')}
+              </button>
+              <button
+                className="btn btn-primary btn-sm"
+                disabled={busy || !upload.file || !upload.name.trim()}
+                onClick={() => void saveUpload()}
+              >
+                {t('audioEventsPage.enrollSave')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {enroll && (
         <div

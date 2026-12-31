@@ -1098,6 +1098,75 @@ async def main():
         # задерживать приём кадров.
         threading.Thread(target=asr.load, daemon=True).start()
 
+    # Голосовые отпечатки (кто сказал): модель CAM++ через sherpa-onnx.
+    # Нужна и конвейеру речи (имя говорящего у фразы), и запросу «загрузили
+    # эталонный звук → вектор» (ai.speaker.embed), поэтому создаётся здесь,
+    # а не только при включённом распознавании речи. Выключается отдельно —
+    # на слабом процессоре модель можно не грузить.
+    speaker_embedder = None
+    if os.getenv("ENABLE_SPEAKER_PRINTS", "true").strip().lower() \
+            not in ("0", "false", "no", "off"):
+        speaker_embedder = SpeakerEmbedder()
+        threading.Thread(target=speaker_embedder.load, daemon=True).start()
+
+    async def handle_speaker_embed(msg):
+        """Звук в любом формате (ogg, mp3, wav) → вектор говорящего.
+
+        Нужен, чтобы записать эталон голоса из загруженного файла, а не
+        только из уже случившейся фразы: файл декодируется ffmpeg'ом, вектор
+        считает та же модель, что и на фразах с камер.
+        """
+        if speaker_embedder is None:
+            await msg.respond(json.dumps(
+                {"error": "speaker prints are disabled"}).encode())
+            return
+        if not speaker_embedder.available:
+            await msg.respond(json.dumps({
+                "error": "speaker model is not ready",
+                "detail": speaker_embedder.error or "",
+            }, ensure_ascii=False).encode())
+            return
+
+        try:
+            payload = json.loads(msg.data.decode("utf-8"))
+            raw = base64.b64decode(payload.get("audio") or "")
+        except Exception:
+            await msg.respond(json.dumps({"error": "bad request"}).encode())
+            return
+        if not raw:
+            await msg.respond(json.dumps({"error": "empty audio"}).encode())
+            return
+
+        def work():
+            from asr import decode_to_pcm
+
+            pcm, dur = decode_to_pcm(raw)
+            return dur, speaker_embedder.embed(pcm)
+
+        try:
+            duration, vector = await asyncio.get_running_loop().run_in_executor(None, work)
+        except Exception as e:
+            logger.warning(f"не удалось посчитать отпечаток голоса: {e}")
+            await msg.respond(json.dumps(
+                {"error": str(e)}, ensure_ascii=False).encode())
+            return
+
+        if not vector:
+            await msg.respond(json.dumps({
+                "error": "запись слишком короткая для отпечатка голоса",
+                "duration": duration,
+            }, ensure_ascii=False).encode())
+            return
+
+        await msg.respond(json.dumps({
+            "embedding": vector,
+            "duration": duration,
+            "model": speaker_embedder.label,
+        }, ensure_ascii=False).encode())
+
+    await nc.subscribe("ai.speaker.embed", cb=handle_speaker_embed)
+    logger.info("Subscribed to ai.speaker.embed")
+
     async def handle_asr(msg):
         """Голосовое сообщение → текст."""
         if asr is None:
@@ -2569,13 +2638,8 @@ async def main():
     if (config_store is not None and asr is not None
             and os.getenv("ENABLE_SPEECH", "true").strip().lower()
             not in ("0", "false", "no", "off")):
-        # Голосовые отпечатки (кто сказал): модель CAM++ через sherpa-onnx.
-        # Выключается отдельно — на слабом процессоре её можно не грузить,
-        # тогда речь распознаётся без имени говорящего.
-        speaker_embedder = None
-        if os.getenv("ENABLE_SPEAKER_PRINTS", "true").strip().lower() \
-                not in ("0", "false", "no", "off"):
-            speaker_embedder = SpeakerEmbedder()
+        # Эмбеддер голоса создан выше (он же обслуживает ai.speaker.embed):
+        # конвейер речи берёт его, чтобы подписывать фразы говорящим.
         speech_pipeline = SpeechPipeline(
             nats_client=nc,
             config_store=config_store,

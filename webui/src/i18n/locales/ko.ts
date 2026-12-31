@@ -3451,6 +3451,12 @@ export default {
     voiceEnrollFailed: '목소리를 기억하지 못했습니다',
     voiceDeleted: '목소리가 삭제되었습니다',
     voiceDeleteConfirm: '“{{name}}” 목소리를 삭제할까요?',
+    thClip: '소리',
+    uploadVoice: '목소리 업로드',
+    uploadTitle: '파일에서 목소리 기준 저장',
+    uploadHint: '메신저 음성 메시지, 휴대폰 녹음 등 ogg, mp3, m4a, wav 모두 가능합니다. 한 사람의 맑은 음성이 1초 이상 필요하며 3~10초가 좋습니다.',
+    voiceUploaded: '목소리를 저장했습니다',
+    voiceUploadFailed: '목소리를 저장하지 못했습니다',
   },
 
   streamProbe: {
