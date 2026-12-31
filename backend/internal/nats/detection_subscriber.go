@@ -205,6 +205,9 @@ type WatchEvent struct {
 	// PlateText — сырой номер от OCR: в триггере он бывает подписан
 	// («неизвестный: А123ВС»), а сравнивать нужно сам знак.
 	PlateText      string
+	// SpeechText — текст распознанной фразы. Есть только у события речи;
+	// по нему сценарии сравнивают стоп-слова и фразы.
+	SpeechText string
 	Triggers       []WatchTrigger
 	Embedding      []float32
 	EmbeddingModel string
@@ -675,11 +678,13 @@ func (s *DetectionSubscriber) saveSpeechEvent(ctx context.Context, ev *SpeechEve
 	}
 	metadata, _ := json.Marshal(meta)
 
-	if _, err := s.db.Exec(ctx, `
+	var audioEventID uuid.UUID
+	if err := s.db.QueryRow(ctx, `
 		INSERT INTO audio_events
 			(camera_id, timestamp, event_class, confidence, loudness_db, duration_sec, transcript, metadata)
 		VALUES ($1, $2, 'speech', $3, $4, $5, $6, $7)
-	`, cameraID, eventTime, ev.Confidence, ev.LoudnessDB, ev.DurationSec, text, metadata); err != nil {
+		RETURNING id
+	`, cameraID, eventTime, ev.Confidence, ev.LoudnessDB, ev.DurationSec, text, metadata).Scan(&audioEventID); err != nil {
 		return err
 	}
 
@@ -687,6 +692,25 @@ func (s *DetectionSubscriber) saveSpeechEvent(ctx context.Context, ev *SpeechEve
 		Float32("confidence", ev.Confidence).
 		Float32("duration", ev.DurationSec).
 		Str("text", text).Msg("speech event saved")
+
+	// Сценарии по речи: «услышали „караул“ — тревога», «сказали „открой
+	// калитку“ — открыть дверь». Событие идёт тем же путём, что и детекция,
+	// только с классом speech и текстом фразы: правила сравнивают слова.
+	// Уведомлений на каждую фразу по-прежнему нет — их шлёт только
+	// сработавший сценарий.
+	if s.security != nil {
+		s.security.Observe(context.Background(), WatchEvent{
+			EventID:       audioEventID,
+			CameraID:      cameraID,
+			CameraName:    s.cameraName(ctx, cameraID),
+			ObjectClass:   domain.ObjectClassSpeech,
+			Confidence:    float64(ev.Confidence),
+			TriggerType:   "speech",
+			TriggerDetail: text,
+			SpeechText:    text,
+			Time:          eventTime,
+		})
+	}
 	return nil
 }
 

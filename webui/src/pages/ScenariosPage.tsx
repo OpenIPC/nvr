@@ -206,7 +206,7 @@ export default function ScenariosPage() {
   const empty = (): SecurityRule => ({
     id: '', name: '', mode_codes: [], zone_ids: [], source: 'detection',
     object_classes: [], match_types: [],
-    plate_patterns: [], plate_cooldown_sec: 60, any_mode: true,
+    plate_patterns: [], speech_patterns: [], plate_cooldown_sec: 60, any_mode: true,
     camera_ids: [], colors: [], directions: [], user_ids: [], face_ids: [],
     min_similarity: 0, min_confidence: 0,
     weekdays: [], time_from: '', time_to: '',
@@ -260,6 +260,7 @@ export default function ScenariosPage() {
         object_classes: draft.object_classes,
         match_types: draft.match_types,
         plate_patterns: draft.plate_patterns,
+        speech_patterns: draft.speech_patterns || [],
         plate_cooldown_sec: draft.plate_cooldown_sec,
         any_mode: draft.any_mode,
         camera_ids: draft.camera_ids,
@@ -475,10 +476,27 @@ export default function ScenariosPage() {
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
                 <span style={{ color: 'var(--text-secondary)' }}>{t('scenariosPage.source')}</span>
                 <select className="input" style={{ maxWidth: 220 }} value={draft.source}
-                  onChange={(e) => setDraft({ ...draft, source: e.target.value })}>
+                  onChange={(e) => {
+                    const source = e.target.value
+                    setDraft({
+                      ...draft,
+                      source,
+                      // Сценарий по речи не смотрит на классы, номера и
+                      // справочники: оставленные от другого источника
+                      // условия сделали бы его невыполнимым молча.
+                      ...(source === 'speech'
+                        ? {
+                            object_classes: [], match_types: [], plate_patterns: [],
+                            colors: [], directions: [], face_ids: [],
+                            min_similarity: 0, min_confidence: 0,
+                          }
+                        : {}),
+                    })
+                  }}>
                   <option value="detection">{t('securityPage.ruleSource_detection')}</option>
                   <option value="acs">{t('securityPage.ruleSource_acs')}</option>
                   <option value="external">{t('securityPage.ruleSource_external')}</option>
+                  <option value="speech">{t('securityPage.ruleSource_speech')}</option>
                 </select>
               </div>
 
@@ -660,6 +678,28 @@ export default function ScenariosPage() {
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                     {t('scenariosPage.directionsHint')}
+                  </div>
+                </>
+              )}
+
+              {/* Речь: стоп-слова и фразы. Сравнение по словам, поэтому
+                  «караул» совпадёт с «Караул!», а «открой калитку» — с
+                  «открой калитку, пожалуйста», но не с «открывай». */}
+              {draft.source === 'speech' && (
+                <>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.speechPatterns')}
+                  </div>
+                  <textarea className="input" rows={2} style={{ fontSize: 13 }}
+                    placeholder={t('scenariosPage.speechPatternsPlaceholder')}
+                    value={draft.speech_patterns.join('\n')}
+                    onChange={(e) => setDraft({
+                      ...draft,
+                      speech_patterns: e.target.value
+                        .split(/[\n,]/).map((s) => s.trim()).filter(Boolean),
+                    })} />
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.speechPatternsHint')}
                   </div>
                 </>
               )}
@@ -1233,6 +1273,9 @@ function describeWhen(
   faceName: (id: string) => string,
 ): string {
   const parts: string[] = []
+  if (rule.speech_patterns && rule.speech_patterns.length > 0) {
+    parts.push(`${t('scenariosPage.speechWords')}: ${rule.speech_patterns.join(', ')}`)
+  }
   if (rule.plate_patterns.length > 0) {
     parts.push(`${t('scenariosPage.plates')}: ${rule.plate_patterns.join(', ')}`)
   }

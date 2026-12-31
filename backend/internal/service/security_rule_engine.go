@@ -155,7 +155,7 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 	}
 	rows, err := e.db.Query(ctx, `
 		SELECT id, name, mode_codes, zone_ids, source, object_classes,
-		       match_types, plate_patterns, plate_cooldown_sec, any_mode,
+		       match_types, plate_patterns, speech_patterns, plate_cooldown_sec, any_mode,
 		       camera_ids, colors, directions, user_ids, face_ids, weekdays, time_from, time_to,
 		       min_similarity, min_confidence,
 		       actions, cooldown_sec, active, created_at,
@@ -171,7 +171,7 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 		var r domain.SecurityRule
 		var actionsRaw []byte
 		if err := rows.Scan(&r.ID, &r.Name, &r.ModeCodes, &r.ZoneIDs, &r.Source,
-			&r.ObjectClasses, &r.MatchTypes, &r.PlatePatterns, &r.PlateCooldownSec,
+			&r.ObjectClasses, &r.MatchTypes, &r.PlatePatterns, &r.SpeechPatterns, &r.PlateCooldownSec,
 			&r.AnyMode, &r.CameraIDs, &r.Colors, &r.Directions, &r.UserIDs,
 			&r.FaceIDs, &r.Weekdays, &r.TimeFrom, &r.TimeTo,
 			&r.MinSimilarity, &r.MinConfidence,
@@ -199,6 +199,9 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 		}
 		if r.PlatePatterns == nil {
 			r.PlatePatterns = []string{}
+		}
+		if r.SpeechPatterns == nil {
+			r.SpeechPatterns = []string{}
 		}
 		if r.CameraIDs == nil {
 			r.CameraIDs = []uuid.UUID{}
@@ -229,7 +232,7 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 		return domain.SecurityRule{}, fmt.Errorf("у правила должно быть название")
 	}
 	switch rule.Source {
-	case "", "detection", "acs", "external":
+	case "", "detection", "acs", "external", "speech":
 	default:
 		return domain.SecurityRule{}, fmt.Errorf("неизвестный источник события %q", rule.Source)
 	}
@@ -271,6 +274,18 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 		}
 	}
 	rule.PlatePatterns = patterns
+	// Шаблоны слов: пустые и без букв выбрасываем — условие «фраза содержит
+	// пустоту» иначе срабатывало бы на любую речь. Дубли убираем: две
+	// одинаковые фразы в списке — это опечатка, а не два условия.
+	speech := make([]string, 0, len(rule.SpeechPatterns))
+	for _, p := range rule.SpeechPatterns {
+		v := strings.TrimSpace(p)
+		if v == "" || len(textsearch.PhraseTokens(v)) == 0 || containsStr(speech, v) {
+			continue
+		}
+		speech = append(speech, v)
+	}
+	rule.SpeechPatterns = speech
 	if rule.PlateCooldownSec < 0 {
 		rule.PlateCooldownSec = 0
 	}
@@ -335,9 +350,9 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 				 plate_patterns, plate_cooldown_sec, any_mode,
 				 camera_ids, colors, weekdays, time_from, time_to,
 				 actions, cooldown_sec, active, directions, user_ids, face_ids,
-				 min_similarity, min_confidence)
+				 min_similarity, min_confidence, speech_patterns)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-			        $15::jsonb, $16, $17, $18, $19, $20, $21, $22)
+			        $15::jsonb, $16, $17, $18, $19, $20, $21, $22, $23)
 			RETURNING id, created_at`,
 			rule.Name, rule.ModeCodes, rule.ZoneIDs, rule.Source,
 			rule.ObjectClasses, rule.MatchTypes, rule.PlatePatterns,
@@ -345,7 +360,7 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			rule.CameraIDs, rule.Colors, rule.Weekdays, rule.TimeFrom, rule.TimeTo,
 			actions, rule.CooldownSec, rule.Active,
 			rule.Directions, rule.UserIDs, rule.FaceIDs,
-			rule.MinSimilarity, rule.MinConfidence).Scan(&rule.ID, &rule.CreatedAt)
+			rule.MinSimilarity, rule.MinConfidence, rule.SpeechPatterns).Scan(&rule.ID, &rule.CreatedAt)
 		if err != nil {
 			return domain.SecurityRule{}, err
 		}
@@ -359,7 +374,8 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			    time_from = $14, time_to = $15,
 			    actions = $16::jsonb, cooldown_sec = $17, active = $18,
 			    directions = $19, user_ids = $20, face_ids = $21,
-			    min_similarity = $22, min_confidence = $23
+			    min_similarity = $22, min_confidence = $23,
+			    speech_patterns = $24
 			WHERE id = $1`,
 			id, rule.Name, rule.ModeCodes, rule.ZoneIDs, rule.Source,
 			rule.ObjectClasses, rule.MatchTypes, rule.PlatePatterns,
@@ -367,7 +383,7 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			rule.CameraIDs, rule.Colors, rule.Weekdays, rule.TimeFrom, rule.TimeTo,
 			actions, rule.CooldownSec, rule.Active,
 			rule.Directions, rule.UserIDs, rule.FaceIDs,
-			rule.MinSimilarity, rule.MinConfidence)
+			rule.MinSimilarity, rule.MinConfidence, rule.SpeechPatterns)
 		if err != nil {
 			return domain.SecurityRule{}, err
 		}
@@ -564,6 +580,7 @@ func (e *SecurityRuleEngine) Observe(ctx context.Context, ev natspkg.WatchEvent)
 		Confidence:      ev.Confidence,
 		Crossing:        ev.Crossing,
 		PlateText:       ev.PlateText,
+		SpeechText:      ev.SpeechText,
 		Color:           ev.Color,
 		VehicleColor:    ev.VehicleColor,
 		Snapshot:        ev.Snapshot,
@@ -647,6 +664,9 @@ type ruleEvent struct {
 	// линия.
 	Crossing  string
 	PlateText string
+	// SpeechText — текст распознанной фразы; есть только у события речи
+	// (класс speech). У остальных пусто, и условие по словам не выполнено.
+	SpeechText string
 	// Color — цвет объекта от детектора (metadata.color), VehicleColor —
 	// цвет машины от модели атрибутов (metadata.vehicle_color). Оба
 	// приходит разными движками, и «белая машина» может быть заполена
@@ -931,6 +951,9 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 		source = "external"
 	case domain.ObjectClassACS:
 		source = "acs"
+	case domain.ObjectClassSpeech:
+		// Распознанная фраза: повод не объект в кадре, а сказанные слова.
+		source = "speech"
 	}
 	if rule.Source != "" && rule.Source != source {
 		fails = append(fails, ruleReject{key: "source",
@@ -960,6 +983,18 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	// иначе правило «А123ВС77 → открыть ворота» срабатывало бы на любого.
 	if len(rule.PlatePatterns) > 0 && !plateMatchesAny(ev.PlateText, rule.PlatePatterns) {
 		fails = append(fails, ruleReject{key: "plate", detail: "номер не подходит ни под один шаблон сценария"})
+	}
+
+	// Условие по словам: стоп-слово или фраза, которую надо услышать.
+	// Сравнение по словам, а не по подстроке: «караул» в «караульном» —
+	// не тот повод (см. textsearch.PhraseMatch). Пустой список — реакции
+	// на слова нет, сценарий по речи сработает на любую фразу.
+	if len(rule.SpeechPatterns) > 0 && !phraseMatchesAny(ev.SpeechText, rule.SpeechPatterns) {
+		detail := "фраза не распознана, а сценарий ждёт слов"
+		if text := strings.TrimSpace(ev.SpeechText); text != "" {
+			detail = fmt.Sprintf("фраза «%s» не подходит ни под один шаблон сценария", text)
+		}
+		fails = append(fails, ruleReject{key: "speech", detail: detail})
 	}
 
 	// Камеры сценария: пусто — любая. Сравнение по ID, а не по имени:
@@ -1538,6 +1573,19 @@ func plateMatchesAny(plate string, patterns []string) bool {
 	}
 	for _, p := range patterns {
 		if textsearch.PlateMatch(plate, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// phraseMatchesAny сообщает, содержит ли фраза хотя бы один шаблон слов.
+func phraseMatchesAny(text string, patterns []string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	for _, p := range patterns {
+		if textsearch.PhraseMatch(text, p) {
 			return true
 		}
 	}

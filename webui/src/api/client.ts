@@ -4989,12 +4989,16 @@ export interface SecurityRule {
   name: string
   mode_codes: string[]
   zone_ids: string[]
-  source: 'detection' | 'acs' | 'external' | string
+  source: 'detection' | 'acs' | 'external' | 'speech' | string
   object_classes: string[]
   match_types: string[]
   // Условие по распознанному номеру: точные номера или шаблоны со «*»
   // (А123ВС77, А123*, *147). Пусто — условие по номеру не задано.
   plate_patterns: string[]
+  // Условие по словам для источника «речь»: стоп-слова и фразы
+  // («караул», «открой калитку»). Сравнение по словам, «*» внутри слова —
+  // любая его часть. Пусто — сценарий по речи сработает на любую фразу.
+  speech_patterns: string[]
   // Пауза по номеру (сек): один проезд даёт несколько чтений номера.
   plate_cooldown_sec: number
   // Выполнять правило в любом режиме охраны, включая «снято с охраны».
