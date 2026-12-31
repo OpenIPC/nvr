@@ -459,6 +459,7 @@ function RecorderModal({
         <Field label={t('recordersPage.vendor')}>
           <select className="input" value={vendor} onChange={(e) => setVendor(e.target.value)}>
             <option value="xiongmai">{t('recordersPage.vendorXiongmai')}</option>
+            <option value="hikvision">{t('recordersPage.vendorHikvision')}</option>
           </select>
         </Field>
 
@@ -469,7 +470,7 @@ function RecorderModal({
 
         <Field label={t('recordersPage.port')} hint={t('recordersPage.portHint')}>
           <input className="input" value={port} onChange={(e) => setPort(e.target.value)}
-            placeholder="34567" inputMode="numeric" />
+            placeholder={vendor === 'hikvision' ? '80' : '34567'} inputMode="numeric" />
         </Field>
 
         <Field label={t('recordersPage.username')}>

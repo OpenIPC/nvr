@@ -4284,6 +4284,7 @@ export default {
     emptyHint: 'Add a recorder — the server will poll its channels, disk and clock',
     vendor: 'Vendor',
     vendorXiongmai: 'Xiongmai (DVRIP)',
+    vendorHikvision: 'Hikvision (ISAPI)',
     name: 'Name',
     namePlaceholder: 'e.g. “Garage recorder”',
     host: 'Address',

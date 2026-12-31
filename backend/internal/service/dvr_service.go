@@ -231,6 +231,10 @@ func (s *DVRService) pollOne(ctx context.Context, rec *domain.Recorder) {
 	rec.Serial = info.Serial
 	if info.Channels > 0 {
 		rec.ChannelsTotal = info.Channels
+	} else if len(channels) > 0 {
+		// Часть устройств (Hikvision) число каналов в общих сведениях не
+		// пишет — считаем по списку каналов.
+		rec.ChannelsTotal = len(channels)
 	}
 	if !info.Time.IsZero() {
 		deviceTime := info.Time
@@ -254,9 +258,12 @@ func (s *DVRService) pollOne(ctx context.Context, rec *domain.Recorder) {
 		rows = append(rows, domain.RecorderChannel{
 			RecorderID: rec.ID,
 			Number:     ch.Number,
-			Online:     ch.Online,
-			Recording:  ch.Recording,
-			Bitrate:    ch.Bitrate,
+			// Имя канала есть не у всех производителей: XM его не отдаёт
+			// вовсе, Hikvision даёт «IPCamera 01».
+			Name:      ch.Name,
+			Online:    ch.Online,
+			Recording: ch.Recording,
+			Bitrate:   ch.Bitrate,
 		})
 	}
 
@@ -316,15 +323,19 @@ func (s *DVRService) AttachChannel(ctx context.Context, recorderID uuid.UUID, ch
 		return nil, fmt.Errorf("канал %d уже подключён к камере «%s»", channel, target.CameraName)
 	}
 
-	// Номер канала у регистратора с нуля, а в адресе RTSP — с единицы.
+	// Номер канала у нас с нуля, а в адресах RTSP — с единицы; у разных
+	// производителей адрес потока свой:
+	//   XM        — /cam/realmonitor?channel=N&subtype=0|1
+	//   Hikvision — /Streaming/Channels/<N>01 | <N>02 (канал 2 → 201/202)
 	rtspChannel := channel + 1
+	mainStream, subStream := dvr.RTSPFor(rec.Vendor, rec.Host, rtspChannel)
 	name := fmt.Sprintf("%s — канал %d", rec.Name, rtspChannel)
 	cam, err := s.cameras.Create(ctx, domain.CreateCameraRequest{
 		Name:       name,
-		MainStream: fmt.Sprintf("rtsp://%s:554/cam/realmonitor?channel=%d&subtype=0", rec.Host, rtspChannel),
-		SubStream:  fmt.Sprintf("rtsp://%s:554/cam/realmonitor?channel=%d&subtype=1", rec.Host, rtspChannel),
+		MainStream: mainStream,
+		SubStream:  subStream,
 		IP:         rec.Host,
-		Vendor:     domain.VendorXiongmai,
+		Vendor:     domain.Vendor(rec.Vendor),
 		Username:   rec.Username,
 		Password:   rec.Password,
 	})

@@ -4343,6 +4343,7 @@ export default {
       'Добавьте регистратор — сервер сам опросит его каналы, диск и часы',
     vendor: 'Производитель',
     vendorXiongmai: 'Xiongmai (DVRIP)',
+    vendorHikvision: 'Hikvision (ISAPI)',
     name: 'Название',
     namePlaceholder: 'Например, «Регистратор в гараже»',
     host: 'Адрес',

@@ -1954,6 +1954,10 @@ type isapiDeviceInfo struct {
 	SerialNumber    string   `xml:"serialNumber"`
 	MacAddress      string   `xml:"macAddress"`
 	Manufacturer    string   `xml:"manufacturer"`
+	// DeviceType — вид устройства по мнению самого Hikvision: IPCamera,
+	// NVR, DVR. Нужен, чтобы регистратор не показывался в списке камерой:
+	// у NVR каналы свои, а «потока регистратора» не существует.
+	DeviceType string `xml:"deviceType"`
 }
 
 func (s *CameraScanner) probeHikvision(ctx context.Context, ip, username, password string) *domain.DiscoveredCamera {
@@ -1994,6 +1998,32 @@ func (s *CameraScanner) probeHikvision(ctx context.Context, ip, username, passwo
 	}
 	if cam.MAC == "" {
 		cam.MAC = s.getMAC(ip)
+	}
+
+	// Регистратор (NVR/DVR) — не камера: у него свои каналы и свой архив,
+	// и заводить его надо в разделе «Регистраторы». Потоков «у самого
+	// регистратора» нет — есть потоки каналов.
+	if deviceType := strings.TrimSpace(info.DeviceType); deviceType != "" &&
+		!strings.EqualFold(deviceType, "IPCamera") {
+		cam.DeviceType = domain.DeviceTypeRecorder
+		cam.Serial = info.SerialNumber
+		cam.MainStream = ""
+		cam.SubStream = ""
+		cam.Snapshot = ""
+		// Сколько каналов — по списку IP-каналов (InputProxy).
+		if body, ok := s.httpGetXML(ctx,
+			fmt.Sprintf("http://%s/ISAPI/ContentMgmt/InputProxy/channels", ip),
+			username, password); ok && body != nil {
+			var list struct {
+				Channels []struct {
+					ID int `xml:"id"`
+				} `xml:"InputProxyChannel"`
+			}
+			if xml.Unmarshal(append([]byte(`<?xml version="1.0"?>`), body...), &list) == nil {
+				cam.Channels = len(list.Channels)
+			}
+		}
+		return cam
 	}
 
 	// RTSP URL Hikvision: rtsp://ip:554/Streaming/Channels/101 (main), /102 (sub)

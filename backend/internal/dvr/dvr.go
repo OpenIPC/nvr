@@ -23,6 +23,8 @@ import (
 const (
 	// VendorXiongmai — Xiongmai/XM (XVR, DVR, HVR), протокол DVRIP.
 	VendorXiongmai = "xiongmai"
+	// VendorHikvision — Hikvision (NVR/DVR), протокол ISAPI (HTTP).
+	VendorHikvision = "hikvision"
 )
 
 // DefaultPorts — порт протокола по умолчанию для каждого вендора.
@@ -31,6 +33,8 @@ const (
 // у XM это всегда 34567, и оператор не обязан это помнить.
 var DefaultPorts = map[string]int{
 	VendorXiongmai: 34567,
+	// У Hikvision регистратор отвечает по обычному HTTP — ISAPI.
+	VendorHikvision: 80,
 }
 
 // Config — адрес и учётные данные регистратора.
@@ -96,6 +100,10 @@ type File struct {
 	// Disk и Part — где лежит файл: номер диска и раздела.
 	Disk int
 	Part int
+	// URI — готовая ссылка на воспроизведение, если устройство её даёт.
+	// У Hikvision это rtsp://.../Streaming/tracks/201?starttime=…&endtime=…,
+	// у XM такого поля нет — файл берут по имени.
+	URI string
 }
 
 // Client — доступ к одному регистратору.
@@ -131,6 +139,8 @@ func Open(cfg Config) (Client, error) {
 	switch normalizeVendor(cfg.Vendor) {
 	case VendorXiongmai:
 		return openXM(cfg)
+	case VendorHikvision:
+		return openHik(cfg)
 	default:
 		return nil, fmt.Errorf("dvr: производитель %q пока не поддержан", cfg.Vendor)
 	}
@@ -144,7 +154,24 @@ func normalizeVendor(vendor string) string {
 	switch strings.ToLower(strings.TrimSpace(vendor)) {
 	case "", "xiongmai", "xm", "xvr", "dvr", "hvr", "sofia":
 		return VendorXiongmai
+	case "hikvision", "hik", "nvr-hikvision":
+		return VendorHikvision
 	default:
 		return strings.ToLower(strings.TrimSpace(vendor))
+	}
+}
+
+// RTSPFor возвращает адреса потоков канала регистратора.
+//
+// channel — номер канала с единицы. У XM это параметр запроса, у Hikvision —
+// часть пути: канал 2 даёт 201 (основной поток) и 202 (дополнительный).
+func RTSPFor(vendor, host string, channel int) (main, sub string) {
+	switch normalizeVendor(vendor) {
+	case VendorHikvision:
+		return fmt.Sprintf("rtsp://%s:554/Streaming/Channels/%d01", host, channel),
+			fmt.Sprintf("rtsp://%s:554/Streaming/Channels/%d02", host, channel)
+	default:
+		return fmt.Sprintf("rtsp://%s:554/cam/realmonitor?channel=%d&subtype=0", host, channel),
+			fmt.Sprintf("rtsp://%s:554/cam/realmonitor?channel=%d&subtype=1", host, channel)
 	}
 }
