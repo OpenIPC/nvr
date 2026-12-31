@@ -2682,6 +2682,9 @@ export default {
     detectTitle: '소리 이벤트 감지',
     detectAudio: '소리 이벤트 인식',
     detectAudioHint: '고함, 총성, 유리 깨지는 소리, 개 짖는 소리 등 — 이벤트 항목에 나타납니다',
+    detectSpeech: '음석 인식',
+    detectSpeechHint:
+      'Whisper가 음성을 텍스트로 변환합니다: 문장은 「음석 이벤트」에 나타납니다. 마이크가 말하는 사람 가까이 있는 곳(인터플헌, 출입구)에만 켜세요',
     threshold: '발동 임계값',
     thresholdHint: '낮으면 더 조용한 소리까지, 높으면 오탐이 더 적습니다',
 
@@ -3401,6 +3404,7 @@ export default {
 
     thTime: '시간',
     thClass: '분류',
+    thTranscript: '인식된 문장',
     thConfidence: '신뢰도',
     thLoudness: '음량',
     thDuration: '길이',

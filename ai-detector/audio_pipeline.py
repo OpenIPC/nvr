@@ -121,8 +121,12 @@ class AudioPipeline:
             wanted.add(camera_id)
 
             if camera_id not in self._captures:
-                # Подключаемся к перекодированному go2rtc пути `<id>_audio`.
-                url = f"rtsp://{self.go2rtc_host}/{camera_id}_audio"
+                # Берём ОСНОВНОЙ путь камеры: он есть у всех камер go2rtc.
+                # Путь <id>_audio создаёт сервис аудио только когда у камеры
+                # включено перекодирование для браузера — на остальных он
+                # не существует, и захват молча не подключался никогда
+                # (проверено 31.12.2026: detect_audio включён, событий ноль).
+                url = f"rtsp://{self.go2rtc_host}/{camera_id}"
                 capture = AudioCapture(url)
                 capture.start()
                 self._captures[camera_id] = capture

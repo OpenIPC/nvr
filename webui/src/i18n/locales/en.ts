@@ -2852,6 +2852,9 @@ export default {
     detectAudio: 'Recognise sound events',
     detectAudioHint:
       'Screams, gunshots, breaking glass, dog barking and others — they appear in the events section',
+    detectSpeech: 'Recognize speech',
+    detectSpeechHint:
+      'Whisper turns speech into text: phrases appear in Audio events. Worth enabling where the microphone is close to the speaker (intercom, entrance) — not on every camera',
     threshold: 'Trigger threshold',
     thresholdHint: 'Lower means quieter, higher means fewer false triggers',
 
@@ -3974,6 +3977,7 @@ export default {
 
     thTime: 'Time',
     thClass: 'Class',
+    thTranscript: 'Transcript',
     thConfidence: 'Confidence',
     thLoudness: 'Loudness',
     thDuration: 'Duration',

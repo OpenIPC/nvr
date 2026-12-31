@@ -132,6 +132,7 @@ export default function AudioEventsPage() {
                   <tr>
                     <th>{t('audioEventsPage.thTime')}</th>
                     <th>{t('audioEventsPage.thClass')}</th>
+                    <th>{t('audioEventsPage.thTranscript')}</th>
                     <th>{t('audioEventsPage.thConfidence')}</th>
                     <th>{t('audioEventsPage.thLoudness')}</th>
                     <th>{t('audioEventsPage.thDuration')}</th>
@@ -154,6 +155,12 @@ export default function AudioEventsPage() {
                             {CLASS_ICONS[ev.event_class] || <Volume2 size={16} />}
                             {CLASS_KEYS[ev.event_class] ? t(CLASS_KEYS[ev.event_class]) : ev.event_class}
                           </span>
+                        </td>
+                        <td style={{ fontSize: 13 }}>
+                          {/* Текст фразы есть только у речевых событий: у
+                              крика и выстрела его нет, и пустая колонка
+                              была бы шумом. */}
+                          {ev.transcript ? <em>{ev.transcript}</em> : '—'}
                         </td>
                         <td>
                           {/* Полоса уверенности: нагляднее числа при просмотре ленты */}

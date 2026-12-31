@@ -2643,6 +2643,9 @@ export default {
     detectTitle: '声音事件检测',
     detectAudio: '识别声音事件',
     detectAudioHint: '喊叫、枪声、玻璃破碎、狗吠等——会出现在事件页面',
+    detectSpeech: '识别语音',
+    detectSpeechHint:
+      'Whisper 将语音转为文本：句子会出现在「声音事件」里。适合麦克风靠近说话人的地方（门禁、入口），不必在所有摄像机上开启',
     threshold: '触发阈值',
     thresholdHint: '低一点更灵敏，高一点误报更少',
 
@@ -3358,6 +3361,7 @@ export default {
 
     thTime: '时间',
     thClass: '类别',
+    thTranscript: '识别文本',
     thConfidence: '置信度',
     thLoudness: '响度',
     thDuration: '时长',

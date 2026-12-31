@@ -1018,6 +1018,11 @@ type AudioSettings struct {
 	Transcode bool `json:"transcode"`
 	// DetectAudio — включена ли детекция звуковых событий.
 	DetectAudio bool `json:"detect_audio"`
+	// DetectSpeech — включено ли распознавание речи (Whisper): текст фраз
+	// с микрофона камеры. Отдельный флаг от детекции звука: Whisper
+	// заметно дороже классификатора, и включать его надо там, где микрофон
+	// рядом с говорящим (домофон, вход), а не на всех камерах сразу.
+	DetectSpeech bool `json:"detect_speech"`
 	// AudioEvents — классы звуков для поиска (крик, выстрел, стекло).
 	AudioEvents []string `json:"audio_events"`
 	// AudioThreshold — порог уверенности аудиодетекции (0..1).
@@ -1037,6 +1042,7 @@ type UpdateAudioSettingsRequest struct {
 	SourceCodec    *string  `json:"source_codec,omitempty"`
 	Transcode      *bool    `json:"transcode,omitempty"`
 	DetectAudio    *bool    `json:"detect_audio,omitempty"`
+	DetectSpeech   *bool    `json:"detect_speech,omitempty"`
 	AudioEvents    []string `json:"audio_events,omitempty"`
 	AudioThreshold *float64 `json:"audio_threshold,omitempty"`
 	SpeakerEnabled *bool    `json:"speaker_enabled,omitempty"`

@@ -456,6 +456,25 @@ func (s *DetectionSubscriber) Start(ctx context.Context) error {
 
 	log.Info().Msg("audio subscriber started (cameras.*.audio)")
 
+		// Речь с камер: текст фразы, распознанный Whisper в детекторе.
+		// Отдельная тема, а не класс звука: у речи свои поля (текст, язык)
+		// и свой источник, а отбор по словам будет смотреть на текст.
+		if _, err := s.nc.Subscribe("cameras.*.speech", func(msg *nats.Msg) {
+			var ev SpeechEventMessage
+			if err := json.Unmarshal(msg.Data, &ev); err != nil {
+				log.Warn().Err(err).Str("subject", msg.Subject).Msg("failed to parse speech event")
+				return
+			}
+
+			if err := s.saveSpeechEvent(ctx, &ev); err != nil {
+				log.Error().Err(err).Str("camera_id", ev.CameraID).Msg("failed to save speech event")
+			}
+		}); err != nil {
+			return err
+		}
+
+		log.Info().Msg("speech subscriber started (cameras.*.speech)")
+
 	// Живые рамки кадра: их рисует наложение в просмотре. Отдельная тема,
 	// потому что частота другая — кадры детекции идут несколько раз в
 	// секунду, а события пишутся эпизодами.
@@ -601,6 +620,74 @@ type AudioEventMessage struct {
 	LoudnessDB  float32        `json:"loudness_db"`
 	DurationSec float32        `json:"duration_sec"`
 	Metadata    map[string]any `json:"metadata,omitempty"`
+}
+
+// SpeechEventMessage — распознанная фраза с микрофона камеры.
+//
+// Text — то, что разобрал Whisper. Confidence — уверенность фразы (1 минус
+// вероятность «это не речь»), а не «процент правильности текста»: у Whisper
+// нет такой оценки, и притворяться числом было бы обманом интерфейса.
+type SpeechEventMessage struct {
+	CameraID    string         `json:"camera_id"`
+	Timestamp   float64        `json:"timestamp"`
+	Text        string         `json:"text"`
+	Language    string         `json:"language,omitempty"`
+	Confidence  float32        `json:"confidence"`
+	LoudnessDB  float32        `json:"loudness_db"`
+	DurationSec float32        `json:"duration_sec"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
+}
+
+// saveSpeechEvent сохраняет распознанную фразу в журнал звуковых событий
+// (event_class = 'speech', текст — в transcript).
+//
+// Уведомления на каждую фразу не шлём: в отличие от крика или выстрела,
+// речь — не тревога, и «алло» в домофоне ночью не повод для сообщения.
+// Реакция на слова появляется отдельно — условием сценария по тексту.
+func (s *DetectionSubscriber) saveSpeechEvent(ctx context.Context, ev *SpeechEventMessage) error {
+	cameraID, err := uuid.Parse(ev.CameraID)
+	if err != nil {
+		return fmt.Errorf("invalid camera id: %w", err)
+	}
+	text := strings.TrimSpace(ev.Text)
+	if text == "" {
+		return nil
+	}
+
+	var exists bool
+	if err := s.db.QueryRow(ctx,
+		"SELECT EXISTS(SELECT 1 FROM cameras WHERE id = $1)", cameraID,
+	).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		log.Debug().Str("camera_id", ev.CameraID).Msg("speech event for unknown camera, skipped")
+		return nil
+	}
+
+	eventTime := time.Unix(int64(ev.Timestamp), int64((ev.Timestamp-float64(int64(ev.Timestamp)))*1e9))
+	meta := ev.Metadata
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	if ev.Language != "" {
+		meta["language"] = ev.Language
+	}
+	metadata, _ := json.Marshal(meta)
+
+	if _, err := s.db.Exec(ctx, `
+		INSERT INTO audio_events
+			(camera_id, timestamp, event_class, confidence, loudness_db, duration_sec, transcript, metadata)
+		VALUES ($1, $2, 'speech', $3, $4, $5, $6, $7)
+	`, cameraID, eventTime, ev.Confidence, ev.LoudnessDB, ev.DurationSec, text, metadata); err != nil {
+		return err
+	}
+
+	log.Info().Str("camera_id", ev.CameraID[:8]).
+		Float32("confidence", ev.Confidence).
+		Float32("duration", ev.DurationSec).
+		Str("text", text).Msg("speech event saved")
+	return nil
 }
 
 // saveAudioEvent сохраняет найденное звуковое событие.

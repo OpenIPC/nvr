@@ -1529,6 +1529,9 @@ export interface AudioSettings {
   source_codec: 'auto' | 'g711' | 'opus' | 'aac'
   transcode: boolean
   detect_audio: boolean
+  // Распознавание речи (Whisper): текст фраз с микрофона камеры.
+  // Отдельный флаг от детекции звука — Whisper дороже классификатора.
+  detect_speech: boolean
   audio_events: string[]
   audio_threshold: number
   speaker_enabled: boolean

@@ -85,6 +85,7 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
         source_codec: settings.source_codec,
         transcode: settings.transcode,
         detect_audio: settings.detect_audio,
+        detect_speech: settings.detect_speech,
         audio_events: settings.audio_events,
         audio_threshold: settings.audio_threshold,
         speaker_enabled: settings.speaker_enabled,
@@ -280,6 +281,16 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
           {t('audioPanel.thresholdHint')}
         </p>
       </div>
+
+      {/* Распознавание речи: отдельный от детекции звука флаг — Whisper
+          тяжелее классификатора и нужен там, где микрофон рядом с
+          говорящим (домофон, вход), а не на всех камерах сразу. */}
+      <Toggle
+        label={t('audioPanel.detectSpeech')}
+        hint={t('audioPanel.detectSpeechHint')}
+        checked={settings.detect_speech}
+        onChange={(v) => patch({ detect_speech: v })}
+      />
 
       {/* Обратная связь (динамик камеры) */}
       <h4 style={{ fontSize: 14, marginBottom: 10, paddingTop: 14, borderTop: '1px solid var(--border)' }}>

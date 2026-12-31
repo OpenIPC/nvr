@@ -29,13 +29,13 @@ func (r *AudioRepo) GetSettings(ctx context.Context, cameraID uuid.UUID) (*domai
 		INSERT INTO audio_settings (camera_id) VALUES ($1)
 		ON CONFLICT (camera_id) DO UPDATE SET camera_id = EXCLUDED.camera_id
 		RETURNING camera_id, has_microphone, enabled, volume, source_codec,
-		          transcode, detect_audio, audio_events, audio_threshold,
+		          transcode, detect_audio, audio_events, audio_threshold, detect_speech,
 		          speaker_enabled, speaker_codec, updated_at`
 
 	var s domain.AudioSettings
 	err := r.db.QueryRow(ctx, q, cameraID).Scan(
 		&s.CameraID, &s.HasMicrophone, &s.Enabled, &s.Volume, &s.SourceCodec,
-		&s.Transcode, &s.DetectAudio, &s.AudioEvents, &s.AudioThreshold,
+		&s.Transcode, &s.DetectAudio, &s.AudioEvents, &s.AudioThreshold, &s.DetectSpeech,
 		&s.SpeakerEnabled, &s.SpeakerCodec, &s.UpdatedAt,
 	)
 	if err != nil {
@@ -61,14 +61,14 @@ func (r *AudioRepo) GetSettings(ctx context.Context, cameraID uuid.UUID) (*domai
 func (r *AudioRepo) GetSettingsIfExists(ctx context.Context, cameraID uuid.UUID) (*domain.AudioSettings, error) {
 	const q = `
 		SELECT camera_id, has_microphone, enabled, volume, source_codec,
-		       transcode, detect_audio, audio_events, audio_threshold,
+		       transcode, detect_audio, audio_events, audio_threshold, detect_speech,
 		       speaker_enabled, speaker_codec, updated_at
 		FROM audio_settings WHERE camera_id = $1`
 
 	var s domain.AudioSettings
 	err := r.db.QueryRow(ctx, q, cameraID).Scan(
 		&s.CameraID, &s.HasMicrophone, &s.Enabled, &s.Volume, &s.SourceCodec,
-		&s.Transcode, &s.DetectAudio, &s.AudioEvents, &s.AudioThreshold,
+		&s.Transcode, &s.DetectAudio, &s.AudioEvents, &s.AudioThreshold, &s.DetectSpeech,
 		&s.SpeakerEnabled, &s.SpeakerCodec, &s.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -88,7 +88,7 @@ func (r *AudioRepo) GetSettingsIfExists(ctx context.Context, cameraID uuid.UUID)
 func (r *AudioRepo) ListWithMicrophone(ctx context.Context) ([]domain.AudioSettings, error) {
 	const q = `
 		SELECT camera_id, has_microphone, enabled, volume, source_codec,
-		       transcode, detect_audio, audio_events, audio_threshold,
+		       transcode, detect_audio, audio_events, audio_threshold, detect_speech,
 		       speaker_enabled, speaker_codec, updated_at
 		FROM audio_settings
 		WHERE has_microphone = true AND enabled = true`
@@ -104,7 +104,7 @@ func (r *AudioRepo) ListWithMicrophone(ctx context.Context) ([]domain.AudioSetti
 		var s domain.AudioSettings
 		if err := rows.Scan(
 			&s.CameraID, &s.HasMicrophone, &s.Enabled, &s.Volume, &s.SourceCodec,
-			&s.Transcode, &s.DetectAudio, &s.AudioEvents, &s.AudioThreshold,
+			&s.Transcode, &s.DetectAudio, &s.AudioEvents, &s.AudioThreshold, &s.DetectSpeech,
 			&s.SpeakerEnabled, &s.SpeakerCodec, &s.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan audio settings: %w", err)
@@ -156,20 +156,21 @@ func (r *AudioRepo) UpdateSettings(ctx context.Context, cameraID uuid.UUID, req 
 			audio_threshold = COALESCE($9, audio_threshold),
 			speaker_enabled = COALESCE($10, speaker_enabled),
 			speaker_codec   = COALESCE($11, speaker_codec),
+			detect_speech   = COALESCE($12, detect_speech),
 			updated_at      = now()
 		WHERE camera_id = $1
 		RETURNING camera_id, has_microphone, enabled, volume, source_codec,
-		          transcode, detect_audio, audio_events, audio_threshold,
+		          transcode, detect_audio, audio_events, audio_threshold, detect_speech,
 		          speaker_enabled, speaker_codec, updated_at`
 
 	var s domain.AudioSettings
 	err = tx.QueryRow(ctx, q,
 		cameraID, req.HasMicrophone, req.Enabled, req.Volume, req.SourceCodec,
 		req.Transcode, req.DetectAudio, req.AudioEvents, req.AudioThreshold,
-		req.SpeakerEnabled, req.SpeakerCodec,
+		req.SpeakerEnabled, req.SpeakerCodec, req.DetectSpeech,
 	).Scan(
 		&s.CameraID, &s.HasMicrophone, &s.Enabled, &s.Volume, &s.SourceCodec,
-		&s.Transcode, &s.DetectAudio, &s.AudioEvents, &s.AudioThreshold,
+		&s.Transcode, &s.DetectAudio, &s.AudioEvents, &s.AudioThreshold, &s.DetectSpeech,
 		&s.SpeakerEnabled, &s.SpeakerCodec, &s.UpdatedAt,
 	)
 	if err != nil {
