@@ -206,7 +206,8 @@ export default function ScenariosPage() {
   const empty = (): SecurityRule => ({
     id: '', name: '', mode_codes: [], zone_ids: [], source: 'detection',
     object_classes: [], match_types: [],
-    plate_patterns: [], speech_patterns: [], plate_cooldown_sec: 60, any_mode: true,
+    plate_patterns: [], speech_patterns: [], require_face_sec: 0,
+    plate_cooldown_sec: 60, any_mode: true,
     camera_ids: [], colors: [], directions: [], user_ids: [], face_ids: [],
     min_similarity: 0, min_confidence: 0,
     weekdays: [], time_from: '', time_to: '',
@@ -261,6 +262,7 @@ export default function ScenariosPage() {
         match_types: draft.match_types,
         plate_patterns: draft.plate_patterns,
         speech_patterns: draft.speech_patterns || [],
+        require_face_sec: draft.require_face_sec || 0,
         plate_cooldown_sec: draft.plate_cooldown_sec,
         any_mode: draft.any_mode,
         camera_ids: draft.camera_ids,
@@ -700,6 +702,75 @@ export default function ScenariosPage() {
                     })} />
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                     {t('scenariosPage.speechPatternsHint')}
+                  </div>
+
+                  {/* Чей голос: «свой» (есть в справочнике голосов) или
+                      наоборот — чужой. Сравнение со справочником делает
+                      сервер по вектору говорящего. */}
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.speechMatchTypes')}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {['known', 'unknown'].map((m) => (
+                      <button key={m} style={{ fontSize: 12 }}
+                        className={`btn btn-sm ${draft.match_types.includes(m) ? 'btn-primary' : 'btn-outline'}`}
+                        onClick={() => setDraft({ ...draft, match_types: toggle(draft.match_types, m) })}>
+                        {t(`scenariosPage.matchType_${m}`)}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.speechMatchTypesHint')}
+                  </div>
+
+                  {/* Владелец голоса: связь ведётся при записи эталона
+                      («Запомнить голос» в журнале звуков). */}
+                  {users.length > 0 && (
+                    <>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        {t('scenariosPage.users')}
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {users.map((u) => (
+                          <button key={u.id} style={{ fontSize: 12 }}
+                            className={`btn btn-sm ${draft.user_ids.includes(u.id) ? 'btn-primary' : 'btn-outline'}`}
+                            onClick={() => setDraft({ ...draft, user_ids: toggle(draft.user_ids, u.id) })}>
+                            {u.username}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                        {t('scenariosPage.usersVoiceHint')}
+                      </div>
+                    </>
+                  )}
+
+                  {/* Подтверждение лицом: голос можно записать, поэтому для
+                      открытия двери сценарий может требовать, чтобы владелец
+                      был виден в кадре той же камеры. */}
+                  <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+                    <input type="checkbox" checked={draft.require_face_sec > 0}
+                      onChange={(e) => setDraft({
+                        ...draft,
+                        require_face_sec: e.target.checked ? 10 : 0,
+                      })} />
+                    {t('scenariosPage.faceConfirm')}
+                    {draft.require_face_sec > 0 && (
+                      <input className="input" type="number" min={1} max={60} style={{ width: 80 }}
+                        value={draft.require_face_sec}
+                        onChange={(e) => setDraft({
+                          ...draft,
+                          require_face_sec: Math.min(60, Math.max(1, Number(e.target.value) || 1)),
+                        })} />
+                    )}
+                    {draft.require_face_sec > 0 && (
+                      <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+                        {t('scenariosPage.faceConfirmSec')}
+                      </span>
+                    )}
+                  </label>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.faceConfirmHint')}
                   </div>
                 </>
               )}
@@ -1275,6 +1346,9 @@ function describeWhen(
   const parts: string[] = []
   if (rule.speech_patterns && rule.speech_patterns.length > 0) {
     parts.push(`${t('scenariosPage.speechWords')}: ${rule.speech_patterns.join(', ')}`)
+  }
+  if (rule.require_face_sec && rule.require_face_sec > 0) {
+    parts.push(t('scenariosPage.faceConfirmShort', { value: rule.require_face_sec }))
   }
   if (rule.plate_patterns.length > 0) {
     parts.push(`${t('scenariosPage.plates')}: ${rule.plate_patterns.join(', ')}`)

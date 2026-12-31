@@ -77,6 +77,13 @@ type SecurityRuleEngine struct {
 	// «лицо распознали, почему сценарий не сработал» без чтения логов.
 	rejectsMu sync.Mutex
 	rejects   []domain.SecurityRuleReject
+	// faceSeen — когда на камере видели известное лицо: ключи
+	// «camera|<камера>» и «user|<камера>|<пользователь>». Нужно условию
+	// «и владельца в кадре» (require_face_sec): голос можно записать, и
+	// дверь по одному голосу доверять нельзя. Память, а не запрос в журнал:
+	// окно измерения — секунды, и событие лица приходит раньше голоса.
+	faceMu   sync.Mutex
+	faceSeen map[string]time.Time
 }
 
 // ruleRejectKeep — сколько последних пропусков держим в памяти. Пропуск
@@ -98,6 +105,7 @@ func NewSecurityRuleEngine(db *pgxpool.Pool, security *SecurityService) *Securit
 		plateCooldowns: make(map[string]time.Time),
 		grants:         make(map[string]time.Time),
 		recent:         make(map[string]time.Time),
+		faceSeen:       make(map[string]time.Time),
 	}
 }
 
@@ -157,7 +165,7 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 		SELECT id, name, mode_codes, zone_ids, source, object_classes,
 		       match_types, plate_patterns, speech_patterns, plate_cooldown_sec, any_mode,
 		       camera_ids, colors, directions, user_ids, face_ids, weekdays, time_from, time_to,
-		       min_similarity, min_confidence,
+		       min_similarity, min_confidence, require_face_sec,
 		       actions, cooldown_sec, active, created_at,
 		       triggered_count, last_triggered_at, last_trigger_detail
 		FROM security_rules ORDER BY active DESC, name`)
@@ -174,7 +182,7 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 			&r.ObjectClasses, &r.MatchTypes, &r.PlatePatterns, &r.SpeechPatterns, &r.PlateCooldownSec,
 			&r.AnyMode, &r.CameraIDs, &r.Colors, &r.Directions, &r.UserIDs,
 			&r.FaceIDs, &r.Weekdays, &r.TimeFrom, &r.TimeTo,
-			&r.MinSimilarity, &r.MinConfidence,
+			&r.MinSimilarity, &r.MinConfidence, &r.RequireFaceSec,
 			&actionsRaw, &r.CooldownSec,
 			&r.Active, &r.CreatedAt,
 			&r.TriggeredCount, &r.LastTriggeredAt, &r.LastTriggerDetail); err != nil {
@@ -286,6 +294,14 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 		speech = append(speech, v)
 	}
 	rule.SpeechPatterns = speech
+	// Подтверждение лицом: окно в секундах. Слишком большое окно — это уже
+	// не подтверждение, а «лицо когда-нибудь было»: ограничиваем минутой.
+	if rule.RequireFaceSec < 0 {
+		rule.RequireFaceSec = 0
+	}
+	if rule.RequireFaceSec > 60 {
+		rule.RequireFaceSec = 60
+	}
 	if rule.PlateCooldownSec < 0 {
 		rule.PlateCooldownSec = 0
 	}
@@ -350,9 +366,9 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 				 plate_patterns, plate_cooldown_sec, any_mode,
 				 camera_ids, colors, weekdays, time_from, time_to,
 				 actions, cooldown_sec, active, directions, user_ids, face_ids,
-				 min_similarity, min_confidence, speech_patterns)
+				 min_similarity, min_confidence, speech_patterns, require_face_sec)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-			        $15::jsonb, $16, $17, $18, $19, $20, $21, $22, $23)
+			        $15::jsonb, $16, $17, $18, $19, $20, $21, $22, $23, $24)
 			RETURNING id, created_at`,
 			rule.Name, rule.ModeCodes, rule.ZoneIDs, rule.Source,
 			rule.ObjectClasses, rule.MatchTypes, rule.PlatePatterns,
@@ -360,7 +376,8 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			rule.CameraIDs, rule.Colors, rule.Weekdays, rule.TimeFrom, rule.TimeTo,
 			actions, rule.CooldownSec, rule.Active,
 			rule.Directions, rule.UserIDs, rule.FaceIDs,
-			rule.MinSimilarity, rule.MinConfidence, rule.SpeechPatterns).Scan(&rule.ID, &rule.CreatedAt)
+			rule.MinSimilarity, rule.MinConfidence, rule.SpeechPatterns,
+			rule.RequireFaceSec).Scan(&rule.ID, &rule.CreatedAt)
 		if err != nil {
 			return domain.SecurityRule{}, err
 		}
@@ -375,7 +392,7 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			    actions = $16::jsonb, cooldown_sec = $17, active = $18,
 			    directions = $19, user_ids = $20, face_ids = $21,
 			    min_similarity = $22, min_confidence = $23,
-			    speech_patterns = $24
+			    speech_patterns = $24, require_face_sec = $25
 			WHERE id = $1`,
 			id, rule.Name, rule.ModeCodes, rule.ZoneIDs, rule.Source,
 			rule.ObjectClasses, rule.MatchTypes, rule.PlatePatterns,
@@ -383,7 +400,8 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			rule.CameraIDs, rule.Colors, rule.Weekdays, rule.TimeFrom, rule.TimeTo,
 			actions, rule.CooldownSec, rule.Active,
 			rule.Directions, rule.UserIDs, rule.FaceIDs,
-			rule.MinSimilarity, rule.MinConfidence, rule.SpeechPatterns)
+			rule.MinSimilarity, rule.MinConfidence, rule.SpeechPatterns,
+			rule.RequireFaceSec)
 		if err != nil {
 			return domain.SecurityRule{}, err
 		}
@@ -684,6 +702,10 @@ type ruleEvent struct {
 func (e *SecurityRuleEngine) observe(ctx context.Context, ev ruleEvent) {
 	e.reload(ctx)
 
+	// Запоминаем, когда на камере видели известное лицо: по этой памяти
+	// сценарий по голосу проверяет «и владелец в кадре» (require_face_sec).
+	e.rememberFace(ev)
+
 	e.mu.RLock()
 	rules := append([]domain.SecurityRule(nil), e.rules...)
 	e.mu.RUnlock()
@@ -767,6 +789,64 @@ func ruleMatchesMode(rule domain.SecurityRule, modeCode string) bool {
 		return modeCode != domain.SecurityModeDisarmed
 	}
 	return containsStr(rule.ModeCodes, modeCode)
+}
+
+// rememberFace запоминает, что на камере видели известное лицо.
+//
+// Только опознанные лица (known): неопознанный человек в кадре не
+// подтверждает, что у двери владелец голоса. Ключа два — по камере и по
+// паре «камера + пользователь»: если голос узнан и у него есть владелец,
+// сценарий требует именно его лицо (см. faceSeenRecently).
+func (e *SecurityRuleEngine) rememberFace(ev ruleEvent) {
+	// Класс лица — строка «face», как его пишет детектор (отдельной
+	// константы у него нет, в отличие от external/acs/speech).
+	if ev.ObjectClass != "face" || ev.MatchType != string(domain.MatchKnown) {
+		return
+	}
+	if ev.CameraID == uuid.Nil {
+		return
+	}
+	at := ev.Time
+	if at.IsZero() {
+		at = time.Now()
+	}
+	e.faceMu.Lock()
+	defer e.faceMu.Unlock()
+	if e.faceSeen == nil {
+		e.faceSeen = make(map[string]time.Time)
+	}
+	e.faceSeen["camera|"+ev.CameraID.String()] = at
+	if ev.MatchedUserID != nil {
+		e.faceSeen["user|"+ev.CameraID.String()+"|"+ev.MatchedUserID.String()] = at
+	}
+}
+
+// faceSeenRecently сообщает, видели ли на камере известное лицо за окно до
+// события. Владелец голоса известен — требуем именно его лицо; нет —
+// годится любое опознанное.
+func (e *SecurityRuleEngine) faceSeenRecently(ev ruleEvent, window time.Duration) bool {
+	if ev.CameraID == uuid.Nil {
+		return false
+	}
+	at := ev.Time
+	if at.IsZero() {
+		at = time.Now()
+	}
+	key := "camera|" + ev.CameraID.String()
+	if ev.MatchedUserID != nil {
+		key = "user|" + ev.CameraID.String() + "|" + ev.MatchedUserID.String()
+	}
+
+	e.faceMu.Lock()
+	seen, ok := e.faceSeen[key]
+	e.faceMu.Unlock()
+	if !ok {
+		return false
+	}
+	diff := at.Sub(seen)
+	// Лицо могло попасть в кадр чуть раньше, а событие прийти позже —
+	// допускаем небольшой запас «вперёд» по времени события.
+	return diff >= -2*time.Second && diff <= window
 }
 
 // noteReject запоминает пропуск ради разбора «почему не сработало».
@@ -995,6 +1075,19 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 			detail = fmt.Sprintf("фраза «%s» не подходит ни под один шаблон сценария", text)
 		}
 		fails = append(fails, ruleReject{key: "speech", detail: detail})
+	}
+
+	// Подтверждение лицом: «и владельца в кадре». Голос с камеры можно
+	// записать, а голосовые отпечатки — подсказка, а не замок, поэтому
+	// сценарий с открытием двери может требовать, чтобы владелец был
+	// виден на той же камере за последние N секунд.
+	if rule.RequireFaceSec > 0 &&
+		!e.faceSeenRecently(ev, time.Duration(rule.RequireFaceSec)*time.Second) {
+		detail := fmt.Sprintf("известное лицо не видно в кадре последние %d с", rule.RequireFaceSec)
+		if ev.MatchedUserID != nil {
+			detail = fmt.Sprintf("лицо владельца голоса не видно в кадре последние %d с", rule.RequireFaceSec)
+		}
+		fails = append(fails, ruleReject{key: "face_confirm", detail: detail})
 	}
 
 	// Камеры сценария: пусто — любая. Сравнение по ID, а не по имени:
