@@ -111,8 +111,25 @@ def _draw_boxes(draw, boxes, width: int, height: int, thickness: int) -> None:
         draw.text((tx, ty), label, font=font, fill=color)
 
 
-def _paste_crop(img: Image.Image, box, *, width: int, height: int) -> None:
-    """Увеличенный вырез объекта в правом верхнем углу снимка."""
+def _overlap(rect, other) -> int:
+    """Площадь пересечения двух прямоугольников (x, y, w, h)."""
+    ax, ay, aw, ah = rect
+    bx, by, bw, bh = other
+    dx = min(ax + aw, bx + bw) - max(ax, bx)
+    dy = min(ay + ah, by + bh) - max(ay, by)
+    if dx <= 0 or dy <= 0:
+        return 0
+    return dx * dy
+
+
+def _paste_crop(img: Image.Image, box, *, width: int, height: int,
+                obstacles=(), reserve_bottom: int = 0) -> None:
+    """Увеличенный вырез объекта в углу снимка.
+
+    Угол выбирается тот, где врезка меньше всего закрывает объекты кадра:
+    на повороте машина часто оказывается в верхнем правом углу, и врезка
+    там закрывала как раз то, что надо было увидеть.
+    """
     x1, y1, x2, y2 = box
     bw, bh = x2 - x1, y2 - y1
     # Поля вокруг объекта, в границах кадра.
@@ -140,8 +157,20 @@ def _paste_crop(img: Image.Image, box, *, width: int, height: int) -> None:
 
     crop = img.crop((cx1, cy1, cx2, cy2)).resize((target_w, target_h), Image.LANCZOS)
     margin = max(6, int(width * 0.012))
-    px = max(margin, width - target_w - margin)
-    py = margin
+    bottom_y = max(margin, height - target_h - margin - reserve_bottom)
+    corners = [
+        (max(margin, width - target_w - margin), margin),
+        (margin, margin),
+        (max(margin, width - target_w - margin), bottom_y),
+        (margin, bottom_y),
+    ]
+    # Врезка не должна накрывать объекты события: из четырёх углов берём тот,
+    # где перекрытие меньше.
+    px, py = min(
+        corners,
+        key=lambda pos: sum(_overlap((pos[0], pos[1], target_w, target_h), other)
+                            for other in obstacles),
+    )
 
     # Белая рамка вокруг выреза: на тёмном кадре она отделяет его от фона,
     # на светлом — обозначает границу врезки.
@@ -154,11 +183,11 @@ def _paste_crop(img: Image.Image, box, *, width: int, height: int) -> None:
     img.paste(crop, (px, py))
 
 
-def _draw_lines(draw, lines, width: int, height: int) -> None:
-    """Полоса подписей внизу снимка."""
+def _draw_lines(draw, lines, width: int, height: int) -> int:
+    """Полоса подписей внизу снимка. Возвращает её высоту."""
     cleaned = [str(line).strip() for line in lines if str(line).strip()]
     if not cleaned:
-        return
+        return 0
     font = _font(max(13, int(height * 0.026)), bold=False)
     line_h = font.size + 8
     panel_h = line_h * len(cleaned) + 10
@@ -173,6 +202,7 @@ def _draw_lines(draw, lines, width: int, height: int) -> None:
         draw.text((11, y + 1), line, font=font, fill=(0, 0, 0, 200))
         draw.text((10, y), line, font=font, fill=(255, 255, 255, 255))
         y += line_h
+    return panel_h
 
 
 def compose(
@@ -214,15 +244,18 @@ def compose(
     if boxes:
         _draw_boxes(ImageDraw.Draw(img, "RGBA"), boxes, width, height, thickness)
 
-    _draw_lines(ImageDraw.Draw(img, "RGBA"), lines or (), width, height)
+    panel_h = _draw_lines(ImageDraw.Draw(img, "RGBA"), lines or (), width, height)
 
     # Увеличенный вырез — тот объект, на котором событие и сработало.
     # Если фокус не указан, берём самый крупный: он и есть главный.
     focus = [box for box, obj in boxes if obj.get("focus")]
     if not focus and boxes:
         focus = [max(boxes, key=lambda item: (item[0][2] - item[0][0]) * (item[0][3] - item[0][1]))[0]]
+    # Рамки объектов — в том же виде (x, y, w, h), что ждёт _overlap.
+    obstacles = [(x1, y1, x2 - x1, y2 - y1) for (x1, y1, x2, y2), _ in boxes]
     for box in focus:
-        _paste_crop(img, box, width=width, height=height)
+        _paste_crop(img, box, width=width, height=height,
+                    obstacles=obstacles, reserve_bottom=panel_h)
 
     out = io.BytesIO()
     img.save(out, format="JPEG", quality=quality)
