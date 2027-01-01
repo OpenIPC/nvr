@@ -26,7 +26,7 @@ flowchart TB
     subgraph DATA["Данные и устройства"]
         pg[("PostgreSQL<br/>метаданные")]
         s3[("SeaweedFS<br/>видеоархив")]
-        acs["СКУД<br/>Hikvision · Dahua · Promwad<br/>ESP32 · Z-5R WEB BT"]
+        acs["СКУД<br/>Hikvision · Dahua · <br/>ESP32 · Z-5R WEB BT"]
     end
 
     cam -->|RTSP| go2rtc
