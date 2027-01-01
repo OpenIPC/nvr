@@ -92,57 +92,56 @@ bool ArchivePlayer::buildPipeline(const QString &url)
     g_signal_connect(sink, "new-sample", G_CALLBACK(onNewSample), this);
     gst_object_unref(sink);
 
-    GstBus *bus = gst_element_get_bus(m_pipeline);
-    gst_bus_add_watch(bus, [](GstBus *, GstMessage *message, gpointer data) -> gboolean {
-        auto *self = static_cast<ArchivePlayer *>(data);
-        switch (GST_MESSAGE_TYPE(message)) {
-        case GST_MESSAGE_ERROR: {
-            GError *err = nullptr;
-            gchar *debug = nullptr;
-            gst_message_parse_error(message, &err, &debug);
-            const QString text = err ? QString::fromUtf8(err->message)
-                                     : QStringLiteral("запись не читается");
-            if (err) {
-                g_error_free(err);
-            }
-            g_free(debug);
-            // Причину показываем оператору: «запись не открывается» без
-            // подробностей одинаково выглядит и при обрыве связи, и при
-            // удалённом файле, а лечится это по-разному.
-            qWarning("Архив: ошибка записи: %s", qPrintable(text));
-            self->queueStatus(text);
-            self->scheduleSoftwareFallback();
-            QMetaObject::invokeMethod(self, [self]() { self->setPlaying(false); },
-                                      Qt::QueuedConnection);
-            break;
-        }
-        case GST_MESSAGE_EOS: {
-            // Конец записи: окно архива переключает на следующую.
-            QMetaObject::invokeMethod(self, [self]() {
-                self->setPlaying(false);
-                emit self->finished();
-            }, Qt::QueuedConnection);
-            break;
-        }
-        case GST_MESSAGE_STATE_CHANGED: {
-            if (GST_MESSAGE_SRC(message) != GST_OBJECT(self->m_pipeline)) {
-                break;
-            }
-            GstState state = GST_STATE_VOID_PENDING;
-            gst_message_parse_state_changed(message, nullptr, &state, nullptr);
-            if (state == GST_STATE_PLAYING) {
-                self->queueStatus(QString());
-            }
-            break;
-        }
-        default:
-            break;
-        }
-        return TRUE;
-    }, this);
-    gst_object_unref(bus);
+    // Шину читает BusPump таймером Qt, а не gst_bus_add_watch: на Windows
+    // главный цикл GLib не крутится, и сообщения не приходили вовсе —
+    // записи не переключались по концу файла, а ошибки не показывались.
+    m_bus.watch(m_pipeline, [this](GstMessage *message) { handleBusMessage(message); });
 
     return true;
+}
+
+void ArchivePlayer::handleBusMessage(GstMessage *message)
+{
+    switch (GST_MESSAGE_TYPE(message)) {
+    case GST_MESSAGE_ERROR: {
+        GError *err = nullptr;
+        gchar *debug = nullptr;
+        gst_message_parse_error(message, &err, &debug);
+        const QString text = err ? QString::fromUtf8(err->message)
+                                 : QStringLiteral("запись не читается");
+        if (err) {
+            g_error_free(err);
+        }
+        g_free(debug);
+        // Причину показываем оператору: «запись не открывается» без
+        // подробностей одинаково выглядит и при обрыве связи, и при
+        // удалённом файле, а лечится это по-разному.
+        qWarning("Архив: ошибка записи: %s", qPrintable(text));
+        setStatus(text);
+        scheduleSoftwareFallback();
+        setPlaying(false);
+        break;
+    }
+    case GST_MESSAGE_EOS: {
+        // Конец записи: окно архива переключает на следующую.
+        setPlaying(false);
+        emit finished();
+        break;
+    }
+    case GST_MESSAGE_STATE_CHANGED: {
+        if (GST_MESSAGE_SRC(message) != GST_OBJECT(m_pipeline)) {
+            break;
+        }
+        GstState state = GST_STATE_VOID_PENDING;
+        gst_message_parse_state_changed(message, nullptr, &state, nullptr);
+        if (state == GST_STATE_PLAYING) {
+            setStatus(QString());
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 void ArchivePlayer::open(const QString &url)
@@ -247,6 +246,9 @@ void ArchivePlayer::stop()
         return;
     }
 
+    // Сначала перестаём читать шину: после удаления конвейера её уже нет.
+    m_bus.reset();
+
     // Обязательный переход в NULL: без него декодер и соединение остаются
     // занятыми, и после десятка записей новые перестают открываться.
     gst_element_set_state(m_pipeline, GST_STATE_NULL);
@@ -345,11 +347,6 @@ void ArchivePlayer::setStatus(const QString &value)
     }
     m_status = value;
     emit statusChanged();
-}
-
-void ArchivePlayer::queueStatus(const QString &value)
-{
-    QMetaObject::invokeMethod(this, [this, value]() { setStatus(value); }, Qt::QueuedConnection);
 }
 
 GstFlowReturn ArchivePlayer::onNewSample(GstAppSink *sink, gpointer userData)

@@ -6,6 +6,8 @@
 
 #include <gst/gst.h>
 
+#include "gst/BusPump.h"
+
 class ApiClient;
 typedef struct _GstAppSink GstAppSink;
 
@@ -47,9 +49,17 @@ signals:
 private:
     bool buildPipeline();
     void setStatus(const QString &value);
-    void queueStatus(const QString &value);
     /** Останавливает захват, не трогая сервер. */
     void stopCapture();
+    /**
+     * Разбор сообщения шины: причина, по которой микрофон не открылся
+     * (нет устройства записи, доступ закрыт политикой Windows).
+     *
+     * Раньше шину не читал никто: при отказе микрофона оператор видел
+     * только молчание кнопки. Забирает сообщения BusPump — таймером Qt,
+     * потому что gst_bus_add_watch на Windows не работает.
+     */
+    void handleBusMessage(GstMessage *message);
 
     /** Приём порции звука: вызывается из потока GStreamer. */
     static GstFlowReturn onNewSample(GstAppSink *sink, gpointer userData);
@@ -57,6 +67,13 @@ private:
 
     ApiClient *m_api = nullptr;
     GstElement *m_pipeline = nullptr;
+    /** Источник звука (autoaudiosrc или подменённый NVR_TALK_SRC): по нему
+     *  видно, какое устройство записи выбрал автоопределитель. */
+    GstElement *m_source = nullptr;
+    /** Чтение шины конвейера захвата (см. BusPump). */
+    BusPump m_bus;
     QString m_cameraId;
     QString m_status;
+    /** Сколько порций звука ушло на сервер: видно в журнале при разборе. */
+    qint64 m_chunksSent = 0;
 };

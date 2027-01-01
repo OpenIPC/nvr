@@ -445,13 +445,23 @@ func audioSections(sdp string) []string {
 func (s *AudioService) StartTalk(cameraID uuid.UUID, sampleRate int, codec string) (*TalkSession, error) {
 	key := cameraID.String()
 
+	// Прежнюю сессию по этой камере закрываем и начинаем заново.
+	//
+	// Раньше живая с виду сессия переиспользовалась («уже говорим —
+	// повторный старт ничего не меняет»). Оказалось, что сессия может
+	// быть уже мёртвой, а записи об этом ещё нет: клиент пропал, ffmpeg
+	// жив, но публикация в go2rtc оборвалась по таймауту чтения. Новый
+	// разговор получал в ответ эту сессию, а каждая порция звука — 409
+	// «передача звука на камеру не запущена»: оператор говорил в пустоту.
+	//
+	// Нажатие «говорить» и означает «начни разговор заново», поэтому
+	// старую сессию закрываем безусловно.
 	s.mu.Lock()
-	if _, exists := s.talks[key]; exists {
-		existing := s.talks[key]
-		s.mu.Unlock()
-		return existing, nil // уже говорим — повторный старт ничего не меняет
-	}
+	previous := s.stopTalkLocked(key)
 	s.mu.Unlock()
+	if previous != nil {
+		previous.close()
+	}
 
 	if sampleRate <= 0 {
 		sampleRate = 8000 // G.711 работает на 8 кГц — стандарт для камер
@@ -571,21 +581,39 @@ func (s *AudioService) WriteTalk(cameraID uuid.UUID, pcm []byte) error {
 
 // StopTalk завершает передачу звука на камеру.
 func (s *AudioService) StopTalk(cameraID uuid.UUID) {
-	key := cameraID.String()
-
 	s.mu.Lock()
-	session, ok := s.talks[key]
-	delete(s.talks, key)
+	session := s.stopTalkLocked(cameraID.String())
 	s.mu.Unlock()
 
-	if !ok {
+	if session == nil {
 		return
 	}
-	// Закрываем stdin: ffmpeg корректно завершит поток и закроет публикацию.
-	_ = session.stdin.Close()
-	session.cancel()
+	session.close()
 
+	key := cameraID.String()
 	log.Info().Str("camera_id", key[:8]).Msg("передача звука на камеру остановлена")
+}
+
+// stopTalkLocked убирает сессию из таблицы и отдаёт её вызывающему.
+//
+// Мьютекс здесь уже взят вызывающим: закрывать ffmpeg под ним нельзя —
+// stdin.Close и cancel будят горутину, которой нужен тот же мьютекс.
+func (s *AudioService) stopTalkLocked(key string) *TalkSession {
+	session, ok := s.talks[key]
+	if !ok {
+		return nil
+	}
+	delete(s.talks, key)
+	return session
+}
+
+// close закрывает stdin и просит ffmpeg завершиться.
+//
+// Вынесено в метод: тот же код нужен и StopTalk, и перезапуску разговора.
+func (t *TalkSession) close() {
+	// Закрываем stdin: ffmpeg корректно завершит поток и закроет публикацию.
+	_ = t.stdin.Close()
+	t.cancel()
 }
 
 // IsTalking сообщает, идёт ли сейчас передача звука на камеру.

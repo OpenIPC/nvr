@@ -19,13 +19,40 @@ Item {
     /** Камера, которой управляем. */
     property string cameraId: ""
 
-    /** Длительность шага: больше — заметный сдвиг, меньше — точная доводка. */
+    /**
+     * Скорость поворота, доля от максимальной (0.1..1).
+     *
+     * У камер разная механика: где-то полная скорость — это заметный
+     * сдвиг, а на скоростной поворотной — половина прохода. Значение
+     * своё у каждой камеры и запоминается на рабочем месте (см. Api.ptzSpeed).
+     */
+    property real speed: 0.5
+
+    /**
+     * Длительность шага: больше — заметный сдвиг, меньше — точная доводка.
+     *
+     * Тоже своё у каждой камеры: на медленной камере короткий шаг почти
+     * не виден, на быстрой — длинный уводит картинку далеко.
+     */
     property int stepMs: 400
 
     implicitWidth: 236
-    implicitHeight: 250
+    implicitHeight: 360
 
-    /** Отправляет шаг движения и убирает прошлую ошибку. */
+    onCameraIdChanged: loadPace()
+
+    Component.onCompleted: loadPace()
+
+    /** Подтягивает сохранённые скорость и шаг этой камеры. */
+    function loadPace() {
+        if (panel.cameraId.length === 0) {
+            return
+        }
+        panel.speed = Api.ptzSpeed(panel.cameraId)
+        panel.stepMs = Api.ptzStepMs(panel.cameraId)
+    }
+
+    /** Отправляет шаг движения. Скорость применяет Api.ptzMove. */
     function step(pan, tilt, zoom) {
         Api.ptzMove(panel.cameraId, pan, tilt, zoom, panel.stepMs)
     }
@@ -125,7 +152,61 @@ Item {
                 }
             }
 
-            // Сохранённые позиции. Список приходит от камеры: у неё их может
+            // Скорость и шаг: на быстрой камере полная скорость уводит
+            // картинку за один щелчок, на медленной короткий шаг не виден.
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 6
+                rowSpacing: 2
+
+                Label {
+                    text: qsTr("Скорость")
+                    color: "#8e8e93"
+                    font.pixelSize: 11
+                }
+                Slider {
+                    id: speedSlider
+                    Layout.fillWidth: true
+                    from: 0.1
+                    to: 1.0
+                    stepSize: 0.05
+                    value: panel.speed
+                    onMoved: {
+                        panel.speed = value
+                        Api.setPtzSpeed(panel.cameraId, value)
+                    }
+                }
+
+                Label {
+                    text: qsTr("Шаг")
+                    color: "#8e8e93"
+                    font.pixelSize: 11
+                }
+                Slider {
+                    id: stepSlider
+                    Layout.fillWidth: true
+                    from: 100
+                    to: 1500
+                    stepSize: 50
+                    value: panel.stepMs
+                    onMoved: {
+                        panel.stepMs = Math.round(value)
+                        Api.setPtzStepMs(panel.cameraId, panel.stepMs)
+                    }
+                }
+
+                Label {
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    color: "#8e8e93"
+                    font.pixelSize: 10
+                    text: qsTr("скорость %1 %, шаг %2 мс")
+                          .arg(Math.round(panel.speed * 100)).arg(panel.stepMs)
+                }
+            }
+
+            // Сохранённые позиции. Список приходит от камеры: у неё может
             // и не быть, тогда поле остаётся пустым и переход недоступен.
             RowLayout {
                 Layout.fillWidth: true

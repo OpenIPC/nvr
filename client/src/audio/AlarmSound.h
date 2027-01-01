@@ -5,6 +5,8 @@
 
 #include <gst/gst.h>
 
+#include "gst/BusPump.h"
+
 /**
  * Звук тревоги.
  *
@@ -48,8 +50,13 @@ signals:
 private:
     void playBeep();
     void destroyPipeline();
+    /** Конец очередного тона: гасит конвейер и решает, будет ли второй. */
+    void handleBusMessage(GstMessage *message);
 
     GstElement *m_pipeline = nullptr;
+    /** Чтение шины: без него на Windows конец тона не приходил и второй
+     *  сигнал не звучал (см. BusPump). */
+    BusPump m_bus;
     /** Сколько сигналов ещё прозвучит (включая текущий). */
     int m_beepsLeft = 0;
     bool m_enabled = true;

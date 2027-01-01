@@ -5,6 +5,8 @@
 
 #include <gst/gst.h>
 
+#include "gst/BusPump.h"
+
 /**
  * Звук одной камеры: прослушивание.
  *
@@ -63,10 +65,22 @@ private:
      * тишину без объяснения (на стенде это и произошло). */
     void destroyPipeline();
     void setStatus(const QString &value);
-    /** То же, но вызывается из потока GStreamer (см. StreamPlayer). */
+    /**
+     * То же, но вызывается из потока GStreamer: подключение дорожки идёт
+     * из него, а менять свойства QObject оттуда нельзя — QML получил бы
+     * сигнал из чужого потока.
+     */
     void queueStatus(const QString &value);
     /** Применяет громкость к элементу конвейера. */
     void applyVolume();
+    /**
+     * Разбор сообщения шины: причина «звука нет» и снятие надписи
+     * «Подключение…», когда звук пошёл.
+     *
+     * Сообщения забирает BusPump (таймер Qt), а не gst_bus_add_watch:
+     * на Windows без этого ошибки звука не доходили до оператора вовсе.
+     */
+    void handleBusMessage(GstMessage *message);
 
     /**
      * Подключает дорожку потока к звуковой ветке.
@@ -89,8 +103,20 @@ private:
     static void onSourcePadAdded(GstElement *source, GstPad *pad, gpointer data);
 
     GstElement *m_pipeline = nullptr;
+    /** Чтение шины конвейера (см. BusPump). */
+    BusPump m_bus;
     /** Приёмник звуковой ветки: к нему подключаются дорожки из decodebin. */
     GstElement *m_convert = nullptr;
+    /**
+     * Устройство вывода (autoaudiosink или подменённое NVR_AUDIO_SINK).
+     *
+     * Держим указатель отдельно, чтобы через пару секунд после запуска
+     * записать в журнал, какой именно элемент выбрал автоопределитель
+     * (`wasapisink`, `pulsesink`, `fakesink`): по жалобе «звука нет» это
+     * первое, что нужно знать. Указатель принадлежит конвейеру — не
+     * освобождается отдельно, только обнуляется при остановке.
+     */
+    GstElement *m_sink = nullptr;
     /** Элемент volume: им применяется громкость и приглушение. */
     GstElement *m_volumeElement = nullptr;
     /**

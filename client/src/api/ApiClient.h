@@ -223,6 +223,22 @@ public:
     Q_INVOKABLE void ptzMove(const QString &cameraId, double pan, double tilt,
                              double zoom, int durationMs);
     Q_INVOKABLE void ptzStop(const QString &cameraId);
+
+    /**
+     * Скорость пульта и длительность шага — свои у каждой камеры.
+     *
+     * Камеры очень разные: где-то шаг при полной скорости — заметный
+     * сдвиг, а на скоростной поворотной это уже половина прохода, и
+     * довести камеру до нужного места было невозможно. Настройка хранится
+     * на рабочем месте, а не на сервере: это привычка оператора, а не
+     * свойство камеры.
+     */
+    Q_INVOKABLE double ptzSpeed(const QString &cameraKey) const;
+    Q_INVOKABLE int ptzStepMs(const QString &cameraKey) const;
+    /** Скорость 0.1..1 (доля от максимальной). Значение применяется к ptzMove. */
+    Q_INVOKABLE void setPtzSpeed(const QString &cameraKey, double speed);
+    /** Длительность шага, миллисекунды (0.1..1.5 с). */
+    Q_INVOKABLE void setPtzStepMs(const QString &cameraKey, int stepMs);
     /** Перечитывает список сохранённых позиций камеры. */
     Q_INVOKABLE void refreshPtzPresets(const QString &cameraId);
     /** Переход к сохранённой позиции по её метке. */
@@ -570,6 +586,8 @@ signals:
     void detectionBusyChanged();
     /** Изменились настройки авто-возврата и слежения камеры. */
     void ptzSettingsChanged();
+    /** Изменилась скорость или шаг пульта PTZ. */
+    void ptzPaceChanged();
     /** Пришла сводка по камере (или отказ). */
     void reportChanged();
     void reportBusyChanged();

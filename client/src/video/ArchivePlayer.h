@@ -11,6 +11,8 @@ typedef struct _GstAppSink GstAppSink;
 
 #include <gst/gst.h>
 
+#include "gst/BusPump.h"
+
 /**
  * Проигрыватель одной записи архива (файл mp4 на сервере).
  *
@@ -84,11 +86,6 @@ signals:
 private:
     bool buildPipeline(const QString &url);
     void setStatus(const QString &value);
-    /**
-     * То же, но вызывается из потока GStreamer: сообщение шины приходит
-     * не в главный поток, а менять свойства QObject оттуда нельзя.
-     */
-    void queueStatus(const QString &value);
     void setPlaying(bool value);
     void setPosition(qint64 ms);
     void setDuration(qint64 ms);
@@ -103,11 +100,22 @@ private:
      */
     void scheduleSoftwareFallback();
 
+    /**
+     * Разбор сообщения шины конвейера: ошибки записи и конец файла.
+     *
+     * Без конца файла окно архива не переходило бы к следующей записи —
+     * на Windows так и было, пока шину читал gst_bus_add_watch: там нет
+     * главного цикла GLib.
+     */
+    void handleBusMessage(GstMessage *message);
+
     /** Обработчик нового кадра: вызывается из потока GStreamer. */
     static GstFlowReturn onNewSample(GstAppSink *sink, gpointer userData);
     void deliverSample(GstSample *sample);
 
     GstElement *m_pipeline = nullptr;
+    /** Чтение шины конвейера (см. BusPump). */
+    BusPump m_bus;
     QString m_url;
     QString m_status;
     QString m_decoder;

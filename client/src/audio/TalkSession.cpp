@@ -7,6 +7,7 @@
 #include <QTimer>
 
 #include <gst/app/gstappsink.h>
+#include <gst/gstplugin.h>
 
 TalkSession::TalkSession(ApiClient *api, QObject *parent)
     : QObject(parent)
@@ -40,22 +41,27 @@ void TalkSession::setStatus(const QString &value)
     emit statusChanged();
 }
 
-void TalkSession::queueStatus(const QString &value)
-{
-    QMetaObject::invokeMethod(this, [this, value]() { setStatus(value); }, Qt::QueuedConnection);
-}
-
 bool TalkSession::buildPipeline()
 {
+    // Источник микрофона можно подменить переменной окружения: на стенде
+    // без звуковой карты (и в контейнере) микрофона нет вовсе, а проверить
+    // путь «захват → сервер → обратный канал камеры» надо целиком.
+    // Например, NVR_TALK_SRC=audiotestsrc даёт ровный тон.
+    QByteArray sourceName = qgetenv("NVR_TALK_SRC");
+    if (sourceName.isEmpty()) {
+        sourceName = QByteArrayLiteral("autoaudiosrc");
+    }
+
     // Формат под камеры: 8 кГц, моно, знаковый 16-битный PCM. Ресемплинг
     // и конвертацию делает GStreamer — микрофоны на стенде разные.
     const QString description = QStringLiteral(
-        "autoaudiosrc "
+        "%1 name=src "
         "! audioconvert "
         "! audioresample "
         "! audio/x-raw,format=S16LE,rate=8000,channels=1 "
         "! queue max-size-buffers=8 "
-        "! appsink name=sink emit-signals=true sync=false max-buffers=4 drop=true");
+        "! appsink name=sink emit-signals=true sync=false max-buffers=4 drop=true")
+        .arg(QString::fromLatin1(sourceName));
 
     GError *error = nullptr;
     m_pipeline = gst_parse_launch(description.toUtf8().constData(), &error);
@@ -71,6 +77,8 @@ bool TalkSession::buildPipeline()
         g_error_free(error);
     }
 
+    m_source = gst_bin_get_by_name(GST_BIN(m_pipeline), "src");
+
     GstElement *sink = gst_bin_get_by_name(GST_BIN(m_pipeline), "sink");
     if (!sink) {
         setStatus(tr("В конвейере разговора нет приёмника звука"));
@@ -79,7 +87,42 @@ bool TalkSession::buildPipeline()
     g_signal_connect(sink, "new-sample", G_CALLBACK(&TalkSession::onNewSample), this);
     gst_object_unref(sink);
 
+    // Шину читает BusPump: без него ошибка микрофона («нет устройства
+    // записи», «доступ закрыт политикой») оставалась в шине навсегда,
+    // и кнопка разговора просто молчала.
+    m_bus.watch(m_pipeline, [this](GstMessage *message) { handleBusMessage(message); });
+
     return true;
+}
+
+void TalkSession::handleBusMessage(GstMessage *message)
+{
+    if (GST_MESSAGE_TYPE(message) != GST_MESSAGE_ERROR) {
+        return;
+    }
+
+    GError *err = nullptr;
+    gchar *debug = nullptr;
+    gst_message_parse_error(message, &err, &debug);
+    QString text = err ? QString::fromUtf8(err->message) : QString();
+    if (err) {
+        g_error_free(err);
+    }
+    if (debug) {
+        g_free(debug);
+    }
+
+    qWarning("Микрофон: %s", qPrintable(text));
+    // У отказа микрофона на Windows две частые причины, и обе неочевидны:
+    // нет устройства записи и запрет доступа для обычных программ
+    // (Параметры → Конфиденциальность → Микрофон).
+    if (text.contains(QLatin1String("access"), Qt::CaseInsensitive)
+        || text.contains(QLatin1String("denied"), Qt::CaseInsensitive)
+        || text.contains(QLatin1String("permission"), Qt::CaseInsensitive)) {
+        text = tr("Хватает запрет доступа к микрофону: разрешите его "
+                  "в параметрах Windows → Конфиденциальность → Микрофон");
+    }
+    setStatus(tr("Микрофон: %1").arg(text));
 }
 
 GstFlowReturn TalkSession::onNewSample(GstAppSink *sink, gpointer userData)
@@ -121,6 +164,13 @@ void TalkSession::deliverSample(GstSample *sample)
     QMetaObject::invokeMethod(this, [this, pcm]() {
         if (m_api && !m_cameraId.isEmpty()) {
             m_api->talkSendChunk(m_cameraId, pcm);
+            // Первую порцию пишем в журнал: по ней видно, что микрофон
+            // действительно отдаёт звук, а не просто открылся.
+            if (m_chunksSent == 0) {
+                qInfo("Разговор: пошёл звук с микрофона (%d байт в первой порции)",
+                      pcm.size());
+            }
+            ++m_chunksSent;
         }
     }, Qt::QueuedConnection);
 }
@@ -156,6 +206,24 @@ void TalkSession::start(const QString &cameraId)
     // Сервер поднимает приём звука на камере. Отправлять чанки можно
     // сразу: до подтверждения сервера они просто не уходят (см. talkSendChunk).
     m_api->talkStart(cameraId);
+
+    // Устройство записи пишем в журнал: по жалобе «меня не слышно» это
+    // первое, что нужно знать — открылся микрофон вообще или нет.
+    QTimer::singleShot(3000, this, [this]() {
+        if (!m_source) {
+            return;
+        }
+        GstElement *child = GST_ELEMENT(
+            gst_child_proxy_get_child_by_index(GST_CHILD_PROXY(m_source), 0));
+        if (!child) {
+            return;
+        }
+        GstElementFactory *factory = gst_element_get_factory(child);
+        qInfo("Разговор: устройство записи %s",
+              factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : "?");
+        gst_object_unref(child);
+    });
+
     emit activeChanged();
 }
 
@@ -174,9 +242,17 @@ void TalkSession::stopCapture()
         return;
     }
 
+    // Сначала перестаём читать шину: после удаления конвейера её уже нет.
+    m_bus.reset();
+
     gst_element_set_state(m_pipeline, GST_STATE_NULL);
     gst_object_unref(m_pipeline);
     m_pipeline = nullptr;
+    m_source = nullptr;
+    if (m_chunksSent > 0) {
+        qInfo("Разговор: отправлено порций звука: %lld", static_cast<long long>(m_chunksSent));
+    }
+    m_chunksSent = 0;
     setStatus(QString());
     emit activeChanged();
 }

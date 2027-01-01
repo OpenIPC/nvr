@@ -51,11 +51,6 @@ void StreamPlayer::setStatus(const QString &value)
     emit statusChanged();
 }
 
-void StreamPlayer::queueStatus(const QString &value)
-{
-    QMetaObject::invokeMethod(this, [this, value]() { setStatus(value); }, Qt::QueuedConnection);
-}
-
 void StreamPlayer::scheduleSoftwareFallback()
 {
     // Перезапуск делается в главном потоке: конвейер собирается и
@@ -108,47 +103,50 @@ bool StreamPlayer::buildPipeline(const QString &url)
 
     // Сообщения шины разбираем, чтобы отличить «поток ещё идёт» от
     // «камера недоступна»: оператор должен видеть причину, а не тишину.
-    GstBus *bus = gst_element_get_bus(m_pipeline);
-    gst_bus_add_watch(bus, [](GstBus *, GstMessage *message, gpointer data) -> gboolean {
-        auto *self = static_cast<StreamPlayer *>(data);
-        switch (GST_MESSAGE_TYPE(message)) {
-        case GST_MESSAGE_ERROR: {
-            GError *err = nullptr;
-            gchar *debug = nullptr;
-            gst_message_parse_error(message, &err, &debug);
-            const QString text = err ? QString::fromUtf8(err->message) : QStringLiteral("ошибка потока");
-            if (err) {
-                g_error_free(err);
-            }
-            g_free(debug);
-            self->queueStatus(text);
-            // Аппаратный декодер мог не подняться (нет устройства VAAPI,
-            // драйвер видеокарты, удалённый рабочий стол). Пробуем ещё раз
-            // программным — иначе ячейка осталась бы пустой, хотя поток есть.
-            self->scheduleSoftwareFallback();
-            break;
-        }
-        case GST_MESSAGE_STATE_CHANGED: {
-            // Пишем состояние только самого конвейера, а не вложенных
-            // элементов: иначе строка состояния мигала бы на каждом шаге.
-            if (GST_MESSAGE_SRC(message) != GST_OBJECT(self->m_pipeline)) {
-                break;
-            }
-            GstState state = GST_STATE_VOID_PENDING;
-            gst_message_parse_state_changed(message, nullptr, &state, nullptr);
-            if (state == GST_STATE_PLAYING) {
-                self->queueStatus(QString());
-            }
-            break;
-        }
-        default:
-            break;
-        }
-        return TRUE;
-    }, this);
-    gst_object_unref(bus);
+    // Забирает их BusPump таймером Qt, а не gst_bus_add_watch: на Windows
+    // главный цикл GLib никто не крутит, и сообщения не приходили вовсе —
+    // «Подключение…» висело жёлтым даже на работающем потоке.
+    m_bus.watch(m_pipeline, [this](GstMessage *message) { handleBusMessage(message); });
 
     return true;
+}
+
+void StreamPlayer::handleBusMessage(GstMessage *message)
+{
+    switch (GST_MESSAGE_TYPE(message)) {
+    case GST_MESSAGE_ERROR: {
+        GError *err = nullptr;
+        gchar *debug = nullptr;
+        gst_message_parse_error(message, &err, &debug);
+        const QString text = err ? QString::fromUtf8(err->message) : QStringLiteral("ошибка потока");
+        if (err) {
+            g_error_free(err);
+        }
+        g_free(debug);
+        setStatus(text);
+        // Аппаратный декодер мог не подняться (нет устройства VAAPI,
+        // драйвер видеокарты, удалённый рабочий стол). Пробуем ещё раз
+        // программным — иначе ячейка осталась бы пустой, хотя поток есть.
+        scheduleSoftwareFallback();
+        break;
+    }
+    case GST_MESSAGE_STATE_CHANGED: {
+        // Пишем состояние только самого конвейера, а не вложенных
+        // элементов: иначе строка состояния мигала бы на каждом шаге.
+        if (GST_MESSAGE_SRC(message) != GST_OBJECT(m_pipeline)) {
+            break;
+        }
+        GstState state = GST_STATE_VOID_PENDING;
+        gst_message_parse_state_changed(message, nullptr, &state, nullptr);
+        if (state == GST_STATE_PLAYING) {
+            // Поток пошёл — надпись «Подключение…» больше не нужна.
+            setStatus(QString());
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 void StreamPlayer::start(const QString &url)
@@ -187,6 +185,9 @@ void StreamPlayer::stop()
     if (!m_pipeline) {
         return;
     }
+
+    // Сначала перестаём читать шину: после удаления конвейера её уже нет.
+    m_bus.reset();
 
     // Обязательный переход в NULL: без него декодер и сокеты остаются
     // занятыми, и после десятка переключений камеры перестают открываться.

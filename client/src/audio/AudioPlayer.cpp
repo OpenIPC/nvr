@@ -1,5 +1,7 @@
 #include "audio/AudioPlayer.h"
 
+#include <gst/gstplugin.h>
+
 #include <QDebug>
 #include <QMetaObject>
 #include <QTimer>
@@ -175,6 +177,8 @@ bool AudioPlayer::buildPipeline(const QString &url)
     // у decodebin один вход (см. onSourcePadAdded).
     m_videoSink = gst_element_factory_make("fakesink", "video");
 
+    m_sink = sink;
+
     GstElement *elements[] = {source, decoder, m_convert, resample,
                               m_volumeElement, sink, m_videoSink};
     for (GstElement *element : elements) {
@@ -195,6 +199,7 @@ bool AudioPlayer::buildPipeline(const QString &url)
             m_convert = nullptr;
             m_volumeElement = nullptr;
             m_videoSink = nullptr;
+            m_sink = nullptr;
             setStatus(tr("Звук недоступен: не хватает элементов GStreamer"));
             return false;
         }
@@ -228,45 +233,50 @@ bool AudioPlayer::buildPipeline(const QString &url)
 
     applyVolume();
 
-    GstBus *bus = gst_element_get_bus(m_pipeline);
-    gst_bus_add_watch(bus, [](GstBus *, GstMessage *message, gpointer data) -> gboolean {
-        auto *self = static_cast<AudioPlayer *>(data);
-        switch (GST_MESSAGE_TYPE(message)) {
-        case GST_MESSAGE_ERROR: {
-            GError *err = nullptr;
-            gchar *debug = nullptr;
-            gst_message_parse_error(message, &err, &debug);
-            QString text = err ? QString::fromUtf8(err->message) : QString();
-            if (err) {
-                g_error_free(err);
-            }
-            if (debug) {
-                g_free(debug);
-            }
-            // «Нет звука у камеры» — самый частый случай, и это не поломка
-            // клиента: часть камер отдаёт только видео.
-            self->queueStatus(tr("Звук не получен: %1").arg(text));
-            break;
-        }
-        case GST_MESSAGE_STATE_CHANGED: {
-            if (GST_MESSAGE_SRC(message) != GST_OBJECT(self->m_pipeline)) {
-                break;
-            }
-            GstState state = GST_STATE_VOID_PENDING;
-            gst_message_parse_state_changed(message, nullptr, &state, nullptr);
-            if (state == GST_STATE_PLAYING) {
-                self->queueStatus(QString());
-            }
-            break;
-        }
-        default:
-            break;
-        }
-        return TRUE;
-    }, this);
-    gst_object_unref(bus);
+    // Шину читает BusPump таймером Qt: без него на Windows причина
+    // «звука нет» (нет устройства вывода, микрофон закрыт политикой)
+    // оставалась бы в шине навсегда, а надпись «Подключение…» не снялась.
+    m_bus.watch(m_pipeline, [this](GstMessage *message) { handleBusMessage(message); });
 
     return true;
+}
+
+void AudioPlayer::handleBusMessage(GstMessage *message)
+{
+    switch (GST_MESSAGE_TYPE(message)) {
+    case GST_MESSAGE_ERROR: {
+        GError *err = nullptr;
+        gchar *debug = nullptr;
+        gst_message_parse_error(message, &err, &debug);
+        const QString text = err ? QString::fromUtf8(err->message) : QString();
+        if (err) {
+            g_error_free(err);
+        }
+        if (debug) {
+            g_free(debug);
+        }
+        // Пишем в журнал: без строки в нём жалоба «звука нет» осталась бы
+        // без следа — на стенде именно так и терялась причина.
+        qWarning("Звук не прозвучал: %s", qPrintable(text));
+        // «Нет звука у камеры» — самый частый случай, и это не поломка
+        // клиента: часть камер отдаёт только видео.
+        setStatus(tr("Звук не получен: %1").arg(text));
+        break;
+    }
+    case GST_MESSAGE_STATE_CHANGED: {
+        if (GST_MESSAGE_SRC(message) != GST_OBJECT(m_pipeline)) {
+            break;
+        }
+        GstState state = GST_STATE_VOID_PENDING;
+        gst_message_parse_state_changed(message, nullptr, &state, nullptr);
+        if (state == GST_STATE_PLAYING) {
+            setStatus(QString());
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 void AudioPlayer::start(const QString &url)
@@ -301,6 +311,34 @@ void AudioPlayer::start(const QString &url)
         }
     });
 
+    // Устройство вывода пишем в журнал: без этой строки на стенде не видно,
+    // куда именно пошёл звук и есть ли вообще устройство вывода.
+    QTimer::singleShot(3000, this, [this]() {
+        if (!m_sink) {
+            return;
+        }
+        GstElement *child = GST_ELEMENT(
+            gst_child_proxy_get_child_by_index(GST_CHILD_PROXY(m_sink), 0));
+        if (!child) {
+            return;
+        }
+        GstElementFactory *factory = gst_element_get_factory(child);
+        const QString name = factory
+            ? QString::fromLatin1(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)))
+            : QString();
+        qInfo("Звук камеры: устройство вывода %s", qPrintable(name));
+        gst_object_unref(child);
+
+        // Автоопределитель не нашёл устройства вывода и взял заглушку:
+        // звук «играет» в пустоту, и оператор слышит тишину, считая, что
+        // сломана программа. Говорим об этом словами (на Windows это
+        // бывает, когда звуковая карта отключена или вывод занят).
+        if (qEnvironmentVariableIsEmpty("NVR_AUDIO_SINK")
+            && name == QLatin1String("fakesink")) {
+            setStatus(tr("Нет устройства вывода звука"));
+        }
+    });
+
     emit activeChanged();
 }
 
@@ -309,6 +347,9 @@ void AudioPlayer::destroyPipeline()
     if (!m_pipeline) {
         return;
     }
+
+    // Сначала перестаём читать шину: после удаления конвейера её уже нет.
+    m_bus.reset();
 
     // Обязательно до NULL: без этого GStreamer оставляет за собой сокет
     // к камере, и следующее включение звука подключается как второй
@@ -322,6 +363,7 @@ void AudioPlayer::destroyPipeline()
     m_convert = nullptr;
     m_volumeElement = nullptr;
     m_videoSink = nullptr;
+    m_sink = nullptr;
 
     m_url.clear();
     m_audioLinked = false;

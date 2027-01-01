@@ -120,30 +120,31 @@ void AlarmSound::playBeep()
         return;
     }
 
-    GstBus *bus = gst_element_get_bus(m_pipeline);
-    gst_bus_add_watch(bus, [](GstBus *, GstMessage *message, gpointer data) -> gboolean {
-        auto *self = static_cast<AlarmSound *>(data);
-        if (GST_MESSAGE_TYPE(message) != GST_MESSAGE_EOS) {
-            return TRUE;
-        }
-        QMetaObject::invokeMethod(self, [self]() {
-            self->destroyPipeline();
-            --self->m_beepsLeft;
-            if (self->m_beepsLeft > 0) {
-                // Пауза между тонами: без неё два сигнала сливаются в один
-                // длинный гудок.
-                QTimer::singleShot(180, self, [self]() {
-                    if (self->m_beepsLeft > 0) {
-                        self->playBeep();
-                    }
-                });
-            }
-        }, Qt::QueuedConnection);
-        return TRUE;
-    }, this);
-    gst_object_unref(bus);
+    // Шину читает BusPump таймером Qt: gst_bus_add_watch на Windows не
+    // срабатывает (нет главного цикла GLib), конец тона не приходил,
+    // и двойной сигнал звучал один раз за запуск.
+    m_bus.watch(m_pipeline, [this](GstMessage *message) { handleBusMessage(message); });
 
     gst_element_set_state(m_pipeline, GST_STATE_PLAYING);
+}
+
+void AlarmSound::handleBusMessage(GstMessage *message)
+{
+    if (GST_MESSAGE_TYPE(message) != GST_MESSAGE_EOS) {
+        return;
+    }
+    destroyPipeline();
+    --m_beepsLeft;
+    qInfo("Звук тревоги: тон доигран, осталось тонов: %d", m_beepsLeft);
+    if (m_beepsLeft > 0) {
+        // Пауза между тонами: без неё два сигнала сливаются в один
+        // длинный гудок.
+        QTimer::singleShot(180, this, [this]() {
+            if (m_beepsLeft > 0) {
+                playBeep();
+            }
+        });
+    }
 }
 
 void AlarmSound::destroyPipeline()
@@ -151,6 +152,9 @@ void AlarmSound::destroyPipeline()
     if (!m_pipeline) {
         return;
     }
+
+    // Сначала перестаём читать шину: после удаления конвейера её уже нет.
+    m_bus.reset();
 
     // Обязательный переход в NULL: иначе устройство вывода остаётся
     // занятым, и следующий сигнал уже не прозвучит.

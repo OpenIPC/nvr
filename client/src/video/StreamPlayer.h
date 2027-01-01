@@ -10,6 +10,8 @@ typedef struct _GstAppSink GstAppSink;
 
 #include <gst/gst.h>
 
+#include "gst/BusPump.h"
+
 /**
  * Проигрыватель одного потока камеры.
  *
@@ -54,12 +56,15 @@ private:
     /** Собирает конвейер под конкретный адрес. */
     bool buildPipeline(const QString &url);
     void setStatus(const QString &value);
+
     /**
-     * То же, но вызывается из потока GStreamer: сообщение из шины приходит
-     * не в главный поток, а менять свойства QObject оттуда нельзя — QML
-     * получил бы сигнал из чужого потока.
+     * Разбор сообщения шины конвейера.
+     *
+     * Сообщения забирает BusPump таймером в главном потоке (gst_bus_add_watch
+     * на Windows не работает — там не крутится цикл GLib), поэтому менять
+     * свойства объекта здесь можно напрямую.
      */
-    void queueStatus(const QString &value);
+    void handleBusMessage(GstMessage *message);
 
     /** Обработчик нового кадра: вызывается из потока GStreamer. */
     static GstFlowReturn onNewSample(GstAppSink *sink, gpointer userData);
@@ -76,6 +81,8 @@ private:
     void scheduleSoftwareFallback();
 
     GstElement *m_pipeline = nullptr;
+    /** Чтение шины конвейера: см. BusPump (на Windows без него поток «висит»). */
+    BusPump m_bus;
     QString m_url;
     QString m_status;
     /** Декодер, с которым собран текущий конвейер: виден в журнале. */

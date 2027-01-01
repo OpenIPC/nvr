@@ -16,6 +16,18 @@
 
 namespace {
 
+// Настройки пульта PTZ по умолчанию.
+//
+// Половина скорости, а не полная: на скоростных поворотных камерах шаг
+// при полной скорости — это уже половина прохода, и довести камеру куда
+// нужно было невозможно. Оператор поднимает скорость до 100 %, если
+// конкретной камере этого мало.
+constexpr double kPtzSpeedDefault = 0.5;
+constexpr double kPtzSpeedMin = 0.1;
+constexpr int kPtzStepDefaultMs = 400;
+constexpr int kPtzStepMinMs = 100;
+constexpr int kPtzStepMaxMs = 1500;
+
 /** Метка подключения: короткая и уникальная в пределах рабочего места. */
 QString newConnectionId()
 {
@@ -1207,10 +1219,25 @@ void ApiClient::talkSendChunk(const QString &cameraKey, const QByteArray &pcm)
     // Чанк уходит и забывается: звук — поток, ждать ответа на каждую порцию
     // значило бы накапливать задержку.
     QNetworkReply *reply = m_net.post(request, pcm);
-    connect(reply, &QNetworkReply::finished, this, [reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
-            qWarning("Порция звука не доставлена: %s", qPrintable(reply->errorString()));
+        if (reply->error() == QNetworkReply::NoError) {
+            return;
+        }
+
+        const QJsonObject object = QJsonDocument::fromJson(reply->readAll()).object();
+        const QString message = object.value(QStringLiteral("error")).toString();
+        const QString reason = message.isEmpty() ? reply->errorString() : message;
+        qWarning("Порция звука не доставлена: %s", qPrintable(reason));
+
+        // Разговор оборвался на сервере: камера не приняла обратный канал
+        // или публикация звука упала. Молчать об этом нельзя — оператор
+        // продолжал бы говорить в пустоту, поэтому разговор закрываем,
+        // а причину показываем словами (см. FullscreenCamera).
+        if (m_talkActive) {
+            m_talkActive = false;
+            m_talkError = reason;
+            emit talkChanged();
         }
     });
 }
@@ -1412,16 +1439,67 @@ void ApiClient::ptzRequest(const QString &cameraKey, const QString &path, const 
     });
 }
 
-void ApiClient::ptzMove(const QString &cameraId, double pan, double tilt,
+double ApiClient::ptzSpeed(const QString &cameraKey) const
+{
+    QSettings settings;
+    const double value = settings
+        .value(QStringLiteral("ptz/speed/") + cameraKey, kPtzSpeedDefault)
+        .toDouble();
+    return qBound(kPtzSpeedMin, value, 1.0);
+}
+
+int ApiClient::ptzStepMs(const QString &cameraKey) const
+{
+    QSettings settings;
+    const int value = settings
+        .value(QStringLiteral("ptz/step/") + cameraKey, kPtzStepDefaultMs)
+        .toInt();
+    return qBound(kPtzStepMinMs, value, kPtzStepMaxMs);
+}
+
+void ApiClient::setPtzSpeed(const QString &cameraKey, double speed)
+{
+    if (cameraKey.isEmpty()) {
+        return;
+    }
+    const double clamped = qBound(kPtzSpeedMin, speed, 1.0);
+    QSettings settings;
+    settings.setValue(QStringLiteral("ptz/speed/") + cameraKey, clamped);
+    emit ptzPaceChanged();
+}
+
+void ApiClient::setPtzStepMs(const QString &cameraKey, int stepMs)
+{
+    if (cameraKey.isEmpty()) {
+        return;
+    }
+    const int clamped = qBound(kPtzStepMinMs, stepMs, kPtzStepMaxMs);
+    QSettings settings;
+    settings.setValue(QStringLiteral("ptz/step/") + cameraKey, clamped);
+    emit ptzPaceChanged();
+}
+
+void ApiClient::ptzMove(const QString &cameraKey, double pan, double tilt,
                         double zoom, int durationMs)
 {
+    // Скорость оператора — доля от максимальной. Множитель живёт здесь,
+    // а не в кнопках пульта: так настройка действует на любое движение,
+    // а сама камера получает те же pan/tilt/zoom, что и раньше, только
+    // меньше по модулю (сервер ограничивает их диапазоном -1..1).
+    const double speed = ptzSpeed(cameraKey);
+    pan *= speed;
+    tilt *= speed;
+    zoom *= speed;
+
     const QJsonObject body{
         {QStringLiteral("pan"), pan},
         {QStringLiteral("tilt"), tilt},
         {QStringLiteral("zoom"), zoom},
         {QStringLiteral("duration_ms"), durationMs},
     };
-    ptzRequest(cameraId, QStringLiteral("/ptz/move"),
+    qInfo("ПТЗ: шаг pan=%.2f tilt=%.2f zoom=%.2f, %d мс (скорость %d%%)",
+          pan, tilt, zoom, durationMs, qRound(speed * 100));
+    ptzRequest(cameraKey, QStringLiteral("/ptz/move"),
                QJsonDocument(body).toJson(QJsonDocument::Compact));
 }
 
