@@ -2202,7 +2202,11 @@ export default function RecordingsPage() {
                       {match.matched_name}
                     </div>
                   )}
-                  {/* Номер: по нему оператор и понимает, тот ли это кадр. */}
+                  {/* Номер: по нему оператор и понимает, тот ли это кадр.
+                      Если совпал не целиком (без региона или с ошибкой
+                      чтения), это видно рядом: одна перепутанная OCR буква
+                      делает номер чужим, и такую находку нельзя показывать
+                      наравне с точной. */}
                   {match.plate_text && (
                     <div
                       style={{
@@ -2213,6 +2217,28 @@ export default function RecordingsPage() {
                       }}
                     >
                       {match.plate_text}
+                      {match.plate_match === 'core' && (
+                        <span
+                          title={t('recordingsPage.plateMatchCoreHint')}
+                          style={{
+                            marginLeft: 4, fontFamily: 'inherit', fontWeight: 500,
+                            fontSize: 10, color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {t('recordingsPage.plateMatchCore')}
+                        </span>
+                      )}
+                      {match.plate_match === 'fuzzy' && (
+                        <span
+                          title={t('recordingsPage.plateMatchFuzzyHint')}
+                          style={{
+                            marginLeft: 4, fontFamily: 'inherit', fontWeight: 500,
+                            fontSize: 10, color: '#f59e0b',
+                          }}
+                        >
+                          {t('recordingsPage.plateMatchFuzzy')}
+                        </span>
+                      )}
                     </div>
                   )}
                   {/* Описание машины: по этим признакам и нашёлся кадр на

@@ -2818,6 +2818,10 @@ export default {
     speechKind: 'speech',
     semanticFoundByWords: 'by words',
     semanticFoundByCaption: 'by caption',
+    plateMatchCore: 'region ignored',
+    plateMatchFuzzy: 'similar plate',
+    plateMatchCoreHint: 'Plate body matched: OCR is unstable on the region code',
+    plateMatchFuzzyHint: 'The plate is similar but not exact — check the frame',
     semanticTitle: 'Found by description',
     semanticEmpty: 'No similar frames found — try another description',
     semanticUnavailable:

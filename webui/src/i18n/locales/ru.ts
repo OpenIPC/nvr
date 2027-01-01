@@ -2853,6 +2853,11 @@ export default {
     speechKind: 'речь',
     semanticFoundByWords: 'по словам',
     semanticFoundByCaption: 'по подписи',
+    /** Номер совпал не целиком: без региона или с ошибкой чтения. */
+    plateMatchCore: 'без региона',
+    plateMatchFuzzy: 'похожий номер',
+    plateMatchCoreHint: 'Совпало тело номера: код региона OCR читает неустойчиво',
+    plateMatchFuzzyHint: 'Номер похож, но не совпал целиком — сверьте с кадром',
     semanticTitle: 'Найдено по описанию',
     semanticEmpty: 'Похожих кадров не нашлось — попробуйте другое описание',
     semanticUnavailable:
