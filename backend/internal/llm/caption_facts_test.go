@@ -17,7 +17,7 @@ func TestCaptionPromptWithFacts(t *testing.T) {
 		"цвет кузова: белый",
 	}
 
-	prompt := captionPromptFor(captionModeAll, facts)
+	prompt := captionPromptFor(CaptionModeAll, facts)
 	for _, want := range facts {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("в задании нет строки %q:\n%s", want, prompt)
@@ -43,7 +43,7 @@ func TestCaptionPromptWithFacts(t *testing.T) {
 // машину там, где её нет. И номеров оно не спрашивает: режим описания
 // возвращает пустой список номеров.
 func TestCaptionPromptWithoutFacts(t *testing.T) {
-	prompt := captionPromptFor(captionModeDescribe, nil)
+	prompt := captionPromptFor(CaptionModeDescribe, nil)
 	if strings.Contains(prompt, "признаки") {
 		t.Error("в обычном задании появилось упоминание признаков")
 	}
@@ -55,14 +55,14 @@ func TestCaptionPromptWithoutFacts(t *testing.T) {
 // У модели должен быть законный способ сказать «описывать нечего»: без
 // него она описывает темноту, и такое описание попадает в журнал.
 func TestCaptionPromptHasNothingLine(t *testing.T) {
-	for _, mode := range []captionMode{captionModeAll, captionModeDescribe} {
+	for _, mode := range []CaptionMode{CaptionModeAll, CaptionModeDescribe} {
 		if !strings.Contains(captionPromptFor(mode, nil), captionNothingLine) {
 			t.Errorf("в задании режима %d нет выхода «описывать нечего»", mode)
 		}
 	}
 	// Режиму номеров этот выход не нужен: там про номер и так сказано
 	// «нечитаемый — верни пустой массив».
-	if strings.Contains(captionPromptFor(captionModePlates, nil), captionNothingLine) {
+	if strings.Contains(captionPromptFor(CaptionModePlates, nil), captionNothingLine) {
 		t.Error("режиму номеров добавлен выход про пустой кадр")
 	}
 }
@@ -77,13 +77,13 @@ func TestCaptionPromptWithSpeed(t *testing.T) {
 		"скорость автомобиля: 73 км/ч",
 		"направление проезда: вперёд",
 	}
-	prompt := captionPromptFor(captionModeAll, facts)
+	prompt := captionPromptFor(CaptionModeAll, facts)
 	if !strings.Contains(prompt, "Скорость обязательно назови") {
 		t.Fatalf("в задании нет просьбы назвать скорость:\n%s", prompt)
 	}
 	// А у обычных признаков машины такой просьбы быть не должно: там
 	// скорости нет, и модель начала бы её выдумывать.
-	plain := captionPromptFor(captionModeAll, []string{
+	plain := captionPromptFor(CaptionModeAll, []string{
 		"признаки машины, определённые по номеру:",
 		"цвет кузова: белый",
 	})

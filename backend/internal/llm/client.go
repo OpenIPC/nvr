@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nvr/backend/internal/textsearch"
 	"golang.org/x/image/draw"
 )
 
@@ -287,7 +288,11 @@ func (c *Client) CaptionImage(ctx context.Context, jpeg []byte, model string) (s
 //
 // Пустой facts означает обычную подпись — поведение не меняется.
 func (c *Client) CaptionImageFacts(ctx context.Context, jpeg []byte, model string, facts []string) (string, error) {
-	res, err := c.CaptionFrame(ctx, jpeg, model, facts)
+	mode := CaptionModeDescribe
+	if len(facts) > 0 {
+		mode = CaptionModeAll
+	}
+	res, err := c.CaptionFrame(ctx, jpeg, model, facts, mode)
 	if err != nil {
 		return "", err
 	}
@@ -299,13 +304,11 @@ func (c *Client) CaptionImageFacts(ctx context.Context, jpeg []byte, model strin
 // Описание и номера приходят одним JSON-объектом, поэтому и возвращаются
 // вместе: разбирать ответ дважды незачем, а нумерация нужна там, где
 // событие — машина.
-func (c *Client) CaptionFrame(ctx context.Context, jpeg []byte, model string, facts []string) (CaptionResult, error) {
-	// Признаки есть только у машины, поэтому и номера спрашиваем только
-	// там: на кадре с человеком или с собакой номера — выдумка.
-	mode := captionModeDescribe
-	if len(facts) > 0 {
-		mode = captionModeAll
-	}
+//
+// mode выбирает вызывающий код: номера спрашивают только там, где они бывают
+// (кадр с машиной), — на кадре с человеком или с собакой номер был бы
+// выдумкой.
+func (c *Client) CaptionFrame(ctx context.Context, jpeg []byte, model string, facts []string, mode CaptionMode) (CaptionResult, error) {
 	reply, err := c.captionRequest(ctx, jpeg, model, captionPromptFor(mode, facts))
 	if err != nil {
 		return CaptionResult{}, err
@@ -321,7 +324,7 @@ func (c *Client) CaptionFrame(ctx context.Context, jpeg []byte, model string, fa
 // модель не пишет описание вовсе (description: null) и не тратит на него
 // время — на медленной карте это половина ответа.
 func (c *Client) CaptionPlates(ctx context.Context, jpeg []byte, model string) ([]string, error) {
-	reply, err := c.captionRequest(ctx, jpeg, model, captionPromptFor(captionModePlates, nil))
+	reply, err := c.captionRequest(ctx, jpeg, model, captionPromptFor(CaptionModePlates, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -529,11 +532,16 @@ func captionDescriptionField(raw string) (string, bool) {
 
 // sanitizePlates оставляет в ответе модели только то, что похоже на номер.
 //
-// Проверка нужна из-за двух наблюдаемых выходок qwen2.5vl. Первая: на
-// просьбу «верни []» модель возвращает ["[]"] — строку, а не пустой список.
-// Вторая: на снимке впечатана карточка со временем («01.01.2027 15:40:41»),
-// и модель принимает её за номер. Настоящий номер — это буквы с цифрами и
-// ничего больше; ни скобок, ни точек, ни двоеточий в нём не бывает.
+// Проверка нужна из-за наблюдаемых выходок qwen2.5vl: на просьбу «верни []»
+// модель возвращает ["[]"] — строку, а не пустой список; время с
+// впечатанной в кадр карточки («01.01.2027 15:40:41») считает номером, а на
+// кадре машины без читаемого номера однажды выдала «A12345». Такой номер
+// хуже, чем никакого: поиск по архиву начнёт находить чужое событие.
+//
+// Оставшиеся номера приводятся к тому же виду, в каком их хранит журнал
+// (textsearch.PlateNorm): верхний регистр, кириллица-двойник → латиница,
+// без разделителей. «А 123 ВС 77» и «A123BC77» — один номер, и поиск
+// обязан находить оба написания.
 func sanitizePlates(plates []string) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -542,28 +550,34 @@ func sanitizePlates(plates []string) []string {
 		if !looksLikePlate(plate) {
 			continue
 		}
-		key := strings.ToUpper(plate)
-		if seen[key] {
+		stored := textsearch.PlateNorm(plate)
+		if stored == "" || seen[stored] {
 			continue
 		}
-		seen[key] = true
-		out = append(out, plate)
+		seen[stored] = true
+		out = append(out, stored)
 	}
 	return out
 }
 
 // looksLikePlate проверяет, что строка может быть номером.
+//
+// Букв и цифр требуем минимум по две: номер без букв («123456») или с одной
+// буквой («A12345») — это не номер, а правдоподобная выдумка модели.
+// Алфавит — только латиница и кириллица: иероглифы журнал не хранит, и
+// после нормализации от «京A12345» осталась бы половина номера.
 func looksLikePlate(plate string) bool {
 	runes := []rune(plate)
-	if len(runes) < 4 || len(runes) > 14 {
+	if len(runes) < 5 || len(runes) > 14 {
 		return false
 	}
 	var letters, digits int
 	for _, r := range runes {
 		switch {
-		case unicode.IsLetter(r):
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z',
+			r >= 'А' && r <= 'Я', r >= 'а' && r <= 'я', r == 'Ё', r == 'ё':
 			letters++
-		case unicode.IsDigit(r):
+		case r >= '0' && r <= '9':
 			digits++
 		case r == ' ' || r == '-':
 			// «А123ВС 77» — код региона через пробел.
@@ -571,8 +585,7 @@ func looksLikePlate(plate string) bool {
 			return false
 		}
 	}
-	// Номер без букв или без цифр — это не номер: «[]» и «123456» отсеиваются.
-	return letters > 0 && digits > 0
+	return letters >= 2 && digits >= 2
 }
 
 // IsEmptyCaption сообщает, что модель не нашла на кадре ничего описуемого.
@@ -658,17 +671,16 @@ const captionSubject = "кадр с камеры видеонаблюдения"
 // subjectMark — место под кадр в заданиях ниже.
 const subjectMark = "{{subject}}"
 
-// captionMode — что именно спросить у модели об одном и том же кадре.
-type captionMode int
+// CaptionMode — что именно спросить у модели об одном и том же кадре.
+type CaptionMode int
 
 const (
-	// captionModeAll — описание и номера: для кадра, где система уже знает
-	// машину.
-	captionModeAll captionMode = iota
-	// captionModeDescribe — только описание: для остальных кадров.
-	captionModeDescribe
-	// captionModePlates — только номера, без описания.
-	captionModePlates
+	// CaptionModeAll — описание и номера: для кадра, где может быть номер.
+	CaptionModeAll CaptionMode = iota
+	// CaptionModeDescribe — только описание: для остальных кадров.
+	CaptionModeDescribe
+	// CaptionModePlates — только номера, без описания.
+	CaptionModePlates
 )
 
 // captionAllPrompt — режим «всё»: описание и номера.
@@ -701,7 +713,7 @@ const captionNothingLine = `Если на кадре нечего описать
 // Проверенные признаки ставятся сразу после «кадра», до требований к
 // описанию: модель читает их раньше картинки и не успевает придумать своё
 // описание машины, которое потом пришлось бы согласовывать.
-func captionPromptFor(mode captionMode, facts []string) string {
+func captionPromptFor(mode CaptionMode, facts []string) string {
 	subject := captionSubject
 	if len(facts) > 0 {
 		subject += captionFactsBlock(facts)
@@ -709,15 +721,15 @@ func captionPromptFor(mode captionMode, facts []string) string {
 
 	var prompt string
 	switch mode {
-	case captionModePlates:
+	case CaptionModePlates:
 		prompt = captionPlatesPrompt
-	case captionModeDescribe:
+	case CaptionModeDescribe:
 		prompt = captionDescribePrompt
 	default:
 		prompt = captionAllPrompt
 	}
 	prompt = strings.Replace(prompt, subjectMark, subject, 1)
-	if mode != captionModePlates {
+	if mode != CaptionModePlates {
 		prompt += "\n" + captionNothingLine
 	}
 	return prompt

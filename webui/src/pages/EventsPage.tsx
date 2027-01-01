@@ -408,12 +408,23 @@ export default function EventsPage() {
                               его бейдж скрыт. */}
                           <TriggerBadges triggers={ev.triggers} objectClass={ev.object_class} />
                           {ev.metadata?.plate_text && (
-                            <span style={{
-                              fontFamily: 'monospace', fontWeight: 700,
-                              fontSize: 12, padding: '1px 6px', borderRadius: 4,
-                              background: 'rgba(10,132,255,0.15)',
-                              color: '#0a84ff', whiteSpace: 'nowrap',
-                            }}>
+                            <span
+                              // Номер от зрячей модели, а не от OCR: ставим
+                              // пунктирную рамку и подсказку — поиск находит
+                              // такой номер так же, но верить ему можно меньше.
+                              title={ev.metadata.plate_source === 'vlm'
+                                ? 'Номер прочитала зрячая модель по снимку — сверьте с кадром'
+                                : undefined}
+                              style={{
+                                fontFamily: 'monospace', fontWeight: 700,
+                                fontSize: 12, padding: '1px 6px', borderRadius: 4,
+                                background: 'rgba(10,132,255,0.15)',
+                                color: '#0a84ff', whiteSpace: 'nowrap',
+                                border: ev.metadata.plate_source === 'vlm'
+                                  ? '1px dashed rgba(10,132,255,0.65)'
+                                  : undefined,
+                              }}
+                            >
                               {String(ev.metadata.plate_text)}
                             </span>
                           )}

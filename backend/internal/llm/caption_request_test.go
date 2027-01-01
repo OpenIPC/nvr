@@ -45,7 +45,7 @@ func TestCaptionRequestHasSystemRoleAndImage(t *testing.T) {
 	defer server.Close()
 
 	client := New(Config{BaseURL: server.URL, Timeout: 5 * time.Second})
-	res, err := client.CaptionFrame(context.Background(), encodeTestJPEG(t, 640, 360), "vlm", nil)
+	res, err := client.CaptionFrame(context.Background(), encodeTestJPEG(t, 640, 360), "vlm", nil, CaptionModeDescribe)
 	if err != nil {
 		t.Fatalf("ошибка: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestCaptionRequestWithFactsAsksPlates(t *testing.T) {
 
 	client := New(Config{BaseURL: server.URL, Timeout: 5 * time.Second})
 	facts := []string{"признаки машины, определённые по номеру:", "цвет кузова: белый"}
-	res, err := client.CaptionFrame(context.Background(), encodeTestJPEG(t, 640, 360), "vlm", facts)
+	res, err := client.CaptionFrame(context.Background(), encodeTestJPEG(t, 640, 360), "vlm", facts, CaptionModeAll)
 	if err != nil {
 		t.Fatalf("ошибка: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestCaptionFrameEmptyDescriptionIsNotError(t *testing.T) {
 	defer server.Close()
 
 	client := New(Config{BaseURL: server.URL, Timeout: 5 * time.Second})
-	res, err := client.CaptionFrame(context.Background(), encodeTestJPEG(t, 320, 180), "vlm", nil)
+	res, err := client.CaptionFrame(context.Background(), encodeTestJPEG(t, 320, 180), "vlm", nil, CaptionModeDescribe)
 	if err != nil {
 		t.Fatalf("пустое описание вернулось ошибкой: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestCaptionFrameEmptyAnswerIsError(t *testing.T) {
 	defer server.Close()
 
 	client := New(Config{BaseURL: server.URL, Timeout: 5 * time.Second})
-	if _, err := client.CaptionFrame(context.Background(), encodeTestJPEG(t, 320, 180), "vlm", nil); err == nil {
+	if _, err := client.CaptionFrame(context.Background(), encodeTestJPEG(t, 320, 180), "vlm", nil, CaptionModeDescribe); err == nil {
 		t.Fatal("ожидалась ошибка на пустом ответе модели")
 	}
 }

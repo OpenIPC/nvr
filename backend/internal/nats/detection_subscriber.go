@@ -128,7 +128,10 @@ type CaptionSink interface {
 	// разобрать не может: марка, цвет и год машины от движка атрибутов.
 	// Передаются в промпт, чтобы подпись называла ту же машину, что лежит
 	// в признаках события; пустой список означает обычную подпись.
-	Submit(eventID uuid.UUID, cameraID string, jpeg []byte, facts []string)
+	//
+	// class — класс объекта события: по нему модель решает, спрашивать ли
+	// автомобильный номер (только на кадрах с машиной).
+	Submit(eventID uuid.UUID, cameraID string, jpeg []byte, facts []string, class string)
 }
 
 // Notifier отправляет уведомления о событиях во внешние каналы.
@@ -1040,7 +1043,7 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 		// Признаки машины идут в промпт зрячей модели: марку и год она
 		// по картинке часто не разбирает, а движок атрибутов их уже знает.
 		// Пустой список у событий без атрибутов — подпись будет обычной.
-		s.captioner.Submit(eventID, cameraID.String(), captionJPEG, domain.EventFacts(meta))
+		s.captioner.Submit(eventID, cameraID.String(), captionJPEG, domain.EventFacts(meta), ev.ObjectClass)
 	}
 
 	// Вектор события для поиска по смыслу. Ошибка здесь не должна терять

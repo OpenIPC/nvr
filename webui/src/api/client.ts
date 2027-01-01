@@ -2715,6 +2715,12 @@ export interface SemanticMatch {
   }
   /** Номер, прочитанный детектором или самой камерой. */
   plate_text?: string
+  /**
+   * Откуда номер: «vlm» — прочитала зрячая модель по снимку (у события
+   * не было номера от OCR). Уверенность такого номера ниже, и оператор
+   * должен это видеть.
+   */
+  plate_source?: string
 }
 
 export interface SemanticSearchData {
