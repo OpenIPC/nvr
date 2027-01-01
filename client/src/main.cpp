@@ -18,9 +18,11 @@
 #endif
 
 #include "api/ApiClient.h"
+#include "audio/AlarmSound.h"
 #include "audio/AudioPlayer.h"
 #include "audio/TalkSession.h"
 #include "live/LiveEvents.h"
+#include "live/TrackStream.h"
 #include "video/ArchivePlayer.h"
 #include "video/StreamPlayer.h"
 #include "video/VideoItem.h"
@@ -363,6 +365,11 @@ int main(int argc, char *argv[])
     // по долгоживущему соединению, а QML-код не умеет читать такой поток.
     LiveEvents live(&api);
     qmlRegisterSingletonInstance("Nvr", 1, 0, "Live", &live);
+
+    // Звук тревоги — один на приложение: сигнал один и тот же, сколько бы
+    // экранов ни было, а два одновременных тона сливались бы в гул.
+    AlarmSound alarm;
+    qmlRegisterSingletonInstance("Nvr", 1, 0, "Alarm", &alarm);
     // Соединение открываем сразу: если вход сохранён с прошлого запуска,
     // тревоги должны приниматься без захода в окно входа.
     live.start();
@@ -400,6 +407,9 @@ int main(int argc, char *argv[])
 
     // Проигрыватель создаётся по одному на ячейку стены.
     qmlRegisterType<StreamPlayer>("Nvr", 1, 0, "StreamPlayer");
+    // Поток живых рамок детекций: создаётся по одному на ячейку или окно,
+    // где рамки включены.
+    qmlRegisterType<TrackStream>("Nvr", 1, 0, "TrackStream");
     // Проигрыватель архива — один на окно архива: он играет файлы
     // записей, а не живые потоки.
     qmlRegisterType<ArchivePlayer>("Nvr", 1, 0, "ArchivePlayer");

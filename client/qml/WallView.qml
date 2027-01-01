@@ -116,6 +116,43 @@ Item {
         wall.alarmCameraId = event.camera_id ? event.camera_id : ""
         alarmTimer.restart()
         wall.rememberAlarm(event)
+
+        // Окно стены не в фокусе (оператор ушёл в другое окно) — карточку
+        // на стене он не увидит. Показываем отдельное окно поверх
+        // остальных; только с основного экрана, чтобы на несколько
+        // мониторов не приходило по копии.
+        var hostWindow = Window.window
+        if (wall.primary && hostWindow && !hostWindow.active) {
+            alarmPopup.open(event.camera_id || "",
+                            event.camera_name || Api.cameraName(event.camera_id || ""),
+                            wall.alarmText(event))
+        }
+
+        // Звук — последним: тревога уже показана, и даже если звуковой
+        // карты нет, карточка на стене никуда не денется.
+        Alarm.play()
+    }
+
+    /**
+     * Текст уведомления по событию: время, камера и что заметили.
+     *
+     * Тот же смысл, что в карточке тревоги, но своими словами: короткое
+     * окно не должно требовать разбирательства, что в нём написано.
+     */
+    function alarmText(event) {
+        var parts = []
+        var time = event.time ? Qt.formatTime(new Date(event.time), "hh:mm:ss")
+                              : Qt.formatTime(new Date(), "hh:mm:ss")
+        parts.push(time)
+        if (event.object_class) {
+            parts.push(event.object_class)
+        }
+        if (event.caption) {
+            parts.push(event.caption)
+        } else if (event.detail) {
+            parts.push(event.detail)
+        }
+        return parts.join(" · ")
     }
 
     /**
@@ -300,6 +337,25 @@ Item {
                     onClicked: Api.refreshCameras()
                 }
 
+                // Звук тревоги и живые рамки детекций — то, что на дежурстве
+                // чаще всего просят выключить или включить первым делом.
+                Button {
+                    text: qsTr("Звук")
+                    checkable: true
+                    checked: Alarm.enabled
+                    onClicked: Alarm.enabled = checked
+                }
+
+                Button {
+                    text: qsTr("Фигуры")
+                    checkable: true
+                    checked: Wall.showTracks
+                    onClicked: Wall.showTracks = checked
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Показывать рамки детекций в ячейках " +
+                                       "(на каждую ячейку отдельный поток)")
+                }
+
                 Button {
                     text: qsTr("Выйти")
                     onClicked: Api.logout()
@@ -377,6 +433,7 @@ Item {
                     cellIndex: index
                     cameraId: wall.cellCamera(index)
                     selected: wall.selectedCell === index
+                    showTracks: Wall.showTracks
                     // Тревога привязана к камере, а не к ячейке: раскладку
                     // могли поменять уже после события.
                     alarmed: wall.alarmCameraId.length > 0
@@ -419,6 +476,13 @@ Item {
     // разбор записи — не то, ради чего стоит держать лишний декодер.
     ArchiveWindow {
         id: archiveView
+    }
+
+    // Окно уведомления о тревоге поверх остальных окон (когда стена
+    // не в фокусе).
+    AlarmPopup {
+        id: alarmPopup
+        onOpenRequested: wall.openCamera(alarmPopup.cameraId)
     }
 
     // Действия с ячейкой по правой кнопке.

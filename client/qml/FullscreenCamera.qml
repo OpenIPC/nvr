@@ -13,6 +13,8 @@ Window {
 
     property string cameraId: ""
     property string cameraName: ""
+    /** Показывать живые рамки детекций (то, что детектор видит сейчас). */
+    property bool showTracks: true
 
     /** Время сервера для OSD; обновляется раз в секунду. */
     property string clockText: ""
@@ -155,6 +157,7 @@ Window {
         player.stop()
         audio.stop()
         Talk.stop()
+        tracks.stop()
         visibility = Window.Hidden
         cameraId = ""
         cameraName = ""
@@ -164,6 +167,7 @@ Window {
         player.stop()
         audio.stop()
         Talk.stop()
+        tracks.stop()
     }
 
     /**
@@ -179,6 +183,25 @@ Window {
 
     StreamPlayer {
         id: player
+    }
+
+    // Поток живых рамок этой камеры: пока окно открыто и рамки включены.
+    TrackStream {
+        id: tracks
+    }
+
+    readonly property string tracksUrl: {
+        var logged = Api.authenticated
+        return (viewer.showTracks && logged && viewer.cameraId.length > 0)
+                ? Api.tracksStreamUrl(viewer.cameraId) : ""
+    }
+
+    onTracksUrlChanged: {
+        if (viewer.tracksUrl.length > 0) {
+            tracks.start(viewer.tracksUrl)
+        } else {
+            tracks.stop()
+        }
     }
 
     // Адрес пересчитываем по счётчику revisions: prepareStream отвечает
@@ -234,6 +257,59 @@ Window {
                 border.width: 2
                 radius: 2
                 border.color: modelData.cls === "person" ? "#34c759" : "#0a84ff"
+            }
+        }
+
+        // Живые рамки детекций: то, что детектор видит сейчас.
+        //
+        // В полноэкранном режиме оператор смотрит одну камеру, поэтому
+        // рамки видны постоянно, пока включены: по ним проверяют, что
+        // детектор вообще замечает объекты в этой зоне.
+        Repeater {
+            model: viewer.showTracks ? tracks.boxes : []
+
+            delegate: Item {
+                readonly property var mapped: {
+                    var cellW = video.width
+                    var cellH = video.height
+                    var frameW = video.frameWidth
+                    var frameH = video.frameHeight
+                    if (!cellW || !cellH || !frameW || !frameH) {
+                        return Qt.rect(0, 0, 0, 0)
+                    }
+                    return video.normalizedRect(modelData.x, modelData.y,
+                                                modelData.w, modelData.h)
+                }
+                x: mapped.x
+                y: mapped.y
+                width: mapped.width
+                height: mapped.height
+                visible: player.active && viewer.osd.enabled && viewer.osd.show_boxes
+                         && width > 0 && height > 0
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: "transparent"
+                    border.width: 2
+                    radius: 2
+                    border.color: modelData.cls === "person" ? "#34c759"
+                                  : (modelData.cls === "plate" ? "#ff9f0a" : "#0a84ff")
+                    opacity: 0.85
+                }
+
+                Label {
+                    visible: modelData.text.length > 0
+                    text: modelData.text
+                    color: "#ffffff"
+                    font.pixelSize: 14
+                    padding: 3
+                    background: Rectangle {
+                        color: "#99000000"
+                        radius: 3
+                    }
+                    anchors.left: parent.left
+                    anchors.top: parent.bottom
+                }
             }
         }
 
@@ -324,6 +400,21 @@ Window {
             onClicked: viewer.dismiss()
         }
 
+        // Живые рамки детекций: в полноэкранном окне одна камера, поэтому
+        // поток рамок один и включает его переключатель.
+        Button {
+            id: tracksButton
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.topMargin: 56
+            anchors.margins: 16
+            width: 200
+            checkable: true
+            checked: viewer.showTracks
+            text: viewer.showTracks ? qsTr("Фигуры видны") : qsTr("Показывать фигуры")
+            onClicked: viewer.showTracks = checked
+        }
+
         // Панель звука — под кнопкой закрытия. Кнопки показываются по
         // праву, а НЕ по серверным пометкам «есть микрофон» и «включён»:
         // проверено на камере канала 1 — в её настройках стоит «звук
@@ -334,7 +425,7 @@ Window {
         Column {
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.topMargin: 64
+            anchors.topMargin: 104
             anchors.margins: 16
             spacing: 8
             width: 200

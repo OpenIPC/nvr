@@ -68,9 +68,11 @@ endif()
 qt_add_executable(nvr-wall
     src/main.cpp
     src/api/ApiClient.cpp
+    src/audio/AlarmSound.cpp
     src/audio/AudioPlayer.cpp
     src/audio/TalkSession.cpp
     src/live/LiveEvents.cpp
+    src/live/TrackStream.cpp
     src/video/ArchivePlayer.cpp
     src/video/StreamPlayer.cpp
     src/video/VideoItem.cpp

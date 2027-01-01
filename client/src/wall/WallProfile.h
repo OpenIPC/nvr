@@ -25,11 +25,22 @@ class WallProfile : public QObject
 
     /** Сколько экранов настроено. Меньше одного быть не может. */
     Q_PROPERTY(int count READ count NOTIFY screensChanged)
+    /**
+     * Показывать ли живые рамки детекций в ячейках стены.
+     *
+     * По умолчанию выключено: рамки — это отдельный поток SSE на каждую
+     * ячейку, и держать сразу шестнадцать таких соединений ради подсказки
+     * неразумно. В полноэкранном окне рамки включаются своей кнопкой.
+     */
+    Q_PROPERTY(bool showTracks READ showTracks WRITE setShowTracks NOTIFY showTracksChanged)
 
 public:
     explicit WallProfile(QObject *parent = nullptr);
 
     int count() const { return m_screens.size(); }
+
+    bool showTracks() const { return m_showTracks; }
+    void setShowTracks(bool value);
 
     /**
      * Экран по индексу.
@@ -73,12 +84,14 @@ public:
 signals:
     /** Изменился состав экранов или параметры любого из них. */
     void screensChanged();
+    void showTracksChanged();
 
 private:
     void load();
     void store();
 
     QList<WallScreen *> m_screens;
+    bool m_showTracks = false;
     /**
      * Идёт загрузка: изменения от разбора сохранённого профиля не должны
      * запускать запись — иначе файл перезаписывался бы во время чтения.

@@ -803,6 +803,15 @@ QString ApiClient::liveStreamUrl() const
     return QStringLiteral("%1/api/v1/events/stream?token=%2").arg(m_serverUrl, m_token);
 }
 
+QString ApiClient::tracksStreamUrl(const QString &cameraId) const
+{
+    if (cameraId.isEmpty() || m_serverUrl.isEmpty() || m_token.isEmpty()) {
+        return QString();
+    }
+    return QStringLiteral("%1/api/v1/cameras/%2/tracks?token=%3")
+        .arg(m_serverUrl, cameraId, m_token);
+}
+
 QVariantMap ApiClient::camera(const QString &cameraId) const
 {
     if (cameraId.isEmpty()) {

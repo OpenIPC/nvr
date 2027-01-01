@@ -116,6 +116,9 @@ void WallProfile::load()
     m_loading = true;
 
     QSettings settings;
+    // Живые рамки детекций в ячейках: по умолчанию выключены, это
+    // отдельное соединение на каждую ячейку.
+    m_showTracks = settings.value(QStringLiteral("wall/showTracks"), false).toBool();
     const QByteArray raw = settings.value(QString::fromLatin1(kScreensKey)).toByteArray();
 
     if (!raw.isEmpty()) {
@@ -213,4 +216,16 @@ QString WallProfile::snapshotDirectory()
         qWarning("Не удалось создать папку для снимков %s", qPrintable(path));
     }
     return path;
+}
+
+void WallProfile::setShowTracks(bool value)
+{
+    if (m_showTracks == value) {
+        return;
+    }
+    m_showTracks = value;
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("wall/showTracks"), value);
+    emit showTracksChanged();
 }

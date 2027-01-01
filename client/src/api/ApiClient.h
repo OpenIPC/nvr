@@ -147,7 +147,6 @@ public:
      * можно переоткрыть при обрыве.
      */
     Q_INVOKABLE QString liveStreamUrl() const;
-
     /**
      * Сведения о камере из списка (имя, адрес, поддержка PTZ).
      *
@@ -339,6 +338,13 @@ public:
     /** Читает записи и отметки одних суток. Дата — «ГГГГ-ММ-ДД». */
     Q_INVOKABLE void loadArchiveDay(const QString &cameraId, const QString &date);
     /**
+     * Адрес потока живых рамок детекций камеры.
+     *
+     * Токен — параметром запроса: поток читает готовый адрес без
+     * заголовков (см. TrackStream).
+     */
+    Q_INVOKABLE QString tracksStreamUrl(const QString &cameraId) const;
+    /**
      * Адрес файла записи для проигрывателя.
      *
      * Токен идёт параметром запроса: конвейер GStreamer берёт адрес целиком
@@ -376,7 +382,6 @@ public:
     Q_INVOKABLE void loadArchiveEvents(const QString &cameraId, qint64 fromMs, qint64 toMs);
     Q_PROPERTY(QVariantList archiveDayEvents READ archiveDayEvents NOTIFY archiveDayEventsChanged)
     QVariantList archiveDayEvents() const { return m_archiveDayEvents; }
-
 signals:
     void busyChanged();
     void authenticatedChanged();

@@ -45,6 +45,16 @@ Rectangle {
      */
     property var alarmBoxes: []
 
+    /**
+     * Показывать живые рамки детекций (переключатель стены).
+     *
+     * Рамки из событий (alarmBoxes) живут пару секунд после тревоги,
+     * а этот признак включает постоянные рамки — то, что детектор видит
+     * сейчас. На каждую ячейку — отдельный поток, поэтому по умолчанию
+     * выключено.
+     */
+    property bool showTracks: false
+
     // Сигналы названы не так, как свойство: одноимённые свойство и сигнал
     // конфликтуют — Qt берёт свойство, и вызов «selected()» перестаёт быть
     // функцией (видели эту ошибку в журнале на стенде).
@@ -59,6 +69,27 @@ Rectangle {
 
     StreamPlayer {
         id: player
+    }
+
+    // Поток живых рамок детекций этой камеры.
+    TrackStream {
+        id: tracks
+    }
+
+    /** Адрес потока рамок: пустой, когда рамки не нужны. */
+    readonly property string tracksUrl: {
+        // Зависимость от входа: после выхода токен перестаёт действовать.
+        var logged = Api.authenticated
+        return (cell.showTracks && logged && cell.cameraId.length > 0)
+                ? Api.tracksStreamUrl(cell.cameraId) : ""
+    }
+
+    onTracksUrlChanged: {
+        if (cell.tracksUrl.length > 0) {
+            tracks.start(cell.tracksUrl)
+        } else {
+            tracks.stop()
+        }
     }
 
     Component.onCompleted: {
@@ -224,7 +255,10 @@ Rectangle {
     // При закрытии окна конвейеры надо остановить: иначе процесс остаётся
     // с занятыми декодерами и сокетами — на стенде это выглядит как
     // «клиент закрыт, а камеры не отпускает».
-    Component.onDestruction: player.stop()
+    Component.onDestruction: {
+        player.stop()
+        tracks.stop()
+    }
 
     VideoItem {
         id: video
@@ -267,6 +301,59 @@ Rectangle {
             // Цвет как в веб-интерфейсе: человек и транспорт различаются
             // с одного взгляда.
             border.color: modelData.cls === "person" ? "#34c759" : "#0a84ff"
+        }
+    }
+
+    // Живые рамки детекций: то, что детектор видит сейчас.
+    //
+    // Тоньше и бледнее рамок тревоги: они не должны спорить с подсветкой
+    // события. У номеров рядом с рамкой пишется распознанный номер —
+    // именно его оператор и ищет глазами.
+    Repeater {
+        model: cell.showTracks ? tracks.boxes : []
+
+        delegate: Item {
+            readonly property var mapped: {
+                var cellW = video.width
+                var cellH = video.height
+                var frameW = video.frameWidth
+                var frameH = video.frameHeight
+                if (!cellW || !cellH || !frameW || !frameH) {
+                    return Qt.rect(0, 0, 0, 0)
+                }
+                return video.normalizedRect(modelData.x, modelData.y,
+                                            modelData.w, modelData.h)
+            }
+            x: mapped.x
+            y: mapped.y
+            width: mapped.width
+            height: mapped.height
+            visible: player.active && cell.osd.enabled && cell.osd.show_boxes
+                     && width > 0 && height > 0
+
+            Rectangle {
+                anchors.fill: parent
+                color: "transparent"
+                border.width: 1
+                radius: 2
+                border.color: modelData.cls === "person" ? "#34c759"
+                              : (modelData.cls === "plate" ? "#ff9f0a" : "#0a84ff")
+                opacity: 0.8
+            }
+
+            Label {
+                visible: modelData.text.length > 0
+                text: modelData.text
+                color: "#ffffff"
+                font.pixelSize: 11
+                padding: 2
+                background: Rectangle {
+                    color: "#99000000"
+                    radius: 2
+                }
+                anchors.left: parent.left
+                anchors.top: parent.bottom
+            }
         }
     }
 
