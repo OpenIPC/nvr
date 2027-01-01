@@ -143,7 +143,7 @@ Window {
 
     function syncCameraCombo() {
         for (var i = 0; i < Api.cameras.length; ++i) {
-            if (Api.cameras[i].id === archive.cameraId) {
+            if (Api.cameras[i].key === archive.cameraId) {
                 cameraCombo.currentIndex = i
                 return
             }
@@ -238,7 +238,8 @@ Window {
             return
         }
         var record = Api.archiveItems[index]
-        var url = Api.archiveFileUrl(record.path)
+        // Сервер — по ключу камеры: запись лежит на её сервере.
+        var url = Api.archiveFileUrl(archive.cameraId, record.path)
         if (url.length === 0) {
             return
         }
@@ -689,10 +690,14 @@ Window {
                     id: cameraCombo
                     Layout.preferredWidth: 260
                     model: Api.cameras
-                    textRole: "name"
+                    // Подпись с именем сервера: камеры двух серверов могут
+                    // называться одинаково.
+                    textRole: "title"
                     onActivated: function (index) {
                         if (index >= 0 && index < Api.cameras.length) {
-                            archive.open(Api.cameras[index].id, Api.cameras[index].name)
+                            // Ключ, а не идентификатор: у разных серверов
+                            // номера камер совпадают.
+                            archive.open(Api.cameras[index].key, Api.cameras[index].title)
                         }
                     }
                 }
@@ -950,7 +955,7 @@ Window {
                                         id: searchMouse
                                         anchors.fill: parent
                                         hoverEnabled: true
-                                        onClicked: archive.jumpTo(modelData.cameraId,
+                                        onClicked: archive.jumpTo(modelData.cameraKey,
                                                                   modelData.timeMs)
                                     }
                                 }

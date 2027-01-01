@@ -192,6 +192,83 @@ Item {
             }
         }
 
+        // Серверы: их может быть несколько, и камеры всех сразу видны на
+        // стене. Активное подключение — то, чьи планы, поиск и настройки
+        // открываются; остальные продолжают отдавать видео и тревоги.
+        Frame {
+            Layout.fillWidth: true
+            padding: 10
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 8
+
+                Label {
+                    text: qsTr("Серверы")
+                    font.bold: true
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    ComboBox {
+                        id: serverCombo
+                        Layout.preferredWidth: 320
+                        model: Api.connections
+                        textRole: "name"
+                        currentIndex: {
+                            // Держим выбор на активном подключении: список
+                            // меняется при входе и удалении сервера.
+                            var active = Api.activeConnection
+                            var list = Api.connections
+                            for (var i = 0; i < list.length; ++i) {
+                                if (list[i].id === active) {
+                                    return i
+                                }
+                            }
+                            return list.length > 0 ? 0 : -1
+                        }
+                        onActivated: function (index) {
+                            if (index >= 0 && index < Api.connections.length) {
+                                Api.activateConnection(Api.connections[index].id)
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        color: "#8a94a2"
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                        text: {
+                            var list = Api.connections
+                            if (serverCombo.currentIndex < 0
+                                    || serverCombo.currentIndex >= list.length) {
+                                return qsTr("Серверов нет")
+                            }
+                            var c = list[serverCombo.currentIndex]
+                            return (c.authenticated ? qsTr("вход выполнен") : qsTr("входа нет"))
+                                    + " · " + qsTr("камер: %1").arg(c.cameras)
+                        }
+                    }
+
+                    Button {
+                        text: qsTr("Добавить…")
+                        onClicked: {
+                            addServerPopup.open()
+                            addServerUrl.forceActiveFocus()
+                        }
+                    }
+                    Button {
+                        text: qsTr("Удалить")
+                        enabled: Api.connections.length > 0 && serverCombo.currentIndex >= 0
+                        onClicked: removeServerPopup.open()
+                    }
+                }
+            }
+        }
+
         RowLayout {
             Layout.fillWidth: true
 
@@ -215,6 +292,99 @@ Item {
             Button {
                 text: qsTr("Выйти")
                 onClicked: Api.logout()
+            }
+        }
+    }
+
+    // Добавление сервера: адрес, логин и пароль. Пароль нужен, чтобы
+    // клиент мог войти заново, когда истечёт срок токена.
+    Popup {
+        id: addServerPopup
+        x: Math.round((settings.width - width) / 2)
+        y: Math.round(settings.height * 0.25)
+        modal: true
+        padding: 16
+
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            Label {
+                text: qsTr("Добавить сервер")
+                font.bold: true
+            }
+            TextField {
+                id: addServerName
+                Layout.preferredWidth: 320
+                placeholderText: qsTr("Подпись: «Объект 2»")
+            }
+            TextField {
+                id: addServerUrl
+                Layout.preferredWidth: 320
+                placeholderText: qsTr("Адрес: 192.168.1.111:3001")
+            }
+            TextField {
+                id: addServerUser
+                Layout.preferredWidth: 320
+                placeholderText: qsTr("Логин")
+            }
+            TextField {
+                id: addServerPassword
+                Layout.preferredWidth: 320
+                placeholderText: qsTr("Пароль")
+                echoMode: TextInput.Password
+            }
+            Label {
+                Layout.preferredWidth: 320
+                wrapMode: Text.WordWrap
+                color: "#c62828"
+                visible: Api.lastError.length > 0
+                text: Api.lastError
+            }
+
+            RowLayout {
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("Отмена")
+                    onClicked: addServerPopup.close()
+                }
+                Button {
+                    text: qsTr("Войти")
+                    enabled: addServerUrl.text.trim().length > 0
+                             && addServerUser.text.length > 0
+                             && addServerPassword.text.length > 0
+                    onClicked: {
+                        Api.addConnection(addServerName.text, addServerUrl.text,
+                                          addServerUser.text, addServerPassword.text)
+                        addServerName.text = ""
+                        addServerUrl.text = ""
+                        addServerUser.text = ""
+                        addServerPassword.text = ""
+                        addServerPopup.close()
+                    }
+                }
+            }
+        }
+    }
+
+    // Удаление сервера: подтверждение, потому что вместе с ним со стены
+    // пропадают его камеры.
+    Dialog {
+        id: removeServerPopup
+        title: qsTr("Убрать сервер из списка?")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        anchors.centerIn: parent
+
+        Label {
+            text: qsTr("Камеры этого сервера исчезнут со стены. "
+                       + "Сохранённые ячейки останутся, но покажут причину.")
+        }
+
+        onAccepted: {
+            if (serverCombo.currentIndex >= 0
+                    && serverCombo.currentIndex < Api.connections.length) {
+                Api.removeConnection(Api.connections[serverCombo.currentIndex].id)
             }
         }
     }

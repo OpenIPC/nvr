@@ -2,8 +2,10 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariantMap>
 #include <QByteArray>
+#include <QHash>
 #include <QNetworkAccessManager>
 #include <QtGlobal>
 
@@ -12,24 +14,27 @@ class QNetworkReply;
 class QTimer;
 
 /**
- * Поток событий с сервера: тревоги, проходы, состояние каналов.
+ * Потоки событий с серверов: тревоги, проходы, состояние каналов.
  *
- * Транспорт — Server-Sent Events, а не WebSocket. Канал нужен
+ * Своё соединение на каждое подключение: серверы независимы, и обрыв
+ * одного не должен лишать тревог с другого. Событие приходит с полем
+ * `server` (метка подключения) и с ключом камеры в `camera_id`
+ * («подключение|камера») — по нему интерфейс и находит ячейку.
+ *
+ * Транспорт — Server-Sent Events, а не WebSocket: канал нужен
  * односторонний (сервер сообщает, клиент слушает), а SSE — это обычный
- * HTTP-ответ: его читает тот же QNetworkAccessManager, что и запросы API,
- * и в поставку не нужно добавлять отдельный модуль Qt (QtWebSockets) с
- * его библиотекой. Платой была бы двусторонность, которая тревогам
- * не нужна.
+ * HTTP-ответ, который читает тот же QNetworkAccessManager, что и запросы
+ * API, и в поставку не нужно добавлять отдельный модуль Qt.
  *
- * Соединение переоткрывается само: дежурная смена работает сутками,
- * и обрыв (перезагрузка сервера, смена адреса) не должен приводить
- * к тому, что тревоги перестают приходить до перезапуска клиента.
+ * Соединения переоткрываются сами: дежурная смена работает сутками, и
+ * обрыв (перезагрузка сервера, смена адреса) не должен приводить к тому,
+ * что тревоги перестают приходить до перезапуска клиента.
  */
 class LiveEvents : public QObject
 {
     Q_OBJECT
 
-    /** Поток открыт: по этому признаку интерфейс показывает состояние связи. */
+    /** Есть открытый поток: по этому признаку интерфейс показывает связь. */
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
     /** Причина, по которой поток не открылся (нет права, нет связи). */
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
@@ -48,6 +53,7 @@ class LiveEvents : public QObject
 
 public:
     explicit LiveEvents(ApiClient *api, QObject *parent = nullptr);
+    ~LiveEvents() override;
 
     bool connected() const { return m_connected; }
     QString lastError() const { return m_lastError; }
@@ -55,9 +61,9 @@ public:
     qint64 serverOffsetMs() const { return m_serverOffsetMs; }
     int serverTzOffsetSec() const { return m_serverTzOffsetSec; }
 
-    /** Открывает поток. Повторный вызов ничего не делает. */
+    /** Открывает потоки по всем подключениям, где есть вход. */
     Q_INVOKABLE void start();
-    /** Закрывает поток (выход из учётной записи, остановка по просьбе). */
+    /** Закрывает все потоки (выход из учётной записи, остановка). */
     Q_INVOKABLE void stop();
 
 signals:
@@ -69,35 +75,34 @@ signals:
     void serverTimeChanged();
 
 private:
+    /** Один поток: своё соединение, свой буфер разбора, свой сторож. */
+    struct Stream {
+        QString connectionId;
+        QNetworkReply *reply = nullptr;
+        QTimer *watchdog = nullptr;
+        QTimer *reconnect = nullptr;
+        QByteArray buffer;
+        QByteArray eventType;
+        QByteArray eventData;
+        /** Сервер подтвердил открытие потока (событие ready). */
+        bool ready = false;
+        /** Остановка по нашей просьбе: переподключаться не нужно. */
+        bool stopping = false;
+    };
+
+    /** Приводит потоки в соответствие со списком подключений. */
+    void syncStreams();
+    void openStream(const QString &connectionId);
+    void closeStream(const QString &connectionId, bool byRequest);
+    void updateConnected();
     void setConnected(bool value);
     void setError(const QString &message);
-    void scheduleReconnect();
-    void readAvailable();
-    void handleLine(const QByteArray &line);
-    void resetParser();
+    void readAvailable(const QString &connectionId);
+    void handleLine(const QString &connectionId, const QByteArray &line);
 
     ApiClient *m_api = nullptr;
     QNetworkAccessManager m_net;
-    QNetworkReply *m_reply = nullptr;
-    QTimer *m_reconnect = nullptr;
-    /**
-     * Сторож тишины.
-     *
-     * Сервер присылает комментарий каждые двадцать секунд, поэтому
-     * полная тишина означает оборванную связь, о которой сокет может
-     * и не сообщить (например, при обрыве через промежуточный узел).
-     * Без сторожа клиент ждал бы тревог по мёртвому соединению.
-     */
-    QTimer *m_watchdog = nullptr;
-    /** Остановка по нашей просьбе: переподключаться не нужно. */
-    bool m_stopping = false;
-
-    // Буфер незавершённой строки и накопленные поля текущего события:
-    // данные приходят кусками, и граница события может попасть в середину
-    // пакета.
-    QByteArray m_buffer;
-    QByteArray m_eventType;
-    QByteArray m_eventData;
+    QHash<QString, Stream *> m_streams;
 
     bool m_connected = false;
     QString m_lastError;

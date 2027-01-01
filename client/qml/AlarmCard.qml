@@ -94,6 +94,8 @@ Item {
     function captionText() { return card.textField("caption") }
     function snapshotUrl() { return card.textField("snapshot_url") }
     function cameraId() { return card.textField("camera_id") }
+    /** Подключение, от которого пришло событие: у него свой адрес и токен. */
+    function serverId() { return card.textField("server") }
 
     /** Тревожные события подчёркиваем красным, остальные нейтрально. */
     function isAlarm() {
@@ -190,7 +192,8 @@ Item {
                 width: parent.width
                 height: width * 9 / 16
                 visible: card.snapshotUrl().length > 0
-                source: visible ? Api.authorizedUrl(card.snapshotUrl()) : ""
+                source: visible ? Api.authorizedUrl(card.snapshotUrl(), card.serverId())
+                                : ""
                 fillMode: Image.PreserveAspectCrop
                 cache: false
             }

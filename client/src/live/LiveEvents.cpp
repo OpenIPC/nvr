@@ -19,7 +19,7 @@ namespace {
  *
  * Пять секунд: сервер может перезагружаться, и частые попытки создавали бы
  * поток лишних запросов, а редкие — заметную паузу, в которую тревоги
- * не приходят. Пять секунд незаметны для дежурного и не мешают серверу.
+ * не приходят.
  */
 constexpr int kReconnectMs = 5000;
 
@@ -43,36 +43,17 @@ LiveEvents::LiveEvents(ApiClient *api, QObject *parent)
     // смещение 0 дало бы UTC и метку на несколько часов неверную.
     m_serverTzOffsetSec = QDateTime::currentDateTime().offsetFromUtc();
 
-    m_reconnect = new QTimer(this);
-    m_reconnect->setSingleShot(true);
-    m_reconnect->setInterval(kReconnectMs);
-    connect(m_reconnect, &QTimer::timeout, this, &LiveEvents::start);
-
-    m_watchdog = new QTimer(this);
-    m_watchdog->setSingleShot(true);
-    m_watchdog->setInterval(kSilenceMs);
-    connect(m_watchdog, &QTimer::timeout, this, [this]() {
-        if (!m_reply) {
-            return;
-        }
-        qWarning("Поток событий молчит дольше минуты — переподключаюсь");
-        setError(tr("Связь с потоком событий потеряна"));
-        // Обрыв без ошибки: закрываем сами, чтобы сработал общий путь
-        // переподключения в обработчике завершения.
-        m_reply->abort();
-    });
-
     if (m_api) {
-        // Токен принадлежит учётной записи: при выходе поток закрываем,
-        // при входе — открываем заново.
-        connect(m_api, &ApiClient::authenticatedChanged, this, [this]() {
-            if (m_api->authenticated()) {
-                start();
-            } else {
-                stop();
-            }
-        });
+        // Список подключений меняется (вход, выход, удаление сервера), и
+        // потоки должны следовать за ним, а не открываться один раз.
+        connect(m_api, &ApiClient::authenticatedChanged, this, &LiveEvents::syncStreams);
+        connect(m_api, &ApiClient::connectionsChanged, this, &LiveEvents::syncStreams);
     }
+}
+
+LiveEvents::~LiveEvents()
+{
+    stop();
 }
 
 void LiveEvents::setConnected(bool value)
@@ -93,18 +74,108 @@ void LiveEvents::setError(const QString &message)
     emit lastErrorChanged();
 }
 
+void LiveEvents::updateConnected()
+{
+    bool any = false;
+    for (const Stream *s : m_streams) {
+        if (s->ready) {
+            any = true;
+            break;
+        }
+    }
+    setConnected(any);
+}
+
 void LiveEvents::start()
 {
-    if (m_reply || !m_api || !m_api->authenticated()) {
+    syncStreams();
+}
+
+void LiveEvents::stop()
+{
+    const QStringList ids = m_streams.keys();
+    for (const QString &id : ids) {
+        closeStream(id, true);
+    }
+    updateConnected();
+}
+
+void LiveEvents::syncStreams()
+{
+    if (!m_api) {
         return;
     }
 
-    const QString url = m_api->liveStreamUrl();
+    const QStringList wanted = m_api->authenticatedConnections();
+
+    // Закрываем потоки подключений, где вход пропал (выход, удаление
+    // сервера из списка).
+    const QStringList existing = m_streams.keys();
+    for (const QString &id : existing) {
+        if (!wanted.contains(id)) {
+            closeStream(id, true);
+        }
+    }
+
+    for (const QString &id : wanted) {
+        Stream *s = m_streams.value(id);
+        if (s && s->reply) {
+            continue;
+        }
+        openStream(id);
+    }
+    updateConnected();
+}
+
+void LiveEvents::openStream(const QString &connectionId)
+{
+    if (!m_api) {
+        return;
+    }
+    const QString url = m_api->liveStreamUrl(connectionId);
     if (url.isEmpty()) {
         return;
     }
 
-    m_stopping = false;
+    Stream *s = m_streams.value(connectionId);
+    if (!s) {
+        s = new Stream;
+        s->connectionId = connectionId;
+
+        s->reconnect = new QTimer(this);
+        s->reconnect->setSingleShot(true);
+        s->reconnect->setInterval(kReconnectMs);
+        connect(s->reconnect, &QTimer::timeout, this, [this, connectionId]() {
+            openStream(connectionId);
+        });
+
+        s->watchdog = new QTimer(this);
+        s->watchdog->setSingleShot(true);
+        s->watchdog->setInterval(kSilenceMs);
+        connect(s->watchdog, &QTimer::timeout, this, [this, connectionId]() {
+            Stream *st = m_streams.value(connectionId);
+            if (!st || !st->reply) {
+                return;
+            }
+            qWarning("Поток событий (%s) молчит дольше минуты — переподключаюсь",
+                     qPrintable(connectionId));
+            setError(tr("Связь с потоком событий потеряна"));
+            // Обрыв без ошибки: закрываем сами, чтобы сработал общий путь
+            // переподключения в обработчике завершения.
+            st->reply->abort();
+        });
+        m_streams.insert(connectionId, s);
+    }
+
+    if (s->reply) {
+        return;
+    }
+
+    s->stopping = false;
+    s->ready = false;
+    s->buffer.clear();
+    s->eventType.clear();
+    s->eventData.clear();
 
     QNetworkRequest request{QUrl(url)};
     request.setRawHeader("Accept", "text/event-stream");
@@ -113,32 +184,41 @@ void LiveEvents::start()
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
                          QNetworkRequest::AlwaysNetwork);
 
-    resetParser();
-    m_buffer.clear();
+    QNetworkReply *reply = m_net.get(request);
+    s->reply = reply;
 
-    m_reply = m_net.get(request);
-    connect(m_reply, &QNetworkReply::readyRead, this, &LiveEvents::readAvailable);
-    connect(m_reply, &QNetworkReply::finished, this, [this]() {
+    connect(reply, &QNetworkReply::readyRead, this, [this, connectionId]() {
+        readAvailable(connectionId);
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, connectionId, reply]() {
         // Дочитываем остаток: последняя строка могла прийти вместе
         // с закрытием соединения.
-        readAvailable();
+        readAvailable(connectionId);
 
-        const int status = m_reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QNetworkReply::NetworkError error = m_reply->error();
-        const QString errorText = m_reply->errorString();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QNetworkReply::NetworkError error = reply->error();
+        const QString errorText = reply->errorString();
+        reply->deleteLater();
 
-        m_reply->deleteLater();
-        m_reply = nullptr;
-        m_watchdog->stop();
-        setConnected(false);
+        Stream *st = m_streams.value(connectionId);
+        if (!st) {
+            return;
+        }
+        if (st->reply == reply) {
+            st->reply = nullptr;
+        }
+        st->ready = false;
+        if (st->watchdog) {
+            st->watchdog->stop();
+        }
+        updateConnected();
 
-        if (m_stopping) {
+        if (st->stopping) {
             return;
         }
 
         // Отказ по правам повторять бессмысленно: пока право не выдадут,
-        // поток будет отклоняться. Об этом честно пишем в состояние —
-        // оператор поймёт, почему тревог нет.
+        // поток будет отклоняться.
         if (status == 403) {
             setError(tr("Нет права на события: тревоги недоступны"));
             return;
@@ -152,75 +232,92 @@ void LiveEvents::start()
             qWarning("Поток событий прерван: %s", qPrintable(errorText));
             setError(errorText);
         }
-        scheduleReconnect();
+        if (st->reconnect) {
+            st->reconnect->start();
+        }
     });
 
     // Сторож запускаем сразу: молчание считается и до первого события,
     // иначе подключение к недоступному серверу висело бы без сообщений.
-    m_watchdog->start();
+    s->watchdog->start();
+    updateConnected();
 }
 
-void LiveEvents::stop()
+void LiveEvents::closeStream(const QString &connectionId, bool byRequest)
 {
-    m_stopping = true;
-    m_reconnect->stop();
-    m_watchdog->stop();
-
-    if (m_reply) {
-        // abort вызовет обработчик завершения, где поток и закроется.
-        m_reply->abort();
+    Stream *s = m_streams.take(connectionId);
+    if (!s) {
+        return;
     }
-    setConnected(false);
-}
-
-void LiveEvents::scheduleReconnect()
-{
-    if (!m_stopping && m_api && m_api->authenticated()) {
-        m_reconnect->start();
+    s->stopping = byRequest;
+    if (s->reconnect) {
+        s->reconnect->stop();
     }
+    if (s->watchdog) {
+        s->watchdog->stop();
+    }
+    if (s->reply) {
+        // abort вызовет обработчик завершения, а он ищет поток в списке —
+        // поток уже вынут, поэтому просто закрываем соединение здесь.
+        QNetworkReply *reply = s->reply;
+        s->reply = nullptr;
+        reply->abort();
+        reply->deleteLater();
+    }
+    if (s->reconnect) {
+        s->reconnect->deleteLater();
+    }
+    if (s->watchdog) {
+        s->watchdog->deleteLater();
+    }
+    delete s;
 }
 
-void LiveEvents::resetParser()
+void LiveEvents::readAvailable(const QString &connectionId)
 {
-    m_eventType.clear();
-    m_eventData.clear();
-}
-
-void LiveEvents::readAvailable()
-{
-    if (!m_reply) {
+    Stream *s = m_streams.value(connectionId);
+    if (!s || !s->reply || !s->reply->isOpen()) {
         return;
     }
 
-    m_watchdog->start();
-    m_buffer += m_reply->readAll();
+    if (s->watchdog) {
+        s->watchdog->start();
+    }
+    s->buffer += s->reply->readAll();
 
     int newline = -1;
-    while ((newline = m_buffer.indexOf('\n')) >= 0) {
-        QByteArray line = m_buffer.left(newline);
-        m_buffer.remove(0, newline + 1);
+    while ((newline = s->buffer.indexOf('\n')) >= 0) {
+        QByteArray line = s->buffer.left(newline);
+        s->buffer.remove(0, newline + 1);
         // Разделителем строк в SSE может быть и CRLF: сервер или прокси
         // вправе так сделать, и лишний \r сломал бы сравнение полей.
         if (line.endsWith('\r')) {
             line.chop(1);
         }
-        handleLine(line);
+        handleLine(connectionId, line);
     }
 }
 
-void LiveEvents::handleLine(const QByteArray &line)
+void LiveEvents::handleLine(const QString &connectionId, const QByteArray &line)
 {
+    Stream *s = m_streams.value(connectionId);
+    if (!s) {
+        return;
+    }
+
     // Пустая строка — конец события. Поля собираются до неё, потому что
     // данные могут прийти несколькими строками `data:`.
     if (line.isEmpty()) {
-        const QByteArray type = m_eventType;
-        const QByteArray data = m_eventData;
-        resetParser();
+        const QByteArray type = s->eventType;
+        const QByteArray data = s->eventData;
+        s->eventType.clear();
+        s->eventData.clear();
 
         if (type == "ready") {
             // Сервер подтвердил открытие потока — именно здесь связь
             // считается установленной, а не в момент запроса.
-            setConnected(true);
+            s->ready = true;
+            updateConnected();
             setError(QString());
             return;
         }
@@ -237,6 +334,15 @@ void LiveEvents::handleLine(const QByteArray &line)
         QVariantMap event = doc.object().toVariantMap();
         if (!type.isEmpty()) {
             event.insert(QStringLiteral("type"), QString::fromUtf8(type));
+        }
+
+        // Подключение и ключ камеры: у двух серверов одинаковые номера
+        // камер не редкость, и по одному идентификатору ячейку не найти.
+        event.insert(QStringLiteral("server"), connectionId);
+        const QString cameraId = event.value(QStringLiteral("camera_id")).toString();
+        if (!cameraId.isEmpty()) {
+            event.insert(QStringLiteral("camera_id"),
+                         connectionId + QLatin1Char('|') + cameraId);
         }
 
         // Время события пришло от сервера. Разница с локальными часами —
@@ -285,11 +391,11 @@ void LiveEvents::handleLine(const QByteArray &line)
     }
 
     if (field == "event") {
-        m_eventType = value;
+        s->eventType = value;
     } else if (field == "data") {
-        if (!m_eventData.isEmpty()) {
-            m_eventData += '\n';
+        if (!s->eventData.isEmpty()) {
+            s->eventData += '\n';
         }
-        m_eventData += value;
+        s->eventData += value;
     }
 }

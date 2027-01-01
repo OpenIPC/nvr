@@ -384,12 +384,17 @@ Item {
 
                     delegate: ItemDelegate {
                         width: ListView.view.width
-                        text: modelData.name && modelData.name.length > 0
-                              ? modelData.name
+                        // Подпись с именем сервера приходит готовая (см.
+                        // ApiClient::rebuildCameras): при двух серверах две
+                        // камеры «Вход» иначе не различить.
+                        text: modelData.title && modelData.title.length > 0
+                              ? modelData.title
                               : modelData.ip
                         onClicked: {
                             if (wall.screen) {
-                                wall.screen.assign(wall.selectedCell, modelData.id)
+                                // Ключ камеры, а не голый идентификатор:
+                                // у разных серверов номера камер совпадают.
+                                wall.screen.assign(wall.selectedCell, modelData.key)
                             }
                         }
                     }

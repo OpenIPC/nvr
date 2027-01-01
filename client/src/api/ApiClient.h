@@ -12,11 +12,23 @@
 class QNetworkReply;
 
 /**
- * Связь с сервером NVR.
+ * Связь с серверами NVR.
  *
- * Клиент входит по логину и паролю, получает JWT и список прав, а дальше
- * запрашивает то, что ему разрешено. Права проверяет сервер: клиент лишь
- * прячет недоступное, чтобы оператор не нажимал кнопки впустую.
+ * Клиент работает с несколькими серверами сразу: у каждого свой адрес,
+ * своя учётная запись и свой токен. Это нужно дежурному, у которого камеры
+ * двух объектов должны стоять на одной стене.
+ *
+ * Камера адресуется ключом «<подключение>|<камера>», а не голым
+ * идентификатором: у серверов, развёрнутых из одного шаблона, номера камер
+ * совпадают, и голый идентификатор указывал бы на чужую камеру. Раскладки,
+ * сохранённые прежней версией (там голый идентификатор), продолжают
+ * работать: он относится к активному подключению.
+ *
+ * «Активное» подключение — то, чьи настройки, планы и поиск сейчас на
+ * экране; оператор переключает его в списке серверов.
+ *
+ * Права проверяет сервер: клиент лишь прячет недоступное, чтобы оператор
+ * не нажимал кнопки впустую.
  */
 class ApiClient : public QObject
 {
@@ -24,15 +36,27 @@ class ApiClient : public QObject
 
     /** Идёт запрос — интерфейс на это время блокирует кнопки. */
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
-    /** Вход выполнен: показываем стену, а не окно входа. */
+    /** Есть вход хотя бы на один сервер: показываем стену, а не вход. */
     Q_PROPERTY(bool authenticated READ authenticated NOTIFY authenticatedChanged)
     Q_PROPERTY(QString userName READ userName NOTIFY userChanged)
+    /** Логин активного подключения, сохранённый на этом рабочем месте. */
     Q_PROPERTY(QString savedLogin READ savedLogin NOTIFY userChanged)
+    /** Камеры всех подключений: с ключами и именем своего сервера. */
     Q_PROPERTY(QVariantList cameras READ cameras NOTIFY camerasChanged)
     /** Последнее сообщение об ошибке — показывается в окне входа. */
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
-    /** Состояние связи с сервером для строки состояния стены. */
+    /** Адрес активного сервера. */
     Q_PROPERTY(QString serverUrl READ serverUrl NOTIFY serverChanged)
+
+    /**
+     * Сохранённые подключения: { id, name, url, user, authenticated, cameras }.
+     *
+     * Пароль наружу не отдаётся: интерфейсу он не нужен, а показывать его
+     * в списке серверов было бы лишним.
+     */
+    Q_PROPERTY(QVariantList connections READ connections NOTIFY connectionsChanged)
+    /** Активное подключение: чьи планы, поиск и настройки на экране. */
+    Q_PROPERTY(QString activeConnection READ activeConnection NOTIFY connectionsChanged)
 
     /**
      * Планы помещений: схемы этажей с расстановкой устройств.
@@ -76,19 +100,15 @@ public:
     explicit ApiClient(QObject *parent = nullptr);
 
     bool busy() const { return m_busy; }
-    bool authenticated() const { return !m_token.isEmpty(); }
-    QString userName() const { return m_userName; }
-    /**
-     * Логин, сохранённый на этом рабочем месте.
-     *
-     * Подставляется в форму входа: после истечения сессии оператору
-     * достаточно ввести пароль, а сервер удалять и добавлять заново не
-     * нужно.
-     */
-    QString savedLogin() const { return m_login; }
+    bool authenticated() const;
+    QString userName() const;
+    QString savedLogin() const;
     QVariantList cameras() const { return m_cameras; }
     QString lastError() const { return m_lastError; }
-    QString serverUrl() const { return m_serverUrl; }
+    QString serverUrl() const;
+
+    QVariantList connections() const;
+    QString activeConnection() const { return m_activeId; }
 
     QVariantList plans() const { return m_plans; }
     QString currentPlanId() const { return m_currentPlanId; }
@@ -98,13 +118,44 @@ public:
     bool planBusy() const { return m_planBusy; }
     QString planError() const { return m_planError; }
 
-    /** Вход: адрес сервера можно вводить с портом или без него. */
+    /**
+     * Вход: адрес сервера можно вводить с портом или без него.
+     *
+     * Если такой сервер уже есть в списке подключений, вход идёт в него,
+     * иначе подключение добавляется. Так «войти на второй сервер» не
+     * требует отдельной формы.
+     */
     Q_INVOKABLE void login(const QString &server, const QString &user, const QString &password);
+
+    /**
+     * Добавляет сервер в список и входит на него, не трогая остальные.
+     *
+     * Нужно, когда один сервер уже работает: выход из всех подключений
+     * ради второго закрыл бы стену.
+     */
+    Q_INVOKABLE void addConnection(const QString &name, const QString &server,
+                                   const QString &user, const QString &password);
+    /** Делает подключение активным (его планы, поиск, настройки). */
+    Q_INVOKABLE void activateConnection(const QString &id);
+    /**
+     * Подключения, по которым есть вход: для каждого открывается свой
+     * поток событий (см. LiveEvents).
+     */
+    Q_INVOKABLE QStringList authenticatedConnections() const;
+    /** Убирает подключение из списка: его камеры пропадают со стены. */
+    Q_INVOKABLE void removeConnection(const QString &id);
+    /** Выход из активного подключения; остальные продолжают работать. */
     Q_INVOKABLE void logout();
     Q_INVOKABLE void refreshCameras();
 
-    /** Есть ли у вошедшего право. Пустой список прав — администратор. */
-    Q_INVOKABLE bool can(const QString &permission) const;
+    /**
+     * Есть ли право у учётной записи.
+     *
+     * Пустой список прав — администратор. Если передан ключ камеры,
+     * право проверяется у того сервера, которому она принадлежит:
+     * на двух серверах права у одного человека разные.
+     */
+    Q_INVOKABLE bool can(const QString &permission, const QString &cameraKey = QString()) const;
 
     /**
      * Адрес потока для проигрывания.
@@ -117,47 +168,42 @@ public:
      * Учётные данные внешнего RTSP подставляет сам клиент: прокси на 9784
      * спрашивает пароль у всех, кто пришёл не с localhost.
      */
-    Q_INVOKABLE QString streamUrl(const QString &cameraId, bool subStream) const;
+    Q_INVOKABLE QString streamUrl(const QString &cameraKey, bool subStream) const;
 
     /** Снимок кадра: показывается в ячейке, пока нет потока. */
-    Q_INVOKABLE QString snapshotUrl(const QString &cameraId) const;
+    Q_INVOKABLE QString snapshotUrl(const QString &cameraKey) const;
 
     /**
-     * Токен доступа.
+     * Токен доступа активного подключения.
      *
-     * Нужен там, где запрос делает не код с заголовками, а готовый адрес:
-     * поток событий и картинки (снимок события) берут токен в строке
-     * запроса. Сам токен наружу не показывается — это значение настроек.
+     * Нужен там, где запрос делает не код с заголовками, а готовый адрес.
      */
-    Q_INVOKABLE QString accessToken() const { return m_token; }
+    Q_INVOKABLE QString accessToken() const;
 
     /**
      * Дополняет путь к API токеном в строке запроса.
      *
      * Путь приходит от сервера в событии (`snapshot_url`) и уже начинается
      * с «/api/v1», поэтому адрес склеивается из адреса сервера и пути.
+     * Второй параметр — подключение, от которого пришло событие: у двух
+     * серверов разные и адреса, и токены.
      */
-    Q_INVOKABLE QString authorizedUrl(const QString &path) const;
+    Q_INVOKABLE QString authorizedUrl(const QString &path,
+                                      const QString &connectionId = QString()) const;
 
     /**
-     * Адрес потока событий.
+     * Адрес потока событий подключения.
      *
      * Поток открывается долгоживущим запросом, поэтому токен идёт
      * параметром: так адрес остаётся обычной строкой, а соединение
      * можно переоткрыть при обрыве.
      */
-    Q_INVOKABLE QString liveStreamUrl() const;
-    /**
-     * Сведения о камере из списка (имя, адрес, поддержка PTZ).
-     *
-     * Пустая карта означает, что камеры нет в списке: например, её
-     * удалили, пока клиент работал.
-     */
-    Q_INVOKABLE QVariantMap camera(const QString &cameraId) const;
+    Q_INVOKABLE QString liveStreamUrl(const QString &connectionId = QString()) const;
+    Q_INVOKABLE QVariantMap camera(const QString &cameraKey) const;
     /** Поддерживает ли камера поворот: по этому признаку показываем пульт. */
-    Q_INVOKABLE bool cameraPtz(const QString &cameraId) const;
+    Q_INVOKABLE bool cameraPtz(const QString &cameraKey) const;
     /** Имя камеры для заголовков окон; пусто, если камеры нет. */
-    Q_INVOKABLE QString cameraName(const QString &cameraId) const;
+    Q_INVOKABLE QString cameraName(const QString &cameraKey) const;
 
     /** Сохранённые позиции выбранной камеры. */
     Q_PROPERTY(QVariantList ptzPresets READ ptzPresets NOTIFY ptzChanged)
@@ -280,8 +326,8 @@ public:
     /** Адрес медиасервера и учётные данные внешнего RTSP. */
     Q_INVOKABLE void setMediaServer(const QString &host, int rtspPort,
                                     const QString &user, const QString &password);
-    Q_INVOKABLE QString mediaServerHost() const { return m_mediaHost; }
-    Q_INVOKABLE int mediaServerPort() const { return m_mediaPort; }
+    Q_INVOKABLE QString mediaServerHost() const;
+    Q_INVOKABLE int mediaServerPort() const;
 
     /**
      * Архив: какие сутки месяца вообще есть у камеры.
@@ -348,9 +394,10 @@ public:
      * Адрес файла записи для проигрывателя.
      *
      * Токен идёт параметром запроса: конвейер GStreamer берёт адрес целиком
-     * и заголовков не добавляет.
+     * и заголовков не добавляет. Сервер — по ключу камеры: запись лежит
+     * на том сервере, чья это камера.
      */
-    Q_INVOKABLE QString archiveFileUrl(const QString &filePath) const;
+    Q_INVOKABLE QString archiveFileUrl(const QString &cameraKey, const QString &filePath) const;
 
     /**
      * Поиск по архиву: описание кадра, номер или имя.
@@ -397,6 +444,8 @@ signals:
     void ptzChanged();
     void cameraAudioChanged();
     void talkChanged();
+    /** Изменился список подключений или активное подключение. */
+    void connectionsChanged();
     /** Изменился календарь архива за месяц. */
     void archiveDaysChanged();
     /** Изменились записи и отметки выбранных суток. */
@@ -409,55 +458,118 @@ signals:
     void archiveDayEventsChanged();
 
 private:
+    /**
+     * Одно подключение к серверу: адрес, учётная запись, токен и всё, что
+     * к нему относится.
+     *
+     * Структурой, а не набором полей класса: состояния у серверов
+     * независимые — свой токен, свои права, свой список камер и свои
+     * адреса потоков.
+     */
+    struct Connection {
+        QString id;
+        /** Подпись, которую задал оператор. Пусто — показываем адрес. */
+        QString name;
+        QString url;      // без завершающего слэша
+        QString user;
+        QString password; // открытым текстом (см. saveCredentials)
+        QString token;
+        QStringList permissions;
+        QVariantList cameras;                 // как пришло с сервера, без ключей
+        QHash<QString, QString> mainUrls;     // камера → адрес основного потока
+        QHash<QString, QString> subUrls;
+        QHash<QString, QString> cameraErrors;
+        QString mediaHost;
+        int mediaPort = 9784;
+        QString mediaUser;
+        QString mediaPassword;
+
+        bool authenticated() const { return !token.isEmpty(); }
+        /**
+         * Подпись для списка: имя, а если его не задали — адрес без схемы.
+         *
+         * «http://» в списке камер только мешает: адрес и так узнаётся по
+         * хосту и порту.
+         */
+        QString title() const
+        {
+            if (!name.isEmpty()) {
+                return name;
+            }
+            QString plain = url;
+            plain.remove(QStringLiteral("http://"));
+            plain.remove(QStringLiteral("https://"));
+            return plain;
+        }
+    };
+
     void setBusy(bool value);
     void setError(const QString &message);
+
+    Connection *connection(const QString &id);
+    const Connection *connection(const QString &id) const;
+    Connection &active();
+    const Connection &active() const;
+    /** Подключение по ключу камеры; пустой ключ — активное. */
+    Connection *connectionOfKey(const QString &cameraKey);
+    const Connection *connectionOfKey(const QString &cameraKey) const;
+    /** Идентификатор камеры из ключа «подключение|камера». */
+    static QString cameraOfKey(const QString &cameraKey);
+    /** Идентификатор подключения из ключа. */
+    QString connectionIdOfKey(const QString &cameraKey) const;
+    static QString makeKey(const QString &connectionId, const QString &cameraId);
+
     void loadProfile();
-    void loadCameras();
+    void loadConnections();
+    void storeConnections();
     /**
-     * Входит автоматически, если сохранённый токен истёк или его нет.
+     * Поднимает вход по сохранённым данным всех подключений.
+     *
+     * Токен живёт сутки: где он ещё годен — сразу читаем камеры, где
+     * просрочен, но есть логин с паролем — входим заново. Оператор не
+     * должен видеть форму входа из-за истёкшего срока.
+     */
+    void restoreSession();
+    /** Пересобирает объединённый список камер с ключами. */
+    void rebuildCameras();
+    void loadCamerasFor(const QString &connectionId);
+    void refreshPermissionsFor(const QString &connectionId);
+    /**
+     * Вход в подключение — по введённым или сохранённым данным.
      *
      * Токен живёт сутки, а обновить его на сервере нечем (эндпоинта
      * refresh нет), поэтому без входа сохранёнными данными оператору
-     * пришлось бы удалять сервер и добавлять его заново.
+     * пришлось бы заводить сервер заново.
      */
-    void restoreSession();
-    /** Сохраняет логин и пароль для автоматического входа. */
-    void saveCredentials(const QString &user, const QString &password);
+    void startLogin(const QString &connectionId, const QString &user, const QString &password);
+    /** Заводит подключение и возвращает его идентификатор. */
+    QString addConnectionEntry(const QString &name, const QString &server,
+                               const QString &user, const QString &password);
     /** Повторный вход сохранёнными данными — после отказа 401. */
-    void reauthenticate();
+    void reauthenticate(const QString &connectionId);
     /** Проверяет срок действия токена по полю exp (без проверки подписи). */
     static bool tokenExpired(const QString &token);
     void setPlanBusy(bool value);
     void setPtzBusy(bool value);
     void setPtzError(const QString &message);
     /** Отправляет запрос к PTZ и разбирает ответ единообразно. */
-    void ptzRequest(const QString &cameraId, const QString &path, const QByteArray &body);
-    void handleReply(QNetworkReply *reply, const std::function<void(const QJsonDocument &)> &done);
+    void ptzRequest(const QString &cameraKey, const QString &path, const QByteArray &body);
+    void handleReply(QNetworkReply *reply, const std::function<void(const QJsonDocument &)> &done,
+                     const QString &connectionId);
+
     QNetworkAccessManager m_net;
-    QString m_serverUrl;      // без завершающего слэша, например http://192.168.1.111:3000
-    QString m_token;
-    QString m_userName;
-    // Логин и пароль для автоматического входа. Хранятся в настройках
-    // открытым текстом: без них нечем войти заново, когда истечёт токен
-    // (см. saveCredentials).
-    QString m_login;
-    QString m_password;
-    // Признак уже идущего повторного входа: без него каждый запрос,
-    // получивший 401, запускал бы свой вход и они бы размножились.
-    bool m_reauthInFlight = false;
+    QList<Connection> m_connections;
+    QString m_activeId;
+    /** Объединённый список камер всех подключений (с ключами). */
     QVariantList m_cameras;
-    QStringList m_permissions;
+
     QString m_lastError;
-    QString m_mediaHost;
-    int m_mediaPort = 9784;   // порт RTSP-прокси сервера
-    QString m_mediaUser;
-    QString m_mediaPassword;
     bool m_busy = false;
 
-    // Готовые адреса потоков: идентификатор камеры → адрес. Заполняются по
-    // ответу сервера, чтобы не спрашивать его на каждую отрисовку ячейки.
-    QHash<QString, QString> m_mainUrls;
-    QHash<QString, QString> m_subUrls;
+    // Признак уже идущего повторного входа по подключению: без него каждый
+    // запрос с 401 запускал бы свой вход, и они бы размножились.
+    QHash<QString, bool> m_reloginInFlight;
+
     int m_streamsRevision = 0;
 
     QVariantList m_plans;
@@ -495,6 +607,4 @@ private:
     int m_archiveSearchTotal = 0;
     QString m_archiveSearchError;
     QVariantList m_archiveDayEvents;
-    // Тексты отказов по камерам: идентификатор → причина.
-    QHash<QString, QString> m_cameraErrors;
 };

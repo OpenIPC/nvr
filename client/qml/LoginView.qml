@@ -20,6 +20,25 @@ Item {
             font.bold: true
         }
 
+        // Сохранённые серверы: их может быть несколько, и вход на второй
+        // сервер не должен требовать удаления первого. Список показывает,
+        // какие уже заведены; новый адрес просто вводится в поле ниже.
+        ComboBox {
+            id: savedServers
+            Layout.fillWidth: true
+            visible: Api.connections.length > 0
+            model: Api.connections
+            textRole: "name"
+            onActivated: function (index) {
+                if (index >= 0 && index < Api.connections.length) {
+                    server.text = Api.connections[index].url
+                    user.text = Api.connections[index].user
+                    password.text = ""
+                    password.forceActiveFocus()
+                }
+            }
+        }
+
         TextField {
             id: server
             Layout.fillWidth: true
@@ -69,6 +88,16 @@ Item {
             text: qsTr("Видео идёт через медиасервер: %1:%2. Порт меняется в настройках клиента.")
                 .arg(Api.mediaServerHost())
                 .arg(Api.mediaServerPort())
+        }
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            font.pixelSize: 12
+            color: "#666"
+            text: qsTr("Серверов может быть несколько: войдите на другой адрес — "
+                       + "он добавится в список, а камеры обоих серверов окажутся "
+                       + "на одной стене.")
         }
     }
 }

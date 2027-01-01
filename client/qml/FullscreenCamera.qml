@@ -179,7 +179,7 @@ Window {
      */
     readonly property bool canControlPtz: viewer.cameraId.length > 0
                                           && Api.cameraPtz(viewer.cameraId)
-                                          && Api.can("ptz.control")
+                                          && Api.can("ptz.control", viewer.cameraId)
 
     StreamPlayer {
         id: player
@@ -432,7 +432,7 @@ Window {
 
             Button {
                 width: parent.width
-                visible: Api.can("audio.listen")
+                visible: Api.can("audio.listen", viewer.cameraId)
                 checkable: true
                 checked: audio.active
                 text: audio.active ? qsTr("Звук включён") : qsTr("Включить звук")
@@ -449,7 +449,7 @@ Window {
 
             Slider {
                 width: parent.width
-                visible: Api.can("audio.listen")
+                visible: Api.can("audio.listen", viewer.cameraId)
                 from: 0
                 to: 1
                 value: audio.volume
@@ -461,7 +461,7 @@ Window {
             // что происходит в диспетчерской.
             Button {
                 width: parent.width
-                visible: Api.can("audio.talk")
+                visible: Api.can("audio.talk", viewer.cameraId)
                 text: Talk.active ? qsTr("Говорить… (отпустить — стоп)") : qsTr("Удерживать для разговора")
                 onPressed: Talk.start(viewer.cameraId)
                 onReleased: Talk.stop()
