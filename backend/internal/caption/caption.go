@@ -285,7 +285,7 @@ func (c *Client) worker() {
 		// и одно зависшее задание не должно останавливать очередь.
 		started := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), captionTimeout)
-		text, err := c.llm.CaptionImageFacts(ctx, item.jpeg, c.model, item.facts)
+		res, err := c.llm.CaptionFrame(ctx, item.jpeg, c.model, item.facts)
 		cancel()
 		if err != nil {
 			// Модель недоступна, занята или вернула ошибку — событие
@@ -306,7 +306,16 @@ func (c *Client) worker() {
 		}
 		c.failures.Store(0)
 		c.lastDuration.Store(time.Since(started).Milliseconds())
-		c.save(item.eventID, item.cameraID, text)
+		// Прочитанный моделью номер пока только в журнале: справочник
+		// номеров ведёт движок распознавания по полному кадру, а зрячая
+		// модель смотрит уменьшенный кадр с впечатанной карточкой — её
+		// номер годится для подсказки оператору, а не для базы.
+		if len(res.Plates) > 0 {
+			log.Debug().Str("event_id", item.eventID.String()[:8]).
+				Strs("номера", res.Plates).
+				Msg("модель прочитала номер на кадре")
+		}
+		c.save(item.eventID, item.cameraID, res.Description)
 	}
 }
 
