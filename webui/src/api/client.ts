@@ -1584,9 +1584,17 @@ export interface AudioEvent {
 export interface VoicePrint {
   id: string
   name: string
-  user_id?: string
+  user_id?: string | null
   user_name?: string
+  // Человек справочника лиц, к которому привязан эталон: голос и лицо —
+  // две биометрии одного человека, поэтому интерфейс показывает имя лица,
+  // а не только учётную запись сервера.
+  face_id?: string | null
+  face_name?: string
   model: string
+  // Вектор отдаётся не всегда (он нужен только движку сравнения), поэтому
+  // поле необязательное: интерфейс на него не опирается.
+  embedding?: number[]
   enabled: boolean
   created_at: string
   updated_at?: string
@@ -2377,30 +2385,47 @@ export const imageProfileAPI = {
 
 /** Голосовые отпечатки: справочник голосов и запись эталона по событию. */
 export const voicesAPI = {
-  list: (withDisabled = false) =>
+  // all=true нужен таблицам эталонов: выключенный эталон обязан остаться
+  // видимым, иначе его нечем снова включить. faceId ограничивает выборку
+  // одним человеком (голосовая секция карточки).
+  list: (opts?: { all?: boolean; faceId?: string }) =>
     api.get<{ voices: VoicePrint[]; total: number }>('/voices', {
-      params: withDisabled ? { all: 'true' } : {},
+      params: {
+        ...(opts?.all ? { all: 'true' } : {}),
+        ...(opts?.faceId ? { face_id: opts.faceId } : {}),
+      },
     }),
   // Эталон пишется по уже случившемуся событию речи: вектор посчитан
   // детектором и лежит у события.
-  create: (data: { event_id: string; name: string; user_id?: string }) =>
+  create: (data: { event_id: string; name: string; user_id?: string; face_id?: string }) =>
     api.post<VoicePrint>('/voices', data),
   // Эталон из загруженного файла (голосовое из мессенджера, запись с
   // телефона): вектор считает детектор по звуку.
-  fromAudio: (data: { file: File; name: string; user_id?: string }) => {
+  fromAudio: (data: { file: File; name: string; user_id?: string; face_id?: string }) => {
     const form = new FormData()
     form.append('file', data.file)
     form.append('name', data.name)
     if (data.user_id) form.append('user_id', data.user_id)
+    if (data.face_id) form.append('face_id', data.face_id)
     return api.post<VoicePrint>('/voices/from-audio', form)
   },
   remove: (id: string) => api.delete(`/voices/${id}`),
   // Переименовать эталон и привязать его к пользователю (user_id: null —
-  // отвязать): по привязке работают условия сценария «кто сказал».
-  update: (id: string, data: { name: string; user_id?: string | null }) =>
+  // отвязать) и к лицу (face_id: null — отвязать): по привязкам работают
+  // условия сценария «кто сказал». enabled уходит только когда оператор
+  // дёргает переключатель в строке: обычное сохранение формы не должно
+  // молча включать эталон, который кто-то выключил нарочно.
+  update: (id: string, data: {
+    name: string
+    user_id?: string | null
+    face_id?: string | null
+    enabled?: boolean
+  }) =>
     api.put<VoicePrint>(`/voices/${id}`, {
       name: data.name,
       user_id: data.user_id || null,
+      ...(data.face_id !== undefined ? { face_id: data.face_id || null } : {}),
+      ...(data.enabled !== undefined ? { enabled: data.enabled } : {}),
     }),
 }
 
