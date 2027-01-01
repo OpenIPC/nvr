@@ -484,8 +484,20 @@ const captionFactsPrompt = `Опиши кадр с камеры видеонаб
 //
 // Строки-признаки приходят уже по-русски и по одной на строку — так модель
 // читает их как список фактов, а не как часть фразы.
+//
+// Если среди признаков есть скорость, отдельно просим назвать её в подписи:
+// без этой просьбы qwen2.5vl:7b пересказывает цвет и направление, а число
+// пропускает — проверено на живом кадре (скорость в кадре не видна, и
+// модель считает её необязательной подробностью).
 func captionPromptWithFacts(facts []string) string {
-	return fmt.Sprintf(captionFactsPrompt, strings.Join(facts, "\n"))
+	joined := strings.Join(facts, "\n")
+	for _, f := range facts {
+		if strings.Contains(f, "км/ч") {
+			joined += "\nСкорость обязательно назови в подписи числом и «км/ч»."
+			break
+		}
+	}
+	return fmt.Sprintf(captionFactsPrompt, joined)
 }
 
 // parseContent вытаскивает JSON из ответа модели.

@@ -1040,7 +1040,7 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 		// Признаки машины идут в промпт зрячей модели: марку и год она
 		// по картинке часто не разбирает, а движок атрибутов их уже знает.
 		// Пустой список у событий без атрибутов — подпись будет обычной.
-		s.captioner.Submit(eventID, cameraID.String(), captionJPEG, domain.VehicleFacts(meta))
+		s.captioner.Submit(eventID, cameraID.String(), captionJPEG, domain.EventFacts(meta))
 	}
 
 	// Вектор события для поиска по смыслу. Ошибка здесь не должна терять

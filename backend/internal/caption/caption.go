@@ -14,6 +14,7 @@ package caption
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/live"
 	"github.com/nvr/backend/internal/llm"
 	"github.com/rs/zerolog/log"
@@ -164,7 +166,7 @@ func (c *Client) Backfill(ctx context.Context, since time.Duration, limit int) (
 	}
 
 	rows, err := c.db.Query(ctx, `
-		SELECT e.id, e.camera_id, e.snapshot_path
+		SELECT e.id, e.camera_id, e.snapshot_path, e.metadata
 		FROM detection_events e
 		LEFT JOIN event_captions cap ON cap.event_id = e.id
 		WHERE cap.event_id IS NULL
@@ -182,11 +184,12 @@ func (c *Client) Backfill(ctx context.Context, since time.Duration, limit int) (
 		id     uuid.UUID
 		camera uuid.UUID
 		path   string
+		meta   []byte
 	}
 	var items []pending
 	for rows.Next() {
 		var p pending
-		if err := rows.Scan(&p.id, &p.camera, &p.path); err != nil {
+		if err := rows.Scan(&p.id, &p.camera, &p.path, &p.meta); err != nil {
 			return 0, err
 		}
 		items = append(items, p)
@@ -211,7 +214,17 @@ func (c *Client) Backfill(ctx context.Context, since time.Duration, limit int) (
 			continue
 		}
 		before := c.dropped.Load()
-		c.Submit(p.id, p.camera.String(), jpeg, nil)
+		// Признаки берём из самого события: подпись, посчитанная задним
+		// числом, должна говорить то же, что и живая — марку, цвет и
+		// скорость из замера.
+		var facts []string
+		if len(p.meta) > 0 {
+			var meta map[string]any
+			if err := json.Unmarshal(p.meta, &meta); err == nil {
+				facts = domain.EventFacts(meta)
+			}
+		}
+		c.Submit(p.id, p.camera.String(), jpeg, facts)
 		if c.dropped.Load() == before {
 			queued++
 		}
