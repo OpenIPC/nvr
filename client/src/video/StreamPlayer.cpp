@@ -1,5 +1,7 @@
 #include "video/StreamPlayer.h"
 
+#include "video/GstDecoders.h"
+
 #include <QImage>
 #include <QDebug>
 
@@ -7,49 +9,6 @@
 #include <gst/video/video.h>
 
 namespace {
-
-/**
- * Предпочитаемый аппаратный декодер для этой системы.
- *
- * Windows: d3d11h264dec из gst-plugins-bad, декодирование на видеокарте;
- * Linux: vaapidecodebin (Astra, Debian, Ubuntu).
- *
- * Аппаратный вперёд не для красоты: 16 потоков 704×576 программным
- * декодером кладут процессор, а стена как раз для 16 ячеек и делается.
- */
-QString preferredHardwareDecoder()
-{
-#if defined(Q_OS_WIN)
-    return QStringLiteral("d3d11h264dec");
-#elif defined(Q_OS_LINUX)
-    return QStringLiteral("vaapidecodebin");
-#else
-    return QString();
-#endif
-}
-
-/** Программный декодер: работает везде, где есть gst-plugins-libav. */
-QString softwareDecoder()
-{
-    return QStringLiteral("avdec_h264");
-}
-
-/**
- * Декодер с проверкой наличия.
- *
- * Конвейер с отсутствующим элементом не собирается вообще, и выясняется это
- * только по тексту ошибки в интерфейсе. Так уже было на Linux: элемент
- * vaapidecodebin оказывается собран не во всех сборках, а клиент выбирал
- * его безусловно — ни одна ячейка не открывалась при живом потоке.
- */
-QString chooseDecoder()
-{
-    const QString preferred = preferredHardwareDecoder();
-    if (!preferred.isEmpty() && gst_element_factory_find(preferred.toUtf8().constData())) {
-        return preferred;
-    }
-    return softwareDecoder();
-}
 
 /**
  * Собирает описание конвейера с указанным декодером.

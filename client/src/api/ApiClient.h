@@ -284,6 +284,68 @@ public:
     Q_INVOKABLE QString mediaServerHost() const { return m_mediaHost; }
     Q_INVOKABLE int mediaServerPort() const { return m_mediaPort; }
 
+    /**
+     * Архив: какие сутки месяца вообще есть у камеры.
+     *
+     * Список дней, а не флаг «есть записи»: по нему календарь помечает
+     * сутки и показывает, сколько на них записи, — оператору важно
+     * отличать «записей нет» от «записи есть, но одна».
+     */
+    Q_PROPERTY(QVariantList archiveDays READ archiveDays NOTIFY archiveDaysChanged)
+    /**
+     * Записи выбранных суток.
+     *
+     * Поля элемента: id, startMs, endMs, startRatio, endRatio, path,
+     * trigger, protected. Доли — от полуночи суток камеры, их же считает
+     * сервер, чтобы шкала не пересчитывала время по-своему.
+     */
+    Q_PROPERTY(QVariantList archiveItems READ archiveItems NOTIFY archiveDayChanged)
+    /**
+     * Отметки обнаружений на шкале: class, kind, count, startRatio, endRatio.
+     *
+     * Отдельно от записей: запись идёт всё время, а отметка показывает,
+     * на что смотреть, — по ней оператор и попадает в нужную секунду.
+     */
+    Q_PROPERTY(QVariantList archiveMarks READ archiveMarks NOTIFY archiveDayChanged)
+    /** Начало и конец суток шкалы в миллисекундах эпохи. */
+    Q_PROPERTY(qint64 archiveDayStartMs READ archiveDayStartMs NOTIFY archiveDayChanged)
+    Q_PROPERTY(qint64 archiveDayEndMs READ archiveDayEndMs NOTIFY archiveDayChanged)
+    /** Смещение пояса камеры, секунды: по нему подписываем шкалу. */
+    Q_PROPERTY(int archiveTzOffsetSec READ archiveTzOffsetSec NOTIFY archiveDayChanged)
+    Q_PROPERTY(bool archiveBusy READ archiveBusy NOTIFY archiveBusyChanged)
+    /**
+     * Причина, по которой архив не открылся: «нет права», «сеть».
+     *
+     * Отдельно от lastError: тот показывается в окне входа.
+     */
+    Q_PROPERTY(QString archiveError READ archiveError NOTIFY archiveDayChanged)
+
+    QVariantList archiveDays() const { return m_archiveDays; }
+    QVariantList archiveItems() const { return m_archiveItems; }
+    QVariantList archiveMarks() const { return m_archiveMarks; }
+    qint64 archiveDayStartMs() const { return m_archiveDayStartMs; }
+    qint64 archiveDayEndMs() const { return m_archiveDayEndMs; }
+    int archiveTzOffsetSec() const { return m_archiveTzOffsetSec; }
+    bool archiveBusy() const { return m_archiveBusy; }
+    QString archiveError() const { return m_archiveError; }
+
+    /**
+     * Читает календарь месяца: какие сутки у камеры есть.
+     *
+     * Месяц передаём годом и номером, а не готовыми датами: границы месяца
+     * считает C++, чтобы интерфейс не занимался арифметикой дат.
+     */
+    Q_INVOKABLE void loadArchiveMonth(const QString &cameraId, int year, int month);
+    /** Читает записи и отметки одних суток. Дата — «ГГГГ-ММ-ДД». */
+    Q_INVOKABLE void loadArchiveDay(const QString &cameraId, const QString &date);
+    /**
+     * Адрес файла записи для проигрывателя.
+     *
+     * Токен идёт параметром запроса: конвейер GStreamer берёт адрес целиком
+     * и заголовков не добавляет.
+     */
+    Q_INVOKABLE QString archiveFileUrl(const QString &filePath) const;
+
 signals:
     void busyChanged();
     void authenticatedChanged();
@@ -299,6 +361,11 @@ signals:
     void ptzChanged();
     void cameraAudioChanged();
     void talkChanged();
+    /** Изменился календарь архива за месяц. */
+    void archiveDaysChanged();
+    /** Изменились записи и отметки выбранных суток. */
+    void archiveDayChanged();
+    void archiveBusyChanged();
 
 private:
     void setBusy(bool value);
@@ -371,6 +438,17 @@ private:
     QString m_talkError;
     /** Текст отказа при чтении настроек звука — показывается в окне камеры. */
     QString m_audioError;
+
+    // Архив. Сутки и записи держим раздельно: календарь перечитывают при
+    // смене месяца, а шкала — при выборе дня, и это разные запросы.
+    QVariantList m_archiveDays;
+    QVariantList m_archiveItems;
+    QVariantList m_archiveMarks;
+    qint64 m_archiveDayStartMs = 0;
+    qint64 m_archiveDayEndMs = 0;
+    int m_archiveTzOffsetSec = 0;
+    bool m_archiveBusy = false;
+    QString m_archiveError;
     // Тексты отказов по камерам: идентификатор → причина.
     QHash<QString, QString> m_cameraErrors;
 };

@@ -71,6 +71,7 @@ qt_add_executable(nvr-wall
     src/audio/AudioPlayer.cpp
     src/audio/TalkSession.cpp
     src/live/LiveEvents.cpp
+    src/video/ArchivePlayer.cpp
     src/video/StreamPlayer.cpp
     src/video/VideoItem.cpp
     src/wall/WallProfile.cpp

@@ -1,5 +1,6 @@
 #include "api/ApiClient.h"
 
+#include <QDate>
 #include <QDateTime>
 #include <QDebug>
 #include <QJsonDocument>
@@ -951,4 +952,174 @@ void ApiClient::refreshPtzPresets(const QString &cameraId)
         }
         emit ptzChanged();
     });
+}
+
+namespace {
+
+/** Время сервера (RFC3339 с поясом) в миллисекундах эпохи. */
+qint64 serverTimeMs(const QString &text)
+{
+    const QDateTime parsed = QDateTime::fromString(text, Qt::ISODate);
+    return parsed.isValid() ? parsed.toMSecsSinceEpoch() : 0;
+}
+
+} // namespace
+
+void ApiClient::loadArchiveMonth(const QString &cameraId, int year, int month)
+{
+    if (cameraId.isEmpty() || m_token.isEmpty() || m_serverUrl.isEmpty()) {
+        return;
+    }
+
+    // Границы месяца считаем здесь: интерфейсу для календаря достаточно
+    // знать год и месяц, а не возиться с числом дней в феврале.
+    const QDate first(year, month, 1);
+    const QDate last = first.addMonths(1).addDays(-1);
+
+    QNetworkRequest request(QUrl(m_serverUrl
+        + QStringLiteral("/api/v1/recordings/calendar?camera_id=")
+        + QString::fromLatin1(QUrl::toPercentEncoding(cameraId))
+        + QStringLiteral("&from=") + first.toString(Qt::ISODate)
+        + QStringLiteral("&to=") + last.toString(Qt::ISODate)));
+    request.setRawHeader("Authorization", "Bearer " + m_token.toUtf8());
+
+    QNetworkReply *reply = m_net.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            // Пустой календарь вместо ошибки: у учётной записи без права на
+            // архив запрос откажет, и это нормальная ситуация. Причина
+            // остаётся в журнале.
+            qWarning("Архив: календарь не получен: %s", qPrintable(reply->errorString()));
+            m_archiveDays.clear();
+            emit archiveDaysChanged();
+            return;
+        }
+
+        const QJsonArray days = QJsonDocument::fromJson(reply->readAll())
+                                    .object()
+                                    .value(QStringLiteral("days"))
+                                    .toArray();
+        m_archiveDays.clear();
+        for (const QJsonValue &value : days) {
+            const QJsonObject day = value.toObject();
+            QVariantMap item;
+            item.insert(QStringLiteral("date"), day.value(QStringLiteral("date")).toString());
+            // Записей и событий может не быть вовсе — тогда сутки в
+            // календаре просто не помечаются как доступные.
+            item.insert(QStringLiteral("count"), day.value(QStringLiteral("count")).toInt());
+            item.insert(QStringLiteral("duration"),
+                        day.value(QStringLiteral("duration")).toDouble());
+            item.insert(QStringLiteral("events"), day.value(QStringLiteral("events")).toInt());
+            m_archiveDays.append(item);
+        }
+        emit archiveDaysChanged();
+    });
+}
+
+void ApiClient::loadArchiveDay(const QString &cameraId, const QString &date)
+{
+    if (cameraId.isEmpty() || date.isEmpty() || m_token.isEmpty() || m_serverUrl.isEmpty()) {
+        return;
+    }
+
+    if (!m_archiveBusy) {
+        m_archiveBusy = true;
+        emit archiveBusyChanged();
+    }
+
+    QNetworkRequest request(QUrl(m_serverUrl
+        + QStringLiteral("/api/v1/recordings/timeline?camera_id=")
+        + QString::fromLatin1(QUrl::toPercentEncoding(cameraId))
+        + QStringLiteral("&date=") + QString::fromLatin1(QUrl::toPercentEncoding(date))));
+    request.setRawHeader("Authorization", "Bearer " + m_token.toUtf8());
+
+    QNetworkReply *reply = m_net.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+
+        m_archiveBusy = false;
+        emit archiveBusyChanged();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            // Причину берём из тела, если сервер её назвал: «нет права» и
+            // «сеть недоступна» лечатся по-разному.
+            const QJsonDocument failed = QJsonDocument::fromJson(reply->readAll());
+            const QString serverError = failed.object().value(QStringLiteral("error")).toString();
+            m_archiveError = serverError.isEmpty() ? reply->errorString() : serverError;
+            m_archiveItems.clear();
+            m_archiveMarks.clear();
+            emit archiveDayChanged();
+            return;
+        }
+
+        const QJsonObject doc = QJsonDocument::fromJson(reply->readAll()).object();
+
+        m_archiveError.clear();
+        // Начало и конец суток нужны для подписей шкалы: доли без них
+        // ничего не говорят оператору.
+        m_archiveDayStartMs = static_cast<qint64>(doc.value(QStringLiteral("day_start_ms")).toDouble());
+        m_archiveDayEndMs = static_cast<qint64>(doc.value(QStringLiteral("day_end_ms")).toDouble());
+        m_archiveTzOffsetSec = doc.value(QStringLiteral("tz_offset_sec")).toInt();
+
+        m_archiveItems.clear();
+        const QJsonArray items = doc.value(QStringLiteral("items")).toArray();
+        for (const QJsonValue &value : items) {
+            const QJsonObject record = value.toObject();
+            QVariantMap item;
+            item.insert(QStringLiteral("id"), record.value(QStringLiteral("id")).toString());
+            item.insert(QStringLiteral("startMs"),
+                        serverTimeMs(record.value(QStringLiteral("start_time")).toString()));
+            item.insert(QStringLiteral("endMs"),
+                        serverTimeMs(record.value(QStringLiteral("end_time")).toString()));
+            // Доли от полуночи уже посчитаны сервером — по ним шкала
+            // рисует полосу без пересчёта времени.
+            item.insert(QStringLiteral("startRatio"),
+                        record.value(QStringLiteral("start_ratio")).toDouble());
+            item.insert(QStringLiteral("endRatio"),
+                        record.value(QStringLiteral("end_ratio")).toDouble());
+            // Путь в хранилище: по нему плеер строит адрес файла.
+            item.insert(QStringLiteral("path"), record.value(QStringLiteral("file_path")).toString());
+            item.insert(QStringLiteral("trigger"),
+                        record.value(QStringLiteral("trigger_type")).toString());
+            item.insert(QStringLiteral("detail"),
+                        record.value(QStringLiteral("trigger_detail")).toString());
+            item.insert(QStringLiteral("protected"),
+                        record.value(QStringLiteral("protected")).toBool(false));
+            m_archiveItems.append(item);
+        }
+
+        m_archiveMarks.clear();
+        const QJsonArray detections = doc.value(QStringLiteral("detections")).toArray();
+        for (const QJsonValue &value : detections) {
+            const QJsonObject mark = value.toObject();
+            QVariantMap item;
+            item.insert(QStringLiteral("class"), mark.value(QStringLiteral("class")).toString());
+            item.insert(QStringLiteral("kind"), mark.value(QStringLiteral("kind")).toString());
+            item.insert(QStringLiteral("count"), mark.value(QStringLiteral("count")).toInt());
+            item.insert(QStringLiteral("startRatio"),
+                        mark.value(QStringLiteral("start_ratio")).toDouble());
+            item.insert(QStringLiteral("endRatio"),
+                        mark.value(QStringLiteral("end_ratio")).toDouble());
+            m_archiveMarks.append(item);
+        }
+
+        emit archiveDayChanged();
+    });
+}
+
+QString ApiClient::archiveFileUrl(const QString &filePath) const
+{
+    if (filePath.isEmpty() || m_serverUrl.isEmpty() || m_token.isEmpty()) {
+        return QString();
+    }
+
+    // Путь кодируем целиком: в нём есть слэши и двоеточие схемы хранилища
+    // («minio:recordings/...»), и без кодирования сервер не разобрал бы
+    // параметр.
+    return QStringLiteral("%1/api/v1/recordings/file?path=%2&jwt=%3")
+        .arg(m_serverUrl,
+             QString::fromLatin1(QUrl::toPercentEncoding(filePath)),
+             m_token);
 }

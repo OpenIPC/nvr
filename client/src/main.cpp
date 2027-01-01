@@ -21,6 +21,7 @@
 #include "audio/AudioPlayer.h"
 #include "audio/TalkSession.h"
 #include "live/LiveEvents.h"
+#include "video/ArchivePlayer.h"
 #include "video/StreamPlayer.h"
 #include "video/VideoItem.h"
 #include "wall/WallProfile.h"
@@ -335,6 +336,15 @@ int main(int argc, char *argv[])
                  "(d3d11h264dec, vaapidecodebin, avdec_h264)");
     }
 
+    // Архив читает файлы записей по http. Эти элементы нужны только ему:
+    // без них живое видео работает, а архив — нет, и оператор узнал бы
+    // об этом лишь при открытии окна архива.
+    for (const char *name : {"souphttpsrc", "qtdemux"}) {
+        if (!gst_element_factory_find(name)) {
+            qWarning("Архив не будет работать: нет элемента GStreamer «%s»", name);
+        }
+    }
+
     // Связь с сервером — один объект на всё приложение: адрес сервера,
     // токен и список камер общие для окна входа и стены.
     ApiClient api;
@@ -390,6 +400,9 @@ int main(int argc, char *argv[])
 
     // Проигрыватель создаётся по одному на ячейку стены.
     qmlRegisterType<StreamPlayer>("Nvr", 1, 0, "StreamPlayer");
+    // Проигрыватель архива — один на окно архива: он играет файлы
+    // записей, а не живые потоки.
+    qmlRegisterType<ArchivePlayer>("Nvr", 1, 0, "ArchivePlayer");
     // Свой элемент отрисовки кадра: в Qt 6.4 приёмник у VideoOutput
     // подменить нельзя, поэтому кадр рисует наш элемент.
     qmlRegisterType<VideoItem>("Nvr", 1, 0, "VideoItem");

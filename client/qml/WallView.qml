@@ -415,6 +415,12 @@ Item {
         id: viewer
     }
 
+    // Архив: отдельное окно поверх стены. Одно на стену по той же причине:
+    // разбор записи — не то, ради чего стоит держать лишний декодер.
+    ArchiveWindow {
+        id: archiveView
+    }
+
     // Действия с ячейкой по правой кнопке.
     //
     // Меню, а не мгновенная очистка: раскладку собирают под смену, и
@@ -426,6 +432,15 @@ Item {
             text: qsTr("Открыть на весь экран")
             enabled: wall.cellCamera(wall.menuCellIndex).length > 0
             onTriggered: wall.openCamera(wall.cellCamera(wall.menuCellIndex))
+        }
+
+        MenuItem {
+            text: qsTr("Архив…")
+            enabled: wall.cellCamera(wall.menuCellIndex).length > 0
+            onTriggered: {
+                var cameraId = wall.cellCamera(wall.menuCellIndex)
+                archiveView.open(cameraId, Api.cameraName(cameraId))
+            }
         }
 
         MenuItem {
