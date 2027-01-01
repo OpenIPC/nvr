@@ -217,7 +217,11 @@ type WatchEvent struct {
 	PlateText string
 	// SpeechText — текст распознанной фразы. Есть только у события речи;
 	// по нему сценарии сравнивают стоп-слова и фразы.
-	SpeechText     string
+	SpeechText string
+	// SpeechSeconds — длина фразы. Нужна сценарию, чтобы объяснить отказ
+	// «голос не опознан»: по фразе короче секунды вектор говорящего не
+	// считается.
+	SpeechSeconds  float64
 	Triggers       []WatchTrigger
 	Embedding      []float32
 	EmbeddingModel string
@@ -806,6 +810,7 @@ func (s *DetectionSubscriber) saveSpeechEvent(ctx context.Context, ev *SpeechEve
 			TriggerType:     "speech",
 			TriggerDetail:   text,
 			SpeechText:      text,
+			SpeechSeconds:   float64(ev.DurationSec),
 			MatchedID:       match.ID,
 			MatchedName:     match.Name,
 			MatchedUserID:   match.UserID,

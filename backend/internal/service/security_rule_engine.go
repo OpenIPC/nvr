@@ -599,6 +599,7 @@ func (e *SecurityRuleEngine) Observe(ctx context.Context, ev natspkg.WatchEvent)
 		Crossing:        ev.Crossing,
 		PlateText:       ev.PlateText,
 		SpeechText:      ev.SpeechText,
+		SpeechSeconds:   ev.SpeechSeconds,
 		Color:           ev.Color,
 		VehicleColor:    ev.VehicleColor,
 		Snapshot:        ev.Snapshot,
@@ -685,6 +686,10 @@ type ruleEvent struct {
 	// SpeechText — текст распознанной фразы; есть только у события речи
 	// (класс speech). У остальных пусто, и условие по словам не выполнено.
 	SpeechText string
+	// SpeechSeconds — длина фразы. Нужна только для объяснения отказа:
+	// по фразе короче секунды вектор говорящего не считается, голос не
+	// опознаётся, и оператор должен видеть, что дело в длине фразы.
+	SpeechSeconds float64
 	// Color — цвет объекта от детектора (metadata.color), VehicleColor —
 	// цвет машины от модели атрибутов (metadata.vehicle_color). Оба
 	// приходит разными движками, и «белая машина» может быть заполена
@@ -868,9 +873,17 @@ func (e *SecurityRuleEngine) noteReject(rule domain.SecurityRule, ev ruleEvent, 
 			return
 		}
 	}
+	// Приписка про короткую фразу одна на событие: она одинакова у всех
+	// отказов этого события, и «фраза короче секунды» дважды в одной строке
+	// только мешает читать причину.
+	hint := speechShortHint(ev)
 	details := make([]string, 0, len(fails))
-	for _, f := range fails {
-		details = append(details, f.detail)
+	for i, f := range fails {
+		d := f.detail
+		if hint != "" && i > 0 {
+			d = strings.TrimSuffix(d, hint)
+		}
+		details = append(details, d)
 	}
 	detail := strings.Join(details, "; ")
 
@@ -1053,8 +1066,11 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 				detail: fmt.Sprintf("класс события «%s» не входит в условия сценария", ev.ObjectClass)})
 		}
 		if len(rule.MatchTypes) > 0 && !containsStr(rule.MatchTypes, ev.MatchType) {
-			fails = append(fails, ruleReject{key: "match",
-				detail: fmt.Sprintf("совпадение «%s» не входит в условия сценария", ev.MatchType)})
+			detail := fmt.Sprintf("совпадение «%s» не входит в условия сценария", ev.MatchType)
+			if ev.MatchType == string(domain.MatchUnknown) {
+				detail += speechShortHint(ev)
+			}
+			fails = append(fails, ruleReject{key: "match", detail: detail})
 		}
 	}
 
@@ -1120,7 +1136,7 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	if len(rule.UserIDs) > 0 {
 		if ev.MatchedUserID == nil || !containsUUID(rule.UserIDs, *ev.MatchedUserID) {
 			fails = append(fails, ruleReject{key: "user",
-				detail: "распознанная запись не привязана к пользователю сценария"})
+				detail: "распознанная запись не привязана к пользователю сценария" + speechShortHint(ev)})
 		}
 	}
 
@@ -1130,7 +1146,7 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	if len(rule.FaceIDs) > 0 {
 		if ev.MatchedID == uuid.Nil || !containsUUID(rule.FaceIDs, ev.MatchedID) {
 			fails = append(fails, ruleReject{key: "face",
-				detail: fmt.Sprintf("распознанная запись «%s» не входит в условия сценария", ev.MatchedName)})
+				detail: fmt.Sprintf("распознанная запись «%s» не входит в условия сценария", ev.MatchedName) + speechShortHint(ev)})
 		}
 	}
 
@@ -1677,6 +1693,24 @@ func plateMatchesAny(plate string, patterns []string) bool {
 		}
 	}
 	return false
+}
+
+// speechShortHint — приписка к причине отказа для короткой фразы.
+//
+// Вектор говорящего считается по фразе длиннее секунды: на окне короче
+// секунды CAM++ неустойчив (замер 01.01.2027: у своего же голоса 0.37–0.50
+// при пороге 0.6). Слово-триггер вроде «кролик» произносится за 0.6 с,
+// голос на нём не опознаётся, и сценарий с условием пользователя не
+// срабатывает. Без этой приписки оператор ищет причину в голосе и
+// справочнике, а дело в длине фразы.
+func speechShortHint(ev ruleEvent) string {
+	if ev.ObjectClass != domain.ObjectClassSpeech {
+		return ""
+	}
+	if ev.SpeechSeconds <= 0 || ev.SpeechSeconds >= 1.0 {
+		return ""
+	}
+	return " (фраза короче секунды: голос по ней не опознаётся — скажите фразу целиком)"
 }
 
 // phraseMatchesAny сообщает, содержит ли фраза хотя бы один шаблон слов.
