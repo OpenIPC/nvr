@@ -1106,8 +1106,15 @@ export default function ScenariosPage() {
                     })}>
                     <option value="">{t('scenariosPage.notifyAttach_default')}</option>
                     <option value="text">{t('scenariosPage.notifyAttach_text')}</option>
-                    <option value="snapshot">{t('scenariosPage.notifyAttach_snapshot')}</option>
+                    {/* Снимка у события речи нет — для сценария по речи
+                        предлагаем звук фразы вместо него. */}
+                    {draft.source !== 'speech' && (
+                      <option value="snapshot">{t('scenariosPage.notifyAttach_snapshot')}</option>
+                    )}
                     <option value="clip">{t('scenariosPage.notifyAttach_clip')}</option>
+                    {draft.source === 'speech' && (
+                      <option value="audio">{t('scenariosPage.notifyAttach_audio')}</option>
+                    )}
                   </select>
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                     {t('scenariosPage.notifyAttachHint')}

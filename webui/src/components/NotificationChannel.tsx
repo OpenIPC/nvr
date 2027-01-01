@@ -24,6 +24,8 @@ export const EVENT_OPTIONS: { value: string; key: string }[] = [
   // а канал молча выбрасывал его как «тип не выбран».
   { value: 'external', key: 'notificationsPage.events.external' },
   { value: 'audio', key: 'notificationsPage.events.audio' },
+  // Речь: сценарий по словам. У события речи нет кадра, зато есть сама фраза.
+  { value: 'speech', key: 'notificationsPage.events.speech' },
 ]
 
 /** Общие поля канала: правила отбора событий одинаковы для всех сервисов. */

@@ -398,10 +398,11 @@ type SecurityNotifyAction struct {
 	// его здесь осознанно.
 	Channels []string `json:"channels,omitempty"`
 	// Attachment — что прикрепить к уведомлению: text — только текст,
-	// snapshot — снимок события, clip — видео события. Пусто — как
-	// настроено у канала. В мобильное приложение файл не прикрепляется
-	// (там только текст и переход на событие), поэтому для push выбор
-	// вложения ни на что не влияет.
+	// snapshot — снимок события, clip — видео события, audio — звук
+	// сказанной фразы (для сценариев по речи). Пусто — как настроено у
+	// канала. В мобильное приложение файл не прикрепляется (там только
+	// текст и переход на событие), поэтому для push выбор вложения
+	// ни на что не влияет.
 	Attachment string `json:"attachment,omitempty"`
 }
 
@@ -413,6 +414,10 @@ const (
 	NotifyAttachText     = "text"
 	NotifyAttachSnapshot = "snapshot"
 	NotifyAttachClip     = "clip"
+	// NotifyAttachAudio — звук фразы (WAV из журнала звуков). Есть только у
+	// сценария по речи: у события детекции никакой фразы нет, и такое
+	// вложение молча уходит текстом.
+	NotifyAttachAudio = "audio"
 )
 
 // Допустимые значения SecurityNotifyAction.Channels.

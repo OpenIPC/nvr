@@ -503,10 +503,11 @@ func normalizeNotifyAction(a *domain.SecurityNotifyAction) error {
 	a.Channels = channels
 
 	switch v := strings.ToLower(strings.TrimSpace(a.Attachment)); v {
-	case "", domain.NotifyAttachText, domain.NotifyAttachSnapshot, domain.NotifyAttachClip:
+	case "", domain.NotifyAttachText, domain.NotifyAttachSnapshot,
+		domain.NotifyAttachClip, domain.NotifyAttachAudio:
 		a.Attachment = v
 	default:
-		return fmt.Errorf("неизвестное вложение уведомления %q: text, snapshot или clip", a.Attachment)
+		return fmt.Errorf("неизвестное вложение уведомления %q: text, snapshot, clip или audio", a.Attachment)
 	}
 	return nil
 }
@@ -1334,13 +1335,7 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 				continue
 			}
 			pre, post := act.Record.PreSec, act.Record.PostSec
-			trigger := domain.TriggerObject
-			switch ev.ObjectClass {
-			case domain.ObjectClassExternal:
-				trigger = domain.TriggerExternal
-			case domain.ObjectClassACS:
-				trigger = domain.TriggerACS
-			}
+			trigger := ruleClipTrigger(ev.ObjectClass)
 			e.recorder.HandleRuleClip(ctx, camID, ev.Time, pre, post, trigger,
 				rule.Name+": "+ev.TriggerDetail)
 		}
@@ -1368,7 +1363,22 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 		if detail == "" {
 			detail = ev.TriggerDetail
 		}
+		// Звук фразы: сценарий «услышали „иван иди спать“ — прислать
+		// голосовое» прикладывает к уведомлению саму фразу. Путь к клипу
+		// лежит у события речи (audio_events.clip_path), канал сам
+		// перекодирует WAV в голосовое.
+		audioPath := ""
+		if act.Notify.Attachment == domain.NotifyAttachAudio {
+			if ev.ObjectClass == domain.ObjectClassSpeech {
+				audioPath = e.speechClipPath(ctx, ev.EventID)
+			}
+			if audioPath == "" {
+				log.Warn().Str("rule", rule.Name).
+					Msg("охрана: звук фразы запрошен уведомлением, но у события его нет — уйдёт текст")
+			}
+		}
 		e.notifier.Notify(ctx, notify.Event{
+			EventID:    ev.EventID,
 			Type:       ev.TriggerType,
 			CameraID:   ev.CameraID,
 			CameraName: ev.CameraName,
@@ -1376,6 +1386,7 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 			Class:      ev.ObjectClass,
 			Time:       ev.Time,
 			Snapshot:   ev.Snapshot,
+			AudioPath:  audioPath,
 			// Каналы и вложение — как выбрал сценарий; пусто означает
 			// «по настройкам каналов», то есть прежнее поведение.
 			Channels:   act.Notify.Channels,
@@ -1693,6 +1704,45 @@ func plateMatchesAny(plate string, patterns []string) bool {
 		}
 	}
 	return false
+}
+
+// ruleClipTrigger — чем пометить клип, который записан по решению правила.
+//
+// У внешнего сигнала, СКУД и речи свои причины: в кадре при этом могло не
+// быть никого, и «объекты» в архиве вводили бы в заблуждение.
+func ruleClipTrigger(objectClass string) domain.TriggerType {
+	switch objectClass {
+	case domain.ObjectClassExternal:
+		return domain.TriggerExternal
+	case domain.ObjectClassACS:
+		return domain.TriggerACS
+	case domain.ObjectClassSpeech:
+		// Запись вызвана сказанной фразой: сценарий по речи попросил клип
+		// вокруг момента, когда её услышали.
+		return domain.TriggerSpeech
+	}
+	return domain.TriggerObject
+}
+
+// speechClipPath возвращает путь к звуку сказанной фразы.
+//
+// Звук лежит в audio_events.clip_path (WAV 16 кГц из детектора). Пусто —
+// у события нет клипа (старое событие или хранилище не приняло файл):
+// уведомление тогда уйдёт без звука, и это лучше, чем не уйти вовсе.
+func (e *SecurityRuleEngine) speechClipPath(ctx context.Context, eventID uuid.UUID) string {
+	if e == nil || e.db == nil || eventID == uuid.Nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var path string
+	if err := e.db.QueryRow(ctx,
+		`SELECT COALESCE(clip_path, '') FROM audio_events WHERE id = $1`,
+		eventID).Scan(&path); err != nil {
+		return ""
+	}
+	return path
 }
 
 // speechShortHint — приписка к причине отказа для короткой фразы.
