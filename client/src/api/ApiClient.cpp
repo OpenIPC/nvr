@@ -1832,3 +1832,240 @@ void ApiClient::loadArchiveEvents(const QString &cameraKey, qint64 fromMs, qint6
         emit archiveDayEventsChanged();
     });
 }
+
+void ApiClient::patchCamera(const QString &cameraKey, const QString &path,
+                            const QJsonObject &body,
+                            const std::function<void(const QJsonDocument &)> &done,
+                            const std::function<void(const QString &)> &failed)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    const QString cameraId = cameraOfKey(cameraKey);
+    if (cameraKey.isEmpty() || !c || c->token.isEmpty() || c->url.isEmpty()) {
+        return;
+    }
+
+    QNetworkRequest request(QUrl(c->url + QStringLiteral("/api/v1/cameras/")
+                                + cameraId + path));
+    request.setRawHeader("Authorization", "Bearer " + c->token.toUtf8());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+
+    // PATCH: готового метода в QNetworkAccessManager нет, поэтому запрос
+    // собирается вручную. Сервер отвечает изменённым документом — его и
+    // показываем, а не то, что отправили: он мог поправить поля.
+    QNetworkReply *reply = m_net.sendCustomRequest(
+        request, QByteArrayLiteral("PATCH"),
+        QJsonDocument(body).toJson(QJsonDocument::Compact));
+
+    connect(reply, &QNetworkReply::finished, this, [reply, done, failed]() {
+        reply->deleteLater();
+        const QByteArray payload = reply->readAll();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            const QJsonDocument doc = QJsonDocument::fromJson(payload);
+            QString message = doc.object().value(QStringLiteral("error")).toString();
+            const QString details = doc.object().value(QStringLiteral("details")).toString();
+            if (!details.isEmpty()) {
+                message += QStringLiteral(": ") + details;
+            }
+            if (message.isEmpty()) {
+                message = reply->errorString();
+            }
+            failed(message);
+            return;
+        }
+        done(QJsonDocument::fromJson(payload));
+    });
+}
+
+void ApiClient::loadDetection(const QString &cameraKey)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    const QString cameraId = cameraOfKey(cameraKey);
+    if (cameraKey.isEmpty() || !c || c->token.isEmpty() || c->url.isEmpty()) {
+        return;
+    }
+
+    if (!m_detectionBusy) {
+        m_detectionBusy = true;
+        emit detectionBusyChanged();
+    }
+
+    QNetworkRequest request(QUrl(c->url + QStringLiteral("/api/v1/cameras/")
+                                + cameraId + QStringLiteral("/detection")));
+    request.setRawHeader("Authorization", "Bearer " + c->token.toUtf8());
+
+    QNetworkReply *reply = m_net.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+
+        m_detectionBusy = false;
+        emit detectionBusyChanged();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            const QJsonObject object = QJsonDocument::fromJson(reply->readAll()).object();
+            const QString message = object.value(QStringLiteral("error")).toString();
+            m_detectionError = message.isEmpty() ? reply->errorString() : message;
+            m_detectionSettings.clear();
+            emit detectionChanged();
+            return;
+        }
+
+        m_detectionError.clear();
+        m_detectionSettings = QJsonDocument::fromJson(reply->readAll()).object().toVariantMap();
+        emit detectionChanged();
+    });
+}
+
+void ApiClient::saveDetection(const QString &cameraKey, const QVariantMap &settings)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    if (cameraKey.isEmpty() || !c || c->token.isEmpty() || c->url.isEmpty()) {
+        return;
+    }
+
+    QJsonObject body = QJsonObject::fromVariantMap(settings);
+    // Служебные поля чтения серверу не нужны: камеру и метку времени он
+    // выставляет сам.
+    body.remove(QStringLiteral("camera_id"));
+    body.remove(QStringLiteral("updated_at"));
+
+    if (!m_detectionBusy) {
+        m_detectionBusy = true;
+        emit detectionBusyChanged();
+    }
+
+    patchCamera(cameraKey, QStringLiteral("/detection"), body,
+                [this](const QJsonDocument &doc) {
+                    m_detectionBusy = false;
+                    emit detectionBusyChanged();
+                    m_detectionError.clear();
+                    m_detectionSettings = doc.object().toVariantMap();
+                    emit detectionChanged();
+                },
+                [this](const QString &message) {
+                    m_detectionBusy = false;
+                    emit detectionBusyChanged();
+                    m_detectionError = message;
+                    emit detectionChanged();
+                });
+}
+
+void ApiClient::loadPtzAuto(const QString &cameraKey)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    const QString cameraId = cameraOfKey(cameraKey);
+    if (cameraKey.isEmpty() || !c || c->token.isEmpty() || c->url.isEmpty()) {
+        return;
+    }
+
+    QNetworkRequest request(QUrl(c->url + QStringLiteral("/api/v1/cameras/")
+                                + cameraId + QStringLiteral("/ptz/auto")));
+    request.setRawHeader("Authorization", "Bearer " + c->token.toUtf8());
+
+    QNetworkReply *reply = m_net.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            // Авто-возврат — необязательная возможность: у камеры без PTZ
+            // её просто нет, и это не ошибка настройки аналитики.
+            m_ptzAutoSettings.clear();
+            m_ptzSettingsError.clear();
+            emit ptzSettingsChanged();
+            return;
+        }
+
+        const QJsonObject state = QJsonDocument::fromJson(reply->readAll()).object();
+        // Настройки лежат вложенными: снаружи ещё состояние (дома ли камера).
+        QVariantMap settings = state.value(QStringLiteral("settings")).toObject().toVariantMap();
+        settings.insert(QStringLiteral("at_home"),
+                        state.value(QStringLiteral("at_home")).toBool());
+        m_ptzAutoSettings = settings;
+        emit ptzSettingsChanged();
+    });
+}
+
+void ApiClient::savePtzAuto(const QString &cameraKey, const QVariantMap &settings)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    if (cameraKey.isEmpty() || !c || c->token.isEmpty() || c->url.isEmpty()) {
+        return;
+    }
+
+    QJsonObject body = QJsonObject::fromVariantMap(settings);
+    // Поля состояния и координаты дома сервер считает сам: отправлять их
+    // обратно значило бы утверждать, что камера стоит там же, где стояла.
+    for (const char *field : {"at_home", "has_home", "home_pan", "home_tilt", "home_zoom"}) {
+        body.remove(QString::fromLatin1(field));
+    }
+
+    patchCamera(cameraKey, QStringLiteral("/ptz/auto"), body,
+                [this](const QJsonDocument &doc) {
+                    m_ptzSettingsError.clear();
+                    QVariantMap saved = doc.object().toVariantMap();
+                    // Ответ — сами настройки, без обёртки состояния.
+                    m_ptzAutoSettings = saved;
+                    emit ptzSettingsChanged();
+                },
+                [this](const QString &message) {
+                    m_ptzSettingsError = message;
+                    emit ptzSettingsChanged();
+                });
+}
+
+void ApiClient::loadPtzTrack(const QString &cameraKey)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    const QString cameraId = cameraOfKey(cameraKey);
+    if (cameraKey.isEmpty() || !c || c->token.isEmpty() || c->url.isEmpty()) {
+        return;
+    }
+
+    QNetworkRequest request(QUrl(c->url + QStringLiteral("/api/v1/cameras/")
+                                + cameraId + QStringLiteral("/ptz/track")));
+    request.setRawHeader("Authorization", "Bearer " + c->token.toUtf8());
+
+    QNetworkReply *reply = m_net.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            m_ptzTrackSettings.clear();
+            m_ptzSettingsError.clear();
+            emit ptzSettingsChanged();
+            return;
+        }
+
+        const QJsonObject state = QJsonDocument::fromJson(reply->readAll()).object();
+        QVariantMap settings = state.value(QStringLiteral("settings")).toObject().toVariantMap();
+        // Режим (idle, tracking, searching…) — то, по чему видно, что
+        // слежение работает; он тоже нужен окну настроек.
+        settings.insert(QStringLiteral("mode"), state.value(QStringLiteral("mode")).toString());
+        m_ptzTrackSettings = settings;
+        emit ptzSettingsChanged();
+    });
+}
+
+void ApiClient::savePtzTrack(const QString &cameraKey, const QVariantMap &settings)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    if (cameraKey.isEmpty() || !c || c->token.isEmpty() || c->url.isEmpty()) {
+        return;
+    }
+
+    QJsonObject body = QJsonObject::fromVariantMap(settings);
+    for (const char *field : {"mode", "track_id", "candidate_frames", "last_seen"}) {
+        body.remove(QString::fromLatin1(field));
+    }
+
+    patchCamera(cameraKey, QStringLiteral("/ptz/track"), body,
+                [this](const QJsonDocument &doc) {
+                    m_ptzSettingsError.clear();
+                    m_ptzTrackSettings = doc.object().toVariantMap();
+                    emit ptzSettingsChanged();
+                },
+                [this](const QString &message) {
+                    m_ptzSettingsError = message;
+                    emit ptzSettingsChanged();
+                });
+}

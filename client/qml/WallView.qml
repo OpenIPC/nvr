@@ -483,6 +483,11 @@ Item {
         id: archiveView
     }
 
+    // Настройка аналитики: отдельное окно, чтобы не ломать стену.
+    AnalyticsWindow {
+        id: analyticsView
+    }
+
     // Окно уведомления о тревоге поверх остальных окон (когда стена
     // не в фокусе).
     AlarmPopup {
@@ -509,6 +514,18 @@ Item {
             onTriggered: {
                 var cameraId = wall.cellCamera(wall.menuCellIndex)
                 archiveView.open(cameraId, Api.cameraName(cameraId))
+            }
+        }
+
+        // Настройка аналитики — по праву: зоны и пороги меняет не каждый,
+        // кто смотрит камеры.
+        MenuItem {
+            text: qsTr("Аналитика…")
+            visible: Api.can("detection.manage")
+            enabled: wall.cellCamera(wall.menuCellIndex).length > 0
+            onTriggered: {
+                var cameraId = wall.cellCamera(wall.menuCellIndex)
+                analyticsView.open(cameraId, Api.cameraName(cameraId))
             }
         }
 

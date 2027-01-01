@@ -301,7 +301,49 @@ public:
      */
     Q_INVOKABLE void prepareStream(const QString &cameraId);
     int streamsRevision() const { return m_streamsRevision; }
+    /**
+     * Настройки аналитики камеры — как их отдаёт сервер.
+     *
+     * Карта целиком, а не разобранная структура: полей много (зоны,
+     * пороги, правила номеров, фильтры точности), и редактор в клиенте
+     * меняет только часть из них. Лишние поля при сохранении уезжают
+     * обратно нетронутыми — иначе настройка, которой в клиенте нет,
+     * стёрлась бы при первом же сохранении.
+     */
+    Q_PROPERTY(QVariantMap detectionSettings READ detectionSettings NOTIFY detectionChanged)
+    Q_PROPERTY(bool detectionBusy READ detectionBusy NOTIFY detectionBusyChanged)
+    /** Причина отказа: нет права, камера не ответила, сервер отверг поля. */
+    Q_PROPERTY(QString detectionError READ detectionError NOTIFY detectionChanged)
 
+    QVariantMap detectionSettings() const { return m_detectionSettings; }
+    bool detectionBusy() const { return m_detectionBusy; }
+    QString detectionError() const { return m_detectionError; }
+
+    /** Читает настройки аналитики камеры. */
+    Q_INVOKABLE void loadDetection(const QString &cameraKey);
+    /**
+     * Сохраняет настройки аналитики.
+     *
+     * Отправляется весь документ, а не отдельные поля: сервер ждёт
+     * массив чёрных зон и пороги по классам всегда, и без них настройки
+     * просто стёрлись бы.
+     */
+    Q_INVOKABLE void saveDetection(const QString &cameraKey, const QVariantMap &settings);
+
+    /** Авто-возврат камеры в домашнее положение: [enabled, home_preset, ...]. */
+    Q_PROPERTY(QVariantMap ptzAutoSettings READ ptzAutoSettings NOTIFY ptzSettingsChanged)
+    /** Слежение камеры за целью: [enabled, target_classes, speed, ...]. */
+    Q_PROPERTY(QVariantMap ptzTrackSettings READ ptzTrackSettings NOTIFY ptzSettingsChanged)
+    Q_PROPERTY(QString ptzSettingsError READ ptzSettingsError NOTIFY ptzSettingsChanged)
+
+    QVariantMap ptzAutoSettings() const { return m_ptzAutoSettings; }
+    QVariantMap ptzTrackSettings() const { return m_ptzTrackSettings; }
+    QString ptzSettingsError() const { return m_ptzSettingsError; }
+
+    Q_INVOKABLE void loadPtzAuto(const QString &cameraKey);
+    Q_INVOKABLE void savePtzAuto(const QString &cameraKey, const QVariantMap &settings);
+    Q_INVOKABLE void loadPtzTrack(const QString &cameraKey);
+    Q_INVOKABLE void savePtzTrack(const QString &cameraKey, const QVariantMap &settings);
     /** Список планов помещений (без расстановки). */
     Q_INVOKABLE void refreshPlans();
 
@@ -446,6 +488,11 @@ signals:
     void talkChanged();
     /** Изменился список подключений или активное подключение. */
     void connectionsChanged();
+    /** Изменились настройки аналитики камеры. */
+    void detectionChanged();
+    void detectionBusyChanged();
+    /** Изменились настройки авто-возврата и слежения камеры. */
+    void ptzSettingsChanged();
     /** Изменился календарь архива за месяц. */
     void archiveDaysChanged();
     /** Изменились записи и отметки выбранных суток. */
@@ -554,6 +601,11 @@ private:
     void setPtzError(const QString &message);
     /** Отправляет запрос к PTZ и разбирает ответ единообразно. */
     void ptzRequest(const QString &cameraKey, const QString &path, const QByteArray &body);
+    /** PATCH JSON на сервер камеры: общий путь для настроек аналитики. */
+    void patchCamera(const QString &cameraKey, const QString &path,
+                     const QJsonObject &body,
+                     const std::function<void(const QJsonDocument &)> &done,
+                     const std::function<void(const QString &)> &failed);
     void handleReply(QNetworkReply *reply, const std::function<void(const QJsonDocument &)> &done,
                      const QString &connectionId);
 
@@ -591,6 +643,14 @@ private:
     QString m_talkError;
     /** Текст отказа при чтении настроек звука — показывается в окне камеры. */
     QString m_audioError;
+
+    // Настройки аналитики и слежения: карты целиком, как их отдаёт сервер.
+    QVariantMap m_detectionSettings;
+    bool m_detectionBusy = false;
+    QString m_detectionError;
+    QVariantMap m_ptzAutoSettings;
+    QVariantMap m_ptzTrackSettings;
+    QString m_ptzSettingsError;
 
     // Архив. Сутки и записи держим раздельно: календарь перечитывают при
     // смене месяца, а шкала — при выборе дня, и это разные запросы.
