@@ -166,6 +166,7 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 		       match_types, plate_patterns, speech_patterns, plate_cooldown_sec, any_mode,
 		       camera_ids, colors, directions, user_ids, face_ids, weekdays, time_from, time_to,
 		       min_similarity, min_confidence, require_face_sec,
+		       min_speed_kmh, max_speed_kmh,
 		       actions, cooldown_sec, active, created_at,
 		       triggered_count, last_triggered_at, last_trigger_detail
 		FROM security_rules ORDER BY active DESC, name`)
@@ -183,6 +184,7 @@ func (e *SecurityRuleEngine) List(ctx context.Context) ([]domain.SecurityRule, e
 			&r.AnyMode, &r.CameraIDs, &r.Colors, &r.Directions, &r.UserIDs,
 			&r.FaceIDs, &r.Weekdays, &r.TimeFrom, &r.TimeTo,
 			&r.MinSimilarity, &r.MinConfidence, &r.RequireFaceSec,
+			&r.MinSpeedKMH, &r.MaxSpeedKMH,
 			&actionsRaw, &r.CooldownSec,
 			&r.Active, &r.CreatedAt,
 			&r.TriggeredCount, &r.LastTriggeredAt, &r.LastTriggerDetail); err != nil {
@@ -302,6 +304,19 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 	if rule.RequireFaceSec > 60 {
 		rule.RequireFaceSec = 60
 	}
+	// Скорость: отрицательной не бывает, а больше 400 км/ч по дворовой
+	// камере — явно не порог, а опечатка в поле («600» вместо «60»).
+	// Молча обрезать нельзя: тогда сценарий выглядит работающим, но не
+	// срабатывает ни на чём.
+	if rule.MinSpeedKMH < 0 || rule.MaxSpeedKMH < 0 {
+		return domain.SecurityRule{}, fmt.Errorf("скорость задаётся числом больше нуля")
+	}
+	if rule.MinSpeedKMH > 400 || rule.MaxSpeedKMH > 400 {
+		return domain.SecurityRule{}, fmt.Errorf("порог скорости — до 400 км/ч")
+	}
+	if rule.MaxSpeedKMH > 0 && rule.MinSpeedKMH > rule.MaxSpeedKMH {
+		return domain.SecurityRule{}, fmt.Errorf("нижний порог скорости больше верхнего")
+	}
 	if rule.PlateCooldownSec < 0 {
 		rule.PlateCooldownSec = 0
 	}
@@ -366,9 +381,10 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 				 plate_patterns, plate_cooldown_sec, any_mode,
 				 camera_ids, colors, weekdays, time_from, time_to,
 				 actions, cooldown_sec, active, directions, user_ids, face_ids,
-				 min_similarity, min_confidence, speech_patterns, require_face_sec)
+				 min_similarity, min_confidence, speech_patterns, require_face_sec,
+				 min_speed_kmh, max_speed_kmh)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-			        $15::jsonb, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+			        $15::jsonb, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 			RETURNING id, created_at`,
 			rule.Name, rule.ModeCodes, rule.ZoneIDs, rule.Source,
 			rule.ObjectClasses, rule.MatchTypes, rule.PlatePatterns,
@@ -377,7 +393,7 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			actions, rule.CooldownSec, rule.Active,
 			rule.Directions, rule.UserIDs, rule.FaceIDs,
 			rule.MinSimilarity, rule.MinConfidence, rule.SpeechPatterns,
-			rule.RequireFaceSec).Scan(&rule.ID, &rule.CreatedAt)
+			rule.RequireFaceSec, rule.MinSpeedKMH, rule.MaxSpeedKMH).Scan(&rule.ID, &rule.CreatedAt)
 		if err != nil {
 			return domain.SecurityRule{}, err
 		}
@@ -392,7 +408,8 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			    actions = $16::jsonb, cooldown_sec = $17, active = $18,
 			    directions = $19, user_ids = $20, face_ids = $21,
 			    min_similarity = $22, min_confidence = $23,
-			    speech_patterns = $24, require_face_sec = $25
+			    speech_patterns = $24, require_face_sec = $25,
+			    min_speed_kmh = $26, max_speed_kmh = $27
 			WHERE id = $1`,
 			id, rule.Name, rule.ModeCodes, rule.ZoneIDs, rule.Source,
 			rule.ObjectClasses, rule.MatchTypes, rule.PlatePatterns,
@@ -401,7 +418,7 @@ func (e *SecurityRuleEngine) SaveRule(ctx context.Context, id uuid.UUID, rule do
 			actions, rule.CooldownSec, rule.Active,
 			rule.Directions, rule.UserIDs, rule.FaceIDs,
 			rule.MinSimilarity, rule.MinConfidence, rule.SpeechPatterns,
-			rule.RequireFaceSec)
+			rule.RequireFaceSec, rule.MinSpeedKMH, rule.MaxSpeedKMH)
 		if err != nil {
 			return domain.SecurityRule{}, err
 		}
@@ -462,6 +479,13 @@ func rulePlaceholders(ev ruleEvent) map[string]string {
 	if ev.ACS != nil {
 		card = ev.ACS.CardNumber
 	}
+	// Скорость — числом без единиц: единицы оператор пишет в шаблоне сам
+	// («{speed} км/ч»), иначе в тексте вышло бы «73 км/ч км/ч». Пусто,
+	// если замер не производился.
+	speed := ""
+	if ev.SpeedKMH > 0 {
+		speed = fmt.Sprintf("%.0f", ev.SpeedKMH)
+	}
 	return map[string]string{
 		"camera": ev.CameraName,
 		"object": ev.ObjectClass,
@@ -469,6 +493,7 @@ func rulePlaceholders(ev ruleEvent) map[string]string {
 		"user":   ev.MatchedUserName,
 		"card":   card,
 		"plate":  ev.PlateText,
+		"speed":  speed,
 		"time":   ev.Time.Format("15:04"),
 		"detail": ev.TriggerDetail,
 	}
@@ -598,6 +623,8 @@ func (e *SecurityRuleEngine) Observe(ctx context.Context, ev natspkg.WatchEvent)
 		Similarity:      ev.MatchSimilarity,
 		Confidence:      ev.Confidence,
 		Crossing:        ev.Crossing,
+		SpeedKMH:        ev.SpeedKMH,
+		SpeedDir:        ev.SpeedDir,
 		PlateText:       ev.PlateText,
 		SpeechText:      ev.SpeechText,
 		SpeechSeconds:   ev.SpeechSeconds,
@@ -684,6 +711,14 @@ type ruleEvent struct {
 	// линия.
 	Crossing  string
 	PlateText string
+	// SpeedKMH — измеренная скорость машины, км/ч; ноль — замера нет.
+	// SpeedDir — направление проезда по рубежам (forward/backward).
+	//
+	// Нужны условию «машина быстрее 60 км/ч» и подстановке {speed} в
+	// тексте уведомления: без числа оператору нечем подтвердить, что
+	// сценарий сработал по делу.
+	SpeedKMH float64
+	SpeedDir string
 	// SpeechText — текст распознанной фразы; есть только у события речи
 	// (класс speech). У остальных пусто, и условие по словам не выполнено.
 	SpeechText string
@@ -1126,9 +1161,36 @@ func (e *SecurityRuleEngine) ruleMatchesEvent(rule domain.SecurityRule, ev ruleE
 	// направления (линия на камере не нарисована либо детектор не прислал
 	// crossing) условие не выполняет: лучше не сработать, чем открыть ворота
 	// не в ту сторону.
-	if len(rule.Directions) > 0 && !containsStr(rule.Directions, ev.Crossing) {
+	//
+	// У замеров скорости своё направление — по рубежам (speed_dir):
+	// подставляем его, чтобы одно условие «направление» работало и для
+	// линии, и для скорости.
+	direction := ev.Crossing
+	if direction == "" {
+		direction = ev.SpeedDir
+	}
+	if len(rule.Directions) > 0 && !containsStr(rule.Directions, direction) {
 		fails = append(fails, ruleReject{key: "direction",
-			detail: fmt.Sprintf("направление «%s» не входит в условия сценария", ev.Crossing)})
+			detail: fmt.Sprintf("направление «%s» не входит в условия сценария", direction)})
+	}
+
+	// Скорость машины: «быстрее 60 км/ч» или «медленнее 10 км/ч». Событие
+	// без замера условие не выполняет: «быстрее 60» требует числа, а не
+	// догадки, а «медленнее 10» не должно срабатывать на каждого пешехода.
+	if rule.MinSpeedKMH > 0 || rule.MaxSpeedKMH > 0 {
+		switch {
+		case ev.SpeedKMH <= 0:
+			fails = append(fails, ruleReject{key: "speed",
+				detail: "скорость не измерена: у камеры не заданы рубежи или событие не про машину"})
+		case rule.MinSpeedKMH > 0 && ev.SpeedKMH < rule.MinSpeedKMH:
+			fails = append(fails, ruleReject{key: "speed",
+				detail: fmt.Sprintf("скорость %.0f км/ч ниже порога %.0f км/ч",
+					ev.SpeedKMH, rule.MinSpeedKMH)})
+		case rule.MaxSpeedKMH > 0 && ev.SpeedKMH > rule.MaxSpeedKMH:
+			fails = append(fails, ruleReject{key: "speed",
+				detail: fmt.Sprintf("скорость %.0f км/ч выше порога %.0f км/ч",
+					ev.SpeedKMH, rule.MaxSpeedKMH)})
+		}
 	}
 
 	// Пользователь сервера, к которому привязан номер: «приехал пользователь
@@ -1335,7 +1397,7 @@ func (e *SecurityRuleEngine) apply(ctx context.Context, rule domain.SecurityRule
 				continue
 			}
 			pre, post := act.Record.PreSec, act.Record.PostSec
-			trigger := ruleClipTrigger(ev.ObjectClass)
+			trigger := ruleClipTriggerFor(ev)
 			e.recorder.HandleRuleClip(ctx, camID, ev.Time, pre, post, trigger,
 				rule.Name+": "+ev.TriggerDetail)
 		}
@@ -1658,6 +1720,12 @@ func ruleTriggerDetail(ev ruleEvent) string {
 		if ev.MatchedName != "" {
 			parts = append(parts, ev.MatchedName)
 		}
+	case ev.SpeedKMH > 0:
+		// У замера скорости главное — число: «въезд · 73 км/ч · car».
+		parts = append(parts, fmt.Sprintf("%.0f км/ч", ev.SpeedKMH))
+		if ev.ObjectClass != "" {
+			parts = append(parts, ev.ObjectClass)
+		}
 	case ev.PlateText != "":
 		parts = append(parts, ev.PlateText)
 	case ev.MatchedName != "":
@@ -1722,6 +1790,18 @@ func ruleClipTrigger(objectClass string) domain.TriggerType {
 		return domain.TriggerSpeech
 	}
 	return domain.TriggerObject
+}
+
+// ruleClipTriggerFor — тот же выбор, но с учётом замера скорости.
+//
+// Скорость — признак события, а не класс объекта: машина остаётся
+// машиной, но в архиве запись по сценарию «быстрее 60» должна быть
+// помечена своим триггером, иначе её не отличить от обычной детекции.
+func ruleClipTriggerFor(ev ruleEvent) domain.TriggerType {
+	if ev.SpeedKMH > 0 {
+		return domain.TriggerSpeed
+	}
+	return ruleClipTrigger(ev.ObjectClass)
 }
 
 // speechClipPath возвращает путь к звуку сказанной фразы.

@@ -1125,6 +1125,11 @@ export default {
     trust: '신뢰도',
     minSimilarity: '일치 유사도',
     minConfidence: '탐지 신뢰도',
+    speedRange: '속도',
+    minSpeed: '느리면 안 됨, km/h',
+    maxSpeed: '빠르면 안 됨, km/h',
+    speedHint:
+      '탐지 설정에서 두 경계선과 그 사이 거리를 지정한 카메라에서 동작합니다. 속도 측정이 없는 이벤트는 조건을 만족하지 않습니다. 비우거나 0이면 속도를 확인하지 않습니다. 알림 문구에서 {speed} 치환을 사용할 수 있습니다.',
     trustHint: '0에서 1 사이의 비율(0.5 = 절반, 0.6 = 60 %), 비우거나 0이면 조건을 확인하지 않습니다. 유사도는 인식된 얼굴과 비교됩니다: 0.40으로 일치한 얼굴은 임계값 0.5의 시나리오를 실행하지 않습니다. 신뢰도는 프레임에 대한 탐지기 점수로, 작고 흐린 얼굴은 통과하지 못합니다.',
     history: '히스토리',
     historyHint: '무엇이 언제 실행되었는지: 프레임, 신뢰도 및 수행한 동작',
@@ -1862,6 +1867,21 @@ export default {
     crossingsCount: '{{hours}}시간 통과선: 정방향 {{forward}}, 역방향 {{backward}}',
     removeLine: '선 지우기',
 
+    speedTitle: '두 경계선으로 차량 속도 측정',
+    speedHintEmpty: '화면을 두 번 클릭하세요 — 경계선 A(카메라에 가까운 쪽)',
+    speedHintAOne: '경계선 A의 두 번째 점을 찍으세요',
+    speedHintB: '이제 경계선 B의 양 끝 — 도로 더 먼 쪽',
+    speedHintDone: '두 경계선이 지정되었습니다. 다시 클릭하면 새로 시작합니다',
+    speedDistance: '경계선 간 거리, m',
+    speedMin: '이보다 느리면, km/h — 무시',
+    speedMax: '이보다 빠르면, km/h — 무시',
+    speedEnabled: '차량 속도 측정',
+    speedClear: '경계선 초기화',
+    speedIncomplete:
+      '측정에는 각각 두 점인 두 경계선과 0보다 큰 거리가 필요합니다. 없으면 속도를 계산하지 않습니다',
+    speedHintAccuracy:
+      '속도 = 거리 / 두 선을 지나는 시간. 거리는 화면이 아니라 도로에서 재세요: 미터 오차는 그대로 km/h 오차가 됩니다. 레이더 없이 정확도는 보통 ±10–20 %입니다. A를 지나고 B를 지난 차는 정방향으로 봅니다.',
+
     plateTitle: '번호판 인식',
     vehicleAttrsTitle: '차량 속성',
     vehicleAttrs: '제조사, 모델, 차종, 색상 판별',
@@ -2370,6 +2390,7 @@ export default {
       external: '외부 신호',
       audio: '소리',
       speech: '음성',
+      speed: '차량 속도',
     },
 
     rulesAbout: '무엇을 알릴지',
@@ -2683,6 +2704,7 @@ export default {
       acs: '출입 통제',
       audio: '소리',
       speech: '음성',
+      speed: '속도',
       manual: '수동',
       always: '상시',
     },
@@ -3282,6 +3304,7 @@ export default {
     kindLine: '선 통과',
     kindFace: '얼굴',
     kindPlate: '번호판',
+    kindSpeed: '속도',
     objectLabel: '객체:',
     all: '전체',
     foundOf: '이 페이지 {{total}}건 중 {{found}}건',
@@ -3311,6 +3334,7 @@ export default {
     snapshotAlt: '이벤트 스냅숏',
     crossingForward: '통과선: 정방향',
     crossingBackward: '통과선: 역방향',
+    speedKmh: '{{value}} km/h',
 
     back: '← 이전',
     forward: '다음 →',

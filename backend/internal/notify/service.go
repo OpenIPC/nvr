@@ -724,6 +724,8 @@ func buildMessage(ev Event) string {
 		b.WriteString("Распознано лицо")
 	case string(domain.TriggerLine):
 		b.WriteString("Пересечена линия")
+	case string(domain.TriggerSpeed):
+		b.WriteString("Скорость машины")
 	case string(domain.TriggerACS):
 		b.WriteString("Событие доступа")
 	case string(domain.TriggerExternal):
@@ -751,6 +753,9 @@ func buildMessage(ev Event) string {
 			// Фраза — главное в сообщении о речи, поэтому отдельной
 			// строкой и жирным: по ней оператор и понимает, что случилось.
 			b.WriteString("Фраза: <b>" + html.EscapeString(ev.Detail) + "</b>\n")
+		case string(domain.TriggerSpeed):
+			// Скорость — то же главное число, отдельной строкой.
+			b.WriteString("Скорость: <b>" + html.EscapeString(ev.Detail) + "</b>\n")
 		default:
 			b.WriteString("Детали: " + html.EscapeString(ev.Detail) + "\n")
 		}

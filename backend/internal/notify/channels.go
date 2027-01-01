@@ -276,6 +276,8 @@ func buildMaxMessage(ev Event) string {
 		b.WriteString("**Распознано лицо**\n")
 	case string(domain.TriggerLine):
 		b.WriteString("**Пересечена линия**\n")
+	case string(domain.TriggerSpeed):
+		b.WriteString("**Скорость машины**\n")
 	case string(domain.TriggerACS):
 		b.WriteString("**Событие доступа**\n")
 	case string(domain.TriggerExternal):
@@ -298,6 +300,8 @@ func buildMaxMessage(ev Event) string {
 			b.WriteString("Человек: " + ev.Detail + "\n")
 		case "speech":
 			b.WriteString("Фраза: " + ev.Detail + "\n")
+		case string(domain.TriggerSpeed):
+			b.WriteString("Скорость: " + ev.Detail + "\n")
 		default:
 			b.WriteString("Детали: " + ev.Detail + "\n")
 		}

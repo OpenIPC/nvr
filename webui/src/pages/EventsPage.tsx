@@ -39,6 +39,7 @@ const KIND_OPTIONS: { value: string; key: string }[] = [
   { value: 'line', key: 'eventsPage.kindLine' },
   { value: 'face', key: 'eventsPage.kindFace' },
   { value: 'plate', key: 'eventsPage.kindPlate' },
+  { value: 'speed', key: 'eventsPage.kindSpeed' },
 ]
 
 const OBJECT_OPTIONS: { value: string; key: string }[] = [
@@ -433,6 +434,20 @@ export default function EventsPage() {
                               {ev.metadata.crossing === 'backward'
                                 ? t('eventsPage.crossingBackward')
                                 : t('eventsPage.crossingForward')}
+                            </span>
+                          )}
+                          {/* Скорость машины по замерам на двух рубежах:
+                              число и есть новость, поэтому бейдж заметный
+                              и с единицами — иначе «73» читалось бы как ID. */}
+                          {typeof ev.metadata?.speed_kmh === 'number' && ev.metadata.speed_kmh > 0 && (
+                            <span style={{
+                              fontSize: 12, fontWeight: 700, padding: '1px 7px', borderRadius: 4,
+                              background: 'rgba(245,158,11,0.18)',
+                              color: '#f59e0b', whiteSpace: 'nowrap',
+                            }} title={ev.metadata.speed_dir === 'backward'
+                              ? t('eventsPage.crossingBackward')
+                              : t('eventsPage.crossingForward')}>
+                              {t('eventsPage.speedKmh', { value: Math.round(ev.metadata.speed_kmh) })}
                             </span>
                           )}
                         </span>

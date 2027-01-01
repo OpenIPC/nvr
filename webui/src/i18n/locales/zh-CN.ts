@@ -1110,6 +1110,11 @@ export default {
     minSimilarity: '匹配相似度',
     minConfidence: '检测置信度',
     trustHint: '0 到 1 的比例（0.5 表示一半，0.6 表示 60 %），留空或 0 表示不检查该条件。相似度与已识别的面孔比较：相似度 0.40 的面孔不会触发阈值为 0.5 的场景。置信度是检测器对画面的评分，小而模糊的人脸无法通过。',
+    speedRange: '速度',
+    minSpeed: '不低于，公里/小时',
+    maxSpeed: '不高于，公里/小时',
+    speedHint:
+      '适用于在检测设置中设置了两条界线及其间距的摄像机。没有速度测量的事件不满足该条件。留空或 0 表示不检查速度。通知文本中可使用 {speed} 占位符。',
     history: '历史',
     historyHint: '何时触发、由哪幅画面触发以及执行了哪些动作',
     historyTitle: '触发历史：{{name}}',
@@ -1841,6 +1846,21 @@ export default {
     crossingsCount: '{{hours}} 小时内越线：正向 {{forward}}，反向 {{backward}}',
     removeLine: '清除线',
 
+    speedTitle: '两条界线测车速',
+    speedHintEmpty: '在画面上点击两次——这是界线 A（更靠近摄像机）',
+    speedHintAOne: '放置界线 A 的第二个端点',
+    speedHintB: '再放置界线 B 的两个端点——沿路更远处',
+    speedHintDone: '两条界线已设置。再次点击可重新开始',
+    speedDistance: '两条界线之间的距离，米',
+    speedMin: '更慢，公里/小时 —— 忽略',
+    speedMax: '更快，公里/小时 —— 忽略',
+    speedEnabled: '测量车辆速度',
+    speedClear: '重置界线',
+    speedIncomplete:
+      '测量需要两条各有两个端点的界线以及大于零的距离——否则不会计算速度',
+    speedHintAccuracy:
+      '速度 = 距离 / 越过两条线的时间。距离请在道路上测量（卷尺、步测、地图），不要按画面量：米的误差就是公里/小时的误差。没有雷达时精度通常为 ±10–20 %，这是“有人开得快”，不是罚单。先过 A 再过 B 视为正向。',
+
     plateTitle: '车牌识别',
     vehicleAttrsTitle: '车辆属性',
     vehicleAttrs: '识别品牌、型号、车身和颜色',
@@ -2336,6 +2356,7 @@ export default {
       external: '外部信号',
       audio: '声音',
       speech: '语音',
+      speed: '车速',
     },
 
     rulesAbout: '上报什么',
@@ -2644,6 +2665,7 @@ export default {
       acs: '门禁',
       audio: '声音',
       speech: '语音',
+      speed: '速度',
       manual: '手动',
       always: '持续',
     },
@@ -3240,6 +3262,7 @@ export default {
     kindLine: '越线',
     kindFace: '人脸',
     kindPlate: '车牌',
+    kindSpeed: '速度',
     objectLabel: '目标：',
     all: '全部',
     foundOf: '本页 {{total}} 条中符合 {{found}} 条',
@@ -3269,6 +3292,7 @@ export default {
     snapshotAlt: '事件抓图',
     crossingForward: '越线：正向',
     crossingBackward: '越线：反向',
+    speedKmh: '{{value}} km/h',
 
     back: '← 上一页',
     forward: '下一页 →',

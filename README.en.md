@@ -257,6 +257,28 @@ confidence and the camera they belong to.
 
 ![Detection events](docs/screenshots/07-events.png)
 
+### Car speed across two virtual borders
+
+There is no radar, so speed is estimated from video: two borders are drawn
+across the road on the camera frame and the real distance between them is
+entered in metres. The detector notes when a car's track crosses each border
+and divides the distance by the time between the crossings. The crossing
+moment is interpolated between neighbouring frames, so a low frame rate does
+not turn 60 km/h into 90.
+
+The direction comes from the borders: A then B is “forward”. A measurement
+shows up in the events journal as its own kind “Speed” (a `73 km/h` badge),
+and a scenario can trigger on speed: “car faster than 60 km/h at the
+entrance → clip and video to Telegram”, with the `{speed}` placeholder in the
+notification text.
+
+![Speed borders setup](docs/screenshots/49-speed-settings.png)
+
+Without a radar the accuracy is usually ±10–20 %: what matters most is
+measuring the distance between the borders along the road. This is an
+estimate (“someone drove fast”), not a measuring instrument for fines.
+Details — [docs/SPEED.md](docs/SPEED.md).
+
 ### Archive
 
 Recordings with the reason (object, face, plate, line, continuous recording),
@@ -766,6 +788,7 @@ sudo ./scripts/install-service.sh --uninstall   # remove autostart
 | [docs/API.md](docs/API.md) | Full description of the REST API with examples |
 | [docs/DETECTION-QUALITY.md](docs/DETECTION-QUALITY.md) | Tuning detection accuracy: how to remove false positives and get an object back into a recording |
 | [docs/AUDIO.md](docs/AUDIO.md) | Audio: sound events, speech to text, voice print directory, stop words and speech scenarios, notifications with audio and video |
+| [docs/SPEED.md](docs/SPEED.md) | Car speed without a radar: two virtual borders on the frame, the distance between them, accuracy and limitations |
 | [docs/PLANS.md](docs/PLANS.md) | Floor plans: layouts, equipment placement, device state |
 | [docs/SWITCHES.md](docs/SWITCHES.md) | PoE switches: discovery, port monitoring, rebooting cameras by power, differences between models |
 | [docs/CAMERA-VENDORS.md](docs/CAMERA-VENDORS.md) | Cameras of other manufacturers: the common ONVIF layer, the Hikvision adapter, authorisation, verified capabilities |

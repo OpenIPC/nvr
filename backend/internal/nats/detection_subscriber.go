@@ -212,6 +212,13 @@ type WatchEvent struct {
 	// Crossing — направление пересечения линии камеры: forward или
 	// backward. Пусто — событие не про пересечение линии.
 	Crossing string
+	// SpeedKMH — измеренная скорость машины (metadata.speed_kmh). Ноль —
+	// замер не производился (у камеры нет калибровки рубежей или
+	// событие не про машину).
+	SpeedKMH float64
+	// SpeedDir — направление проезда по рубежам: forward (от линии A к
+	// линии B) или backward. Пусто — события скорости нет.
+	SpeedDir string
 	// PlateText — сырой номер от OCR: в триггере он бывает подписан
 	// («неизвестный: А123ВС»), а сравнивать нужно сам знак.
 	PlateText string
@@ -1115,6 +1122,10 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 		// события (crossing: forward/backward). Без этой передачи условие
 		// сценария «заехал / выехал» не видело бы, куда шёл объект.
 		crossing, _ := ev.Metadata["crossing"].(string)
+		// Скорость машины: детектор пишет её в метаданные (speed_kmh,
+		// speed_dir), когда трек прошёл оба виртуальных рубежа камеры.
+		speedKMH, _ := ev.Metadata["speed_kmh"].(float64)
+		speedDir, _ := ev.Metadata["speed_dir"].(string)
 		plateText := ""
 		if ev.RecognizePlate != nil {
 			plateText = ev.RecognizePlate.Text
@@ -1137,6 +1148,8 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 			MatchType:       string(match.Type),
 			Confidence:      ev.Confidence,
 			Crossing:        crossing,
+			SpeedKMH:        speedKMH,
+			SpeedDir:        speedDir,
 			PlateText:       plateText,
 			Triggers:        watchTriggers,
 			Embedding:       ev.Embedding,
@@ -1358,6 +1371,16 @@ func (s *DetectionSubscriber) triggersFor(ev *DetectionEvent,
 			add(domain.TriggerFace, match.Name)
 		default:
 			add(domain.TriggerFace, "неизвестное лицо")
+		}
+	}
+
+	// Замер скорости машины: детектор ставит speed_kmh в метаданные,
+	// когда трек прошёл оба рубежа камеры. Триггер идёт первым — он и
+	// есть повод события: «машина 73 км/ч» важнее, чем «обнаружена
+	// машина».
+	if ev.Metadata != nil {
+		if speed, ok := numberFromMeta(ev.Metadata["speed_kmh"]); ok && speed > 0 {
+			add(domain.TriggerSpeed, fmt.Sprintf("%.0f км/ч", speed))
 		}
 	}
 

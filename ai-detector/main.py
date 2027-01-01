@@ -55,6 +55,7 @@ from detection_config import (
     DetectionConfigStore,
     EpisodeTracker,
     LineCrossingTracker,
+    bbox_bottom_center,
     bbox_center,
 )
 from recognition import (FaceRecognizer, PlateRecognizer, plate_ocr_engine,
@@ -66,6 +67,7 @@ from plate_confirm import PlateConfirm
 from audio_pipeline import AudioPipeline
 from speech_pipeline import SpeechPipeline
 from speaker import SpeakerEmbedder
+from speed import VEHICLE_CLASSES, SpeedEstimator
 from embeddings import crop_with_padding
 from attributes import dominant_color, dominant_colors_by_parts
 from snapshot_verify import keeps_object, to_fraction
@@ -803,6 +805,10 @@ async def main():
         logger.warning("DATABASE_URL не задан — фильтрация по настройкам отключена")
 
     crossings = LineCrossingTracker()
+    # Скорость машин по двум рубежам (см. speed.py). Состояние — по треку
+    # на камеру: без него нельзя связать пересечение первого рубежа со
+    # вторым.
+    speeds = SpeedEstimator()
     # Эпизоды: пока объект в кадре, повторных событий не пишем — иначе одна
     # машина у подъезда дает десятки записей за вечер (см. EpisodeTracker).
     episodes = EpisodeTracker(float(os.getenv("EPISODE_GAP_SEC", "60")))
@@ -1865,6 +1871,36 @@ async def main():
                             f"у {missing_track} объектов нет track_id "
                             f"(трекер не даёт идентификаторов)")
 
+            # Скорость машин по двум рубежам (см. speed.py). Считаем здесь
+            # же, ДО фильтров: кадры, на которых машина шла между рубежами,
+            # нельзя отбрасывать паузой или эпизодом. Иначе момент
+            # пересечения второго рубежа теряется, и замера нет вовсе — а
+            # внешне это выглядит как «калибровка неправильная», хотя дело
+            # в фильтрах.
+            speed_hits: list[dict | None] = [None] * len(raw_events)
+            if cfg.wants_speed:
+                for i, ev in enumerate(raw_events):
+                    if ev.get("object_class") in RECOGNITION_CLASSES:
+                        continue
+                    # Скорость меряется только у машин: у человека и
+                    # собаки она никому не нужна, а события — лишние.
+                    if ev.get("object_class") not in VEHICLE_CLASSES:
+                        continue
+                    track_id = ev.get("track_id")
+                    if track_id is None:
+                        # Без трека нет истории: одна рамка не говорит, куда
+                        # и как быстро едет машина.
+                        continue
+                    point = bbox_bottom_center(ev["bbox"], w, h)
+                    # Время берём из кадра, а не из часов: интервал между
+                    # рубежами должен считаться по видеокадрам, а не по
+                    # скорости разбора.
+                    frame_ts = float(ev.get("timestamp") or time.time())
+                    hit = speeds.update(camera_id, track_id, point, frame_ts,
+                                        cfg.speed, w, h)
+                    if hit is not None:
+                        speed_hits[i] = hit.to_metadata()
+
             for i, ev in enumerate(raw_events):
                 direction = crossed[i]
                 if direction is not None:
@@ -1889,6 +1925,27 @@ async def main():
                     logger.info(
                         f"[{camera_id[:8]}] пересечение линии: "
                         f"{direction} ({ev['object_class']}, трек {ev['track_id']})")
+                    continue
+
+                # Скорость машины: трек прошёл оба рубежа. Событие — такое
+                # же самостоятельное, как пересечение линии: пауза и эпизод
+                # его не гасят, фильтры «это объект» остаются.
+                speed_meta = speed_hits[i] if i < len(speed_hits) else None
+                if speed_meta is not None:
+                    speed_reason = config_store.object_filter_reason(
+                        cfg, ev["object_class"], ev["confidence"], ev["bbox"], w, h)
+                    if speed_reason:
+                        note(ev, "rejected", f"speed:{speed_reason}")
+                        continue
+                    ev["metadata"] = speed_meta
+                    note(ev, "accepted", f"speed:{speed_meta['speed_kmh']:.0f}")
+                    events.append(ev)
+                    logger.info(
+                        f"[{camera_id[:8]}] скорость "
+                        f"{speed_meta['speed_kmh']:.0f} км/ч ({ev['object_class']}, "
+                        f"трек {ev['track_id']}, {speed_meta['speed_dir']}, "
+                        f"рубежи {cfg.speed.distance_m:g} м, "
+                        f"кадров {speed_meta['speed_frames']})")
                     continue
 
                 # Лица и номера не участвуют в пересечении линии: они

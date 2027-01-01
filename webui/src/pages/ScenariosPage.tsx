@@ -210,6 +210,7 @@ export default function ScenariosPage() {
     plate_cooldown_sec: 60, any_mode: true,
     camera_ids: [], colors: [], directions: [], user_ids: [], face_ids: [],
     min_similarity: 0, min_confidence: 0,
+    min_speed_kmh: 0, max_speed_kmh: 0,
     weekdays: [], time_from: '', time_to: '',
     actions: {},
     cooldown_sec: 0, active: true, created_at: '',
@@ -272,6 +273,8 @@ export default function ScenariosPage() {
         face_ids: draft.face_ids,
         min_similarity: draft.min_similarity || 0,
         min_confidence: draft.min_confidence || 0,
+        min_speed_kmh: draft.min_speed_kmh || 0,
+        max_speed_kmh: draft.max_speed_kmh || 0,
         weekdays: draft.weekdays,
         time_from: draft.time_from,
         time_to: draft.time_to,
@@ -491,6 +494,7 @@ export default function ScenariosPage() {
                             object_classes: [], match_types: [], plate_patterns: [],
                             colors: [], directions: [], face_ids: [],
                             min_similarity: 0, min_confidence: 0,
+                            min_speed_kmh: 0, max_speed_kmh: 0,
                           }
                         : {}),
                     })
@@ -662,6 +666,45 @@ export default function ScenariosPage() {
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                     {t('scenariosPage.trustHint')}
+                  </div>
+
+                  {/* Скорость машины: «быстрее 60 км/ч» — превышение, «медленнее
+                      10» — подозрительное топтание у ворот. Скорость меряется
+                      по двум рубежам в настройках детекции камеры; событие
+                      без замера условие не выполняет. */}
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.speedRange')}
+                  </div>
+                  <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                    <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        {t('scenariosPage.minSpeed')}
+                      </span>
+                      <input className="input" type="number" style={{ width: 140, fontSize: 13 }}
+                        min={0} max={400} step={5}
+                        value={draft.min_speed_kmh || ''}
+                        placeholder="0"
+                        onChange={(e) => setDraft({
+                          ...draft,
+                          min_speed_kmh: Math.min(400, Math.max(0, Number(e.target.value) || 0)),
+                        })} />
+                    </label>
+                    <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        {t('scenariosPage.maxSpeed')}
+                      </span>
+                      <input className="input" type="number" style={{ width: 140, fontSize: 13 }}
+                        min={0} max={400} step={5}
+                        value={draft.max_speed_kmh || ''}
+                        placeholder="0"
+                        onChange={(e) => setDraft({
+                          ...draft,
+                          max_speed_kmh: Math.min(400, Math.max(0, Number(e.target.value) || 0)),
+                        })} />
+                    </label>
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                    {t('scenariosPage.speedHint')}
                   </div>
 
                   {/* Направление пересечения линии камеры: «заехал» и
@@ -1402,6 +1445,15 @@ function describeWhen(
   if (rule.directions.length > 0) {
     parts.push(`${t('scenariosPage.directions')}: ${rule.directions
       .map((d) => t(`scenariosPage.direction_${d}`, { defaultValue: d })).join(', ')}`)
+  }
+  if ((rule.min_speed_kmh || 0) > 0 || (rule.max_speed_kmh || 0) > 0) {
+    if ((rule.min_speed_kmh || 0) > 0 && (rule.max_speed_kmh || 0) > 0) {
+      parts.push(`${t('scenariosPage.speedRange')}: ${rule.min_speed_kmh}–${rule.max_speed_kmh} км/ч`)
+    } else if ((rule.min_speed_kmh || 0) > 0) {
+      parts.push(`${t('scenariosPage.speedRange')}: ≥ ${rule.min_speed_kmh} км/ч`)
+    } else {
+      parts.push(`${t('scenariosPage.speedRange')}: ≤ ${rule.max_speed_kmh} км/ч`)
+    }
   }
   if (rule.camera_ids.length > 0) {
     parts.push(`${t('scenariosPage.cameras')}: ${rule.camera_ids.map(cameraName).join(', ')}`)

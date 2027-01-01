@@ -269,6 +269,7 @@ const TRIGGER_KEYS: Record<string, string> = {
   acs: 'recordingsPage.triggers.acs',
   audio: 'recordingsPage.triggers.audio',
   speech: 'recordingsPage.triggers.speech',
+  speed: 'recordingsPage.triggers.speed',
   manual: 'recordingsPage.triggers.manual',
   always: 'recordingsPage.triggers.always',
 }

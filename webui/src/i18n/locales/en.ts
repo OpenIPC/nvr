@@ -1241,6 +1241,11 @@ export default {
     trust: 'Confidence',
     minSimilarity: 'Match similarity',
     minConfidence: 'Detection confidence',
+    speedRange: 'Speed',
+    minSpeed: 'Not slower, km/h',
+    maxSpeed: 'Not faster, km/h',
+    speedHint:
+      'Works on cameras where two borders and the distance between them are set in detection settings. An event without a speed measurement does not satisfy the condition: “faster than 60” will not trigger on a pedestrian. Empty or 0 — speed is not checked. The notification text supports the {speed} placeholder.',
     trustHint: 'Fractions from 0 to 1 (0.5 = half, 0.6 = 60 %); empty or 0 means the condition is not checked. Similarity is compared to the recognised face: a face matched at 0.40 will not trigger a scenario with threshold 0.5. Confidence is the detector score for the frame: small and blurry faces do not pass it.',
     history: 'History',
     historyHint: 'What triggered and when: frame, confidence and performed actions',
@@ -1974,6 +1979,23 @@ export default {
     crossingsCount: 'Crossings in {{hours}} h: forward — {{forward}}, backward — {{backward}}',
     removeLine: 'Remove the line',
 
+    // Car speed by two borders: no radar, so two lines on the frame and a
+    // known distance between them.
+    speedTitle: 'Car speed across two borders',
+    speedHintEmpty: 'Click the frame twice — this is border A (closer to the camera)',
+    speedHintAOne: 'Place the second point of border A',
+    speedHintB: 'Now the two ends of border B — further down the road',
+    speedHintDone: 'Both borders are set. Click again to start over',
+    speedDistance: 'Distance between borders, m',
+    speedMin: 'Slower, km/h — ignore',
+    speedMax: 'Faster, km/h — ignore',
+    speedEnabled: 'Measure car speed',
+    speedClear: 'Reset borders',
+    speedIncomplete:
+      'A measurement needs both borders with two points each and a distance above zero — otherwise speed will not be measured',
+    speedHintAccuracy:
+      'Speed = distance / time between the crossings. Measure the distance on the road (tape, steps, map), not on the frame: an error in metres is the same error in km/h. Without a radar the accuracy is usually ±10–20 % — this is “someone drove fast”, not a fine. A car that crosses A then B counts as moving forward.',
+
     detectSourceTitle: 'Which stream feeds detection',
     detectSourceHint:
       'Detection normally runs on the sub stream: it is much cheaper in CPU and memory. The main stream is for scenes where objects are small — a distant fence, licence plates.',
@@ -2527,6 +2549,7 @@ export default {
       external: 'External signals',
       audio: 'Sounds',
       speech: 'Speech',
+      speed: 'Car speed',
     },
 
     rulesAbout: 'What to report',
@@ -2850,6 +2873,7 @@ export default {
       acs: 'access control',
       audio: 'sounds',
       speech: 'speech',
+      speed: 'speed',
       manual: 'manual',
       always: 'continuous',
     },
@@ -3612,6 +3636,7 @@ export default {
     kindLine: 'Line crossing',
     kindFace: 'Faces',
     kindPlate: 'Plates',
+    kindSpeed: 'Speed',
     objectLabel: 'Object:',
     all: 'All',
     foundOf: '{{found}} of {{total}} found on the page',
@@ -3641,6 +3666,7 @@ export default {
     snapshotAlt: 'event snapshot',
     crossingForward: 'line crossed: forward',
     crossingBackward: 'line crossed: backward',
+    speedKmh: '{{value}} km/h',
 
     back: '← Back',
     forward: 'Forward →',
