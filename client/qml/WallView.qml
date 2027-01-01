@@ -356,6 +356,14 @@ Item {
                                        "(на каждую ячейку отдельный поток)")
                 }
 
+                // Справка — тут же, на панели: вопрос «а как?» возникает
+                // посреди смены, и искать её в меню «Настройки» никто не
+                // станет.
+                Button {
+                    text: qsTr("Справка")
+                    onClicked: helpView.open()
+                }
+
                 Button {
                     text: qsTr("Выйти")
                     onClicked: Api.logout()
@@ -488,6 +496,16 @@ Item {
         id: analyticsView
     }
 
+    // Сводка по камере: отдельное окно по той же причине, что и аналитика.
+    ReportsWindow {
+        id: reportsView
+    }
+
+    // Справка клиента: документ из поставки.
+    HelpWindow {
+        id: helpView
+    }
+
     // Окно уведомления о тревоге поверх остальных окон (когда стена
     // не в фокусе).
     AlarmPopup {
@@ -526,6 +544,17 @@ Item {
             onTriggered: {
                 var cameraId = wall.cellCamera(wall.menuCellIndex)
                 analyticsView.open(cameraId, Api.cameraName(cameraId))
+            }
+        }
+
+        // Сводка по камере — отдельным окном: её смотрят не во время
+        // наблюдения, а когда надо понять, что показала камера за неделю.
+        MenuItem {
+            text: qsTr("Отчёты…")
+            enabled: wall.cellCamera(wall.menuCellIndex).length > 0
+            onTriggered: {
+                var cameraId = wall.cellCamera(wall.menuCellIndex)
+                reportsView.open(cameraId, Api.cameraName(cameraId))
             }
         }
 

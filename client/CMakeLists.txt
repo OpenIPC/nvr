@@ -71,6 +71,7 @@ qt_add_executable(nvr-wall
     src/audio/AlarmSound.cpp
     src/audio/AudioPlayer.cpp
     src/audio/TalkSession.cpp
+    src/help/HelpText.cpp
     src/live/LiveEvents.cpp
     src/live/TrackStream.cpp
     src/video/ArchivePlayer.cpp

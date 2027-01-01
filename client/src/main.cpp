@@ -21,6 +21,7 @@
 #include "audio/AlarmSound.h"
 #include "audio/AudioPlayer.h"
 #include "audio/TalkSession.h"
+#include "help/HelpText.h"
 #include "live/LiveEvents.h"
 #include "live/TrackStream.h"
 #include "video/ArchivePlayer.h"
@@ -365,6 +366,11 @@ int main(int argc, char *argv[])
     // по долгоживущему соединению, а QML-код не умеет читать такой поток.
     LiveEvents live(&api);
     qmlRegisterSingletonInstance("Nvr", 1, 0, "Live", &live);
+
+    // Справка читается один раз при запуске: документ лежит рядом
+    // с интерфейсом, и открывается без сети.
+    HelpText help;
+    qmlRegisterSingletonInstance("Nvr", 1, 0, "Help", &help);
 
     // Звук тревоги — один на приложение: сигнал один и тот же, сколько бы
     // экранов ни было, а два одновременных тона сливались бы в гул.

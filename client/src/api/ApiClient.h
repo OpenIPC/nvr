@@ -338,6 +338,35 @@ public:
 
     QVariantMap ptzAutoSettings() const { return m_ptzAutoSettings; }
     QVariantMap ptzTrackSettings() const { return m_ptzTrackSettings; }
+
+    /**
+     * Отчёты по камере за период: пересечения линии, посетители и
+     * тепловая карта.
+     *
+     * Три карты, а не одна: сервер отдаёт их разными запросами и считает
+     * по-разному, а сводке на экране нужны все три сразу. Карты — как
+     * пришло с сервера: полей немного, и разбирать их в C++ незачем.
+     */
+    Q_PROPERTY(QVariantMap reportCrossings READ reportCrossings NOTIFY reportChanged)
+    Q_PROPERTY(QVariantMap reportVisitors READ reportVisitors NOTIFY reportChanged)
+    Q_PROPERTY(QVariantMap reportHeatmap READ reportHeatmap NOTIFY reportChanged)
+    Q_PROPERTY(bool reportBusy READ reportBusy NOTIFY reportBusyChanged)
+    /** Причина отказа: нет права на камеру, сервер не ответил. */
+    Q_PROPERTY(QString reportError READ reportError NOTIFY reportChanged)
+
+    QVariantMap reportCrossings() const { return m_reportCrossings; }
+    QVariantMap reportVisitors() const { return m_reportVisitors; }
+    QVariantMap reportHeatmap() const { return m_reportHeatmap; }
+    bool reportBusy() const { return m_reportBusy; }
+    QString reportError() const { return m_reportError; }
+
+    /**
+     * Читает сводку по камере за период.
+     *
+     * Период — в часах: сутки, неделя, месяц. Ответы приходят по одному,
+     * а показать их надо вместе, поэтому окно смотрит на reportBusy.
+     */
+    Q_INVOKABLE void loadCameraReport(const QString &cameraKey, int hours);
     QString ptzSettingsError() const { return m_ptzSettingsError; }
 
     Q_INVOKABLE void loadPtzAuto(const QString &cameraKey);
@@ -541,6 +570,9 @@ signals:
     void detectionBusyChanged();
     /** Изменились настройки авто-возврата и слежения камеры. */
     void ptzSettingsChanged();
+    /** Пришла сводка по камере (или отказ). */
+    void reportChanged();
+    void reportBusyChanged();
     /** Изменились закладки архива. */
     void archiveBookmarksChanged();
     /** Изменилось состояние выгрузки фрагмента записи. */
@@ -660,6 +692,15 @@ private:
                      const std::function<void(const QString &)> &failed);
     void handleReply(QNetworkReply *reply, const std::function<void(const QJsonDocument &)> &done,
                      const QString &connectionId);
+    /**
+     * Один из запросов сводки по камере.
+     *
+     * Ответ кладётся в свою карту по имени поля (`crossings`, `visitors`,
+     * `heatmap`); запросы уходят разом, поэтому три почти одинаковых
+     * функции заменены одной с именем поля.
+     */
+    void requestReport(const QString &url, const QString &token, quint64 generation,
+                       const QString &field);
 
     QNetworkAccessManager m_net;
     QList<Connection> m_connections;
@@ -720,6 +761,17 @@ private:
     QString m_archiveSearchError;
     QVariantList m_archiveDayEvents;
     QVariantList m_archiveBookmarks;
+
+    // Сводка по камере: три карты одного периода и счётчик неотвеченных
+    // запросов. Поколение запроса отбрасывает ответы, когда период уже
+    // переключили: иначе на экране оказались бы числа за прошлый срок.
+    QVariantMap m_reportCrossings;
+    QVariantMap m_reportVisitors;
+    QVariantMap m_reportHeatmap;
+    bool m_reportBusy = false;
+    int m_reportPending = 0;
+    quint64 m_reportGeneration = 0;
+    QString m_reportError;
     bool m_clipBusy = false;
     QString m_clipError;
     QString m_clipPath;

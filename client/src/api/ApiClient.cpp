@@ -2292,3 +2292,97 @@ QString ApiClient::archiveFrameUrl(const QString &cameraKey, const QString &file
              QString::number(seconds, 'f', 2),
              c->token);
 }
+
+void ApiClient::loadCameraReport(const QString &cameraKey, int hours)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    const QString cameraId = cameraOfKey(cameraKey);
+    if (cameraKey.isEmpty() || cameraId.isEmpty() || !c || c->url.isEmpty()
+        || c->token.isEmpty()) {
+        return;
+    }
+
+    // Период проверяем здесь, а не доверяем окну: сервер ограничивает
+    // срок сам, но и запрос на бессмысленный период гонять незачем.
+    if (hours < 1) {
+        hours = 24;
+    }
+
+    // Поколение растёт с каждым запросом: ответы прошлого периода,
+    // пришедшие после переключения, уже никому не нужны.
+    const quint64 generation = ++m_reportGeneration;
+    m_reportCrossings.clear();
+    m_reportVisitors.clear();
+    m_reportHeatmap.clear();
+    m_reportError.clear();
+    m_reportPending = 3;
+    if (!m_reportBusy) {
+        m_reportBusy = true;
+        emit reportBusyChanged();
+    }
+    emit reportChanged();
+
+    const QString base = c->url + QStringLiteral("/api/v1");
+    const QString hoursText = QString::number(hours);
+
+    // Посетители считаются по суткам, а за неделю и месяц — по дням:
+    // часовых точек за месяц семьсот, и в сводке они не читаются.
+    const QString group = hours > 48 ? QStringLiteral("day") : QStringLiteral("hour");
+
+    requestReport(base + QStringLiteral("/cameras/") + cameraId
+                      + QStringLiteral("/crossings?hours=") + hoursText,
+                  c->token, generation, QStringLiteral("crossings"));
+    requestReport(base + QStringLiteral("/visitors?camera_id=") + cameraId
+                      + QStringLiteral("&hours=") + hoursText
+                      + QStringLiteral("&group=") + group,
+                  c->token, generation, QStringLiteral("visitors"));
+    requestReport(base + QStringLiteral("/heatmap?camera_id=") + cameraId
+                      + QStringLiteral("&hours=") + hoursText,
+                  c->token, generation, QStringLiteral("heatmap"));
+}
+
+void ApiClient::requestReport(const QString &url, const QString &token,
+                              quint64 generation, const QString &field)
+{
+    QNetworkRequest request{QUrl(url)};
+    request.setRawHeader("Authorization", "Bearer " + token.toUtf8());
+
+    QNetworkReply *reply = m_net.get(request);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, generation, field]() {
+                reply->deleteLater();
+
+                // Ответ от прежнего периода — выбрасываем целиком, даже
+                // счётчик занятости не трогаем: им уже управляет новый
+                // запрос.
+                if (generation != m_reportGeneration) {
+                    return;
+                }
+
+                if (reply->error() != QNetworkReply::NoError) {
+                    const QJsonObject object = QJsonDocument::fromJson(reply->readAll()).object();
+                    const QString message = object.value(QStringLiteral("error")).toString();
+                    if (m_reportError.isEmpty()) {
+                        m_reportError = message.isEmpty() ? reply->errorString() : message;
+                    }
+                } else {
+                    const QVariantMap map = QJsonDocument::fromJson(reply->readAll()).object().toVariantMap();
+                    if (field == QStringLiteral("crossings")) {
+                        m_reportCrossings = map;
+                    } else if (field == QStringLiteral("visitors")) {
+                        m_reportVisitors = map;
+                    } else {
+                        m_reportHeatmap = map;
+                    }
+                }
+
+                if (m_reportPending > 0) {
+                    --m_reportPending;
+                }
+                if (m_reportPending == 0 && m_reportBusy) {
+                    m_reportBusy = false;
+                    emit reportBusyChanged();
+                }
+                emit reportChanged();
+            });
+}
