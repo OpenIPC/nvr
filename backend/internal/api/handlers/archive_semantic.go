@@ -519,7 +519,21 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 				lexicalHits = hits
 			}
 		}
-		return exactFirst(fuseResults(vectorHits, lexicalHits, 0)), nil
+
+		// Речь: моменты, когда слова запроса прозвучали. У речи нет кадра,
+		// поэтому в векторную выдачу она не попадает вовсе — только сюда,
+		// отдельным запросом по audio_events.
+		var speechHits []SemanticResult
+		if parsed.Query != "" {
+			hits, speechErr := h.speechCandidates(r.Context(), windowStart, windowEnd, cameraFilter, parsed, want)
+			if speechErr != nil {
+				// Ошибка поиска по речи не должна убирать найденные кадры.
+				log.Warn().Err(speechErr).Msg("не удалось выполнить поиск по речи")
+			} else {
+				speechHits = hits
+			}
+		}
+		return exactFirst(fuseResults(fuseResults(vectorHits, lexicalHits, 0), speechHits, 0)), nil
 	}
 
 	// Статистика окна нужна только для объяснения пустой выдачи: сколько
@@ -607,13 +621,16 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	// (у них есть сходство) и сколько по точным признакам. Один и тот же кадр
 	// может совпасть и так, и так — тогда он в обеих цифрах, иначе счётчик
 	// «по смыслу: 0» врёт при живом сравнении.
-	vectorCount, lexicalCount := 0, 0
+	vectorCount, lexicalCount, speechCount := 0, 0, 0
 	for _, item := range all {
 		if item.Score > 0 {
 			vectorCount++
 		}
 		if item.Lexical {
 			lexicalCount++
+		}
+		if item.ObjectClass == "speech" {
+			speechCount++
 		}
 	}
 
@@ -629,6 +646,7 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		BestScore:       stats.bestScore,
 		VectorHits:      vectorCount,
 		LexicalHits:     lexicalCount,
+		SpeechHits:      speechCount,
 		ColorRelaxed:    colorRelaxed,
 		LLMRetryAfterMs: h.llmRetryAfterMs(),
 	}
@@ -679,6 +697,10 @@ type searchDiagnostics struct {
 	// VectorHits/LexicalHits — сколько кадров дала каждая часть выдачи.
 	VectorHits  int `json:"vector_hits"`
 	LexicalHits int `json:"lexical_hits"`
+	// SpeechHits — сколько фраз нашлось по сказанным словам. Отдельно от
+	// кадров: у речи нет ни снимка, ни вектора кадра, и в общем счётчике
+	// она читалась бы как «нашлось «по смыслу».
+	SpeechHits int `json:"speech_hits,omitempty"`
 	// ColorRelaxed — поиск повторили без названного цвета.
 	ColorRelaxed bool `json:"color_relaxed"`
 	// LLMRetryAfterMs — сколько ещё ждать перед новой попыткой модели
@@ -1400,12 +1422,20 @@ func (h *ArchiveSearchHandler) attachRecordings(ctx context.Context, results []S
 		return
 	}
 
+	// Запись ищем и для событий речи: они лежат в другой таблице, но клип
+	// вокруг произнесённой фразы — такой же ответ на вопрос «где это было».
 	rows, err := h.db.Query(ctx, `
 		SELECT e.id, r.id
 		FROM detection_events e
 		JOIN recordings r ON r.camera_id = e.camera_id
 		     AND e.timestamp >= r.start_time AND e.timestamp < r.end_time
-		WHERE e.id = ANY($1::uuid[])`, ids)
+		WHERE e.id = ANY($1::uuid[])
+		UNION ALL
+		SELECT a.id, r.id
+		FROM audio_events a
+		JOIN recordings r ON r.camera_id = a.camera_id
+		     AND a.timestamp >= r.start_time AND a.timestamp < r.end_time
+		WHERE a.id = ANY($1::uuid[])`, ids)
 	if err != nil {
 		// Без ссылки на клип результат всё равно полезен: снимок события
 		// есть, и оператор увидит кадр.
@@ -1464,7 +1494,12 @@ func (h *ArchiveSearchHandler) attachCaptions(ctx context.Context, results []Sem
 		}
 	}
 	for i := range results {
-		results[i].Caption = byEvent[results[i].EventID]
+		// Только если описание нашлось: у события речи в Caption уже лежит
+		// сама фраза, а в event_captions его нет — пустая строка стёрла бы
+		// текст, по которому фраза и нашлась.
+		if text, ok := byEvent[results[i].EventID]; ok {
+			results[i].Caption = text
+		}
 	}
 }
 

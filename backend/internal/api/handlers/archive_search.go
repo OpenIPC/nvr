@@ -408,6 +408,17 @@ func hasVehicleClass(classes []string) bool {
 	return false
 }
 
+// speechMatchCondition — условие «в сказанной фразе прозвучали слова запроса».
+//
+// Речь лежит в audio_events.transcript, и у неё та же беда, что у подписей
+// кадров: Whisper пишет слово в том падеже, в каком его сказали («кролика»,
+// «кроликов»), а оператор ищет «кролик». Поэтому полнотекстовый поиск с
+// русской морфологией, а не ILIKE.
+func speechMatchCondition(alias string, placeholder int) string {
+	return "to_tsvector('russian', COALESCE(" + alias + "transcript, '')) @@ " +
+		"websearch_to_tsquery('russian', $" + strconv.Itoa(placeholder) + ")"
+}
+
 // captionMatchCondition — условие «подпись кадра совпала с запросом».
 //
 // Русская морфология в индексе: падежи и окончания оператора и описания
