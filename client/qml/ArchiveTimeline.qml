@@ -44,6 +44,13 @@ Item {
      * того, что сейчас играет плеер. Решение принимает окно архива.
      */
     signal seekRequested(real ratio)
+    /**
+     * Курсор наведён на шкалу: доля суток под ним (-1 — курсор ушёл).
+     *
+     * Нужно для превью кадра: окно архива спрашивает у сервера кадр
+     * этого момента и показывает его над шкалой.
+     */
+    signal hoverRatioChanged(real ratio)
 
     readonly property real span: Math.max(timeline.toRatio - timeline.fromRatio, 0.000001)
     /** Самый узкий показываемый кусок суток: примерно полминуты. */
@@ -279,6 +286,8 @@ Item {
         }
         onPositionChanged: function (event) {
             if (!pressed) {
+                // Курсор ведут по шкале — окно показывает превью кадра.
+                timeline.hoverRatioChanged(timeline.ratioOf(event.x))
                 return
             }
             var dx = event.x - pressX
@@ -297,6 +306,7 @@ Item {
                 timeline.seekRequested(timeline.ratioOf(event.x))
             }
         }
+        onExited: timeline.hoverRatioChanged(-1)
         onWheel: function (wheel) {
             // Колесо мыши масштабирует вокруг курсора, а не вокруг центра:
             // оператор смотрит на нужную секунду и её же должен удержать.

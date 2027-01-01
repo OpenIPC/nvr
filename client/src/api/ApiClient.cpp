@@ -2277,3 +2277,18 @@ void ApiClient::downloadClip(const QString &cameraKey, const QString &filePath,
         emit clipChanged();
     });
 }
+
+QString ApiClient::archiveFrameUrl(const QString &cameraKey, const QString &filePath,
+                                  double seconds) const
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    if (cameraKey.isEmpty() || filePath.isEmpty() || !c || c->url.isEmpty() || c->token.isEmpty()) {
+        return QString();
+    }
+
+    return QStringLiteral("%1/api/v1/recordings/frame?path=%2&t=%3&jwt=%4")
+        .arg(c->url,
+             QString::fromLatin1(QUrl::toPercentEncoding(filePath)),
+             QString::number(seconds, 'f', 2),
+             c->token);
+}

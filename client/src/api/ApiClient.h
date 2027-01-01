@@ -442,6 +442,16 @@ public:
     Q_INVOKABLE QString archiveFileUrl(const QString &cameraKey, const QString &filePath) const;
 
     /**
+     * Адрес кадра записи на момент времени — для превью на шкале.
+     *
+     * Кадр вырезает сервер (ffmpeg), наружу отдаётся маленький JPEG.
+     * Токен — в строке запроса: картинку в QML грузит элемент Image,
+     * а он заголовков не добавляет.
+     */
+    Q_INVOKABLE QString archiveFrameUrl(const QString &cameraKey, const QString &filePath,
+                                        double seconds) const;
+
+    /**
      * Поиск по архиву: описание кадра, номер или имя.
      *
      * Ищет по всем камерам, к которым есть доступ: оператор обычно помнит

@@ -80,6 +80,16 @@ Window {
     // к visible и visibility Qt считает конфликтом свойств.
     visibility: Window.Hidden
 
+    /**
+     * Доля суток под курсором на шкале (-1 — курсор вне шкалы).
+     *
+     * По ней показывается превью кадра: оператор ведёт мышь и видит, что
+     * было в этом месте, не запуская воспроизведение.
+     */
+    property real hoverRatio: -1
+    /** Доля, на которой курсор остановился (после короткой паузы). */
+    property real hoverSettled: -1
+
     function pad2(value) {
         return value < 10 ? "0" + value : "" + value
     }
@@ -471,6 +481,54 @@ Window {
         }
         Api.downloadClip(archive.cameraId, archive.item.path, from, to,
                          Wall.downloadDirectory(), name)
+    }
+
+    /**
+     * Адрес кадра записи для момента под курсором.
+     *
+     * Пустая строка — под курсором пропуск в записи: кадра там нет,
+     * и превью не показывается.
+     */
+    function frameUrlForRatio(ratio) {
+        var items = Api.archiveItems
+        if (ratio < 0 || items.length === 0 || Api.archiveDayEndMs <= Api.archiveDayStartMs) {
+            return ""
+        }
+        var absMs = Api.archiveDayStartMs
+                + ratio * (Api.archiveDayEndMs - Api.archiveDayStartMs)
+        for (var i = 0; i < items.length; ++i) {
+            if (absMs >= items[i].startMs && absMs < items[i].endMs) {
+                return Api.archiveFrameUrl(archive.cameraId, items[i].path,
+                                           (absMs - items[i].startMs) / 1000)
+            }
+        }
+        return ""
+    }
+
+    /** Подпись к превью: время под курсором. */
+    function hoverClockText() {
+        if (archive.hoverRatio < 0 || Api.archiveDayEndMs <= Api.archiveDayStartMs) {
+            return ""
+        }
+        return archive.clockText(Api.archiveDayStartMs
+                                 + archive.hoverRatio
+                                   * (Api.archiveDayEndMs - Api.archiveDayStartMs))
+    }
+
+    // Запрос кадра — после короткой паузы: мышь по шкале проходит десятки
+    // секунд в секунду, и запрос на каждое движение завалил бы сервер.
+    Timer {
+        id: hoverTimer
+        interval: 120
+        onTriggered: archive.hoverSettled = archive.hoverRatio
+    }
+
+    onHoverRatioChanged: {
+        if (archive.hoverRatio < 0) {
+            archive.hoverSettled = -1
+        } else {
+            hoverTimer.restart()
+        }
     }
 
     /** Подпись строки поиска или события: то, по чему оператор её узнаёт. */
@@ -1343,6 +1401,45 @@ Window {
                         selectedIndex: archive.currentIndex
                         onSeekRequested: function (ratio) {
                             archive.seekToRatio(ratio)
+                        }
+                        onHoverRatioChanged: function (ratio) {
+                            archive.hoverRatio = ratio
+                        }
+                    }
+
+                    // Превью кадра под курсором: картинка над шкалой, у того
+                    // места, куда показывает мышь. Кадр отдаёт сервер; пока
+                    // он идёт, на месте картинки видно время.
+                    Rectangle {
+                        id: hoverPreview
+                        visible: archive.hoverRatio >= 0 && archive.hoverSettled >= 0
+                                 && hoverFrame.source.toString().length > 0
+                        width: 172
+                        height: 116
+                        x: Math.max(4, Math.min(parent.width - width - 4,
+                                               timeline.xOf(archive.hoverRatio) - width / 2))
+                        y: -height - 6
+                        color: "#111114"
+                        border.width: 1
+                        border.color: "#3a3a3f"
+                        radius: 4
+
+                        Image {
+                            id: hoverFrame
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            fillMode: Image.PreserveAspectFit
+                            cache: false
+                            asynchronous: true
+                            source: archive.frameUrlForRatio(archive.hoverSettled)
+                        }
+
+                        Label {
+                            anchors.centerIn: parent
+                            visible: hoverFrame.status !== Image.Ready
+                            text: archive.hoverClockText()
+                            color: "#8e8e93"
+                            font.pixelSize: 12
                         }
                     }
                 }
