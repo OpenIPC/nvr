@@ -70,7 +70,8 @@ from speaker import SpeakerEmbedder
 from speed import VEHICLE_CLASSES, SpeedEstimator
 from embeddings import crop_with_padding
 from attributes import dominant_color, dominant_colors_by_parts
-from snapshot_verify import keeps_object, to_fraction
+from snapshot_verify import (in_ignore_zone, keeps_object, pick_focus,
+                             to_fraction)
 import snapshot_best
 import snapshot_card
 import snapshot_faces
@@ -1332,7 +1333,8 @@ async def main():
         return shots
 
     async def choose_snapshot(camera_id: str, shots: list[str],
-                              expected: list[dict]) -> tuple[str | None, list[dict]]:
+                              expected: list[dict],
+                              zones=()) -> tuple[str | None, list[dict]]:
         """Самый резкий снимок среди тех, где объект ещё в кадре.
 
         Проверка идёт по КАЖДОМУ кадру серии, а не по одному: снимок делается
@@ -1341,6 +1343,11 @@ async def main():
         кадр субпотока 704×576 — из-за этого 16% снимков за неделю были из
         субпотока. С серией достаточно, чтобы объект был хотя бы на одном
         кадре, и из таких выбирается самый чёткий.
+
+        zones — чёрные зоны камеры: объект в них нашим событием не является,
+        и подтверждать им снимок нельзя. Без этого события «машина» получали
+        снимок с припаркованной машиной в зоне игнорирования: она есть на
+        кадре, значит объект «нашёлся».
         """
         started = time.monotonic()
         total = len(shots)
@@ -1349,6 +1356,11 @@ async def main():
         found_for: dict[str, list[dict]] = {}
         if snapshot_verify and detector is not None and expected:
             left: list[str] = []
+            # Кадры, где объект нашёлся НА СВОЁМ месте (по рамке), а не просто
+            # «где-то есть объект того же класса»: вторая проверка пропускала
+            # снимок, где наша машина уже уехала, а в кадре осталась чужая —
+            # припаркованная в чёрной зоне.
+            at_place: list[str] = []
             for shot in shots:
                 found = None
                 try:
@@ -1360,12 +1372,23 @@ async def main():
                 if found is None:
                     keep = True
                 else:
+                    # Объекты в чёрных зонах — не наши: припаркованная машина
+                    # там есть всегда, и подтверждать ею снимок — то же самое,
+                    # что не проверять ничего.
+                    found = [item for item in found
+                             if not in_ignore_zone(item.get("bbox"), zones)]
                     keep = keeps_object(expected, found, ignore_position=True)
                     if keep:
                         found_for[shot] = found
+                        if keeps_object(expected, found):
+                            at_place.append(shot)
                 if keep:
                     left.append(shot)
-            shots = left
+            # Есть кадры с объектом на своём месте — выбираем из них (самый
+            # резкий), остальные — только если таких нет вовсе: угол обзора у
+            # потоков камеры может отличаться, и тогда место не совпадёт на
+            # ровном месте.
+            shots = at_place or left
         if not shots:
             return None, []
         region = snapshot_best.largest_region(expected)
@@ -2133,7 +2156,8 @@ async def main():
                 snapshot_b64 = None
                 if shots:
                     snapshot_b64, snapshot_found = await choose_snapshot(
-                        camera_id, shots, expected)
+                        camera_id, shots, expected,
+                        cfg.ignore_zones if cfg is not None else ())
                     if snapshot_b64:
                         snapshot_source = "full"
                     elif snapshot_verify and expected and detector is not None:
@@ -2234,7 +2258,8 @@ async def main():
                     frame_objects.append({"bbox": getattr(probe, "bbox", None),
                                           "label": probe.text})
 
-                def decorated(focus_bbox, lines, by_shot=False, shot_objects=None):
+                def decorated(focus_bbox, lines, by_shot=False, shot_objects=None,
+                              object_class=None):
                     """Снимок события с рамкой, вырезом и подписями.
 
                     by_shot — рамки берутся по самому снимку (их нашла проверка
@@ -2246,6 +2271,12 @@ async def main():
                     строится карточка лица, где рамку даёт детектор лиц на
                     снимке, а не пересчёт из субпотока.
 
+                    object_class — класс объекта события: по нему (и по месту
+                    рамки) из найденных на снимке выбирается тот, вокруг
+                    которого рисовать вырез. Без этого фокус брался по размеру
+                    рамки, и на кадре с припаркованной машиной в чёрной зоне
+                    карточка показывала её вместо машины события.
+
                     Оформление — надстройка: не разобрался кадр или упал
                     шрифт, остаётся исходный снимок. Событие важнее красоты.
                     """
@@ -2254,11 +2285,28 @@ async def main():
                     if shot_objects:
                         return card_snapshot(snapshot_b64, shot_objects, lines, (1, 1))
                     if by_shot and snapshot_found:
+                        # Чёрные зоны: объект в них событием не является, и
+                        # рамка на нём вводит оператора в заблуждение —
+                        # припаркованная машина в зоне игнорирования
+                        # обводилась вместо той, из-за которой записано
+                        # событие.
+                        zones = cfg.ignore_zones if cfg is not None else ()
+                        visible = [item for item in snapshot_found
+                                   if not in_ignore_zone(item.get("bbox"), zones)]
+                        expected_bbox = to_fraction(focus_bbox, frame_size)
+                        focus_at = pick_focus(object_class, expected_bbox,
+                                              visible)
+                        if focus_at is None:
+                            # Не понятно, какой из объектов снимка — наш:
+                            # лучше без рамок, чем рамка на чужой машине.
+                            visible = []
                         objects = []
-                        for item in snapshot_found:
+                        for idx, item in enumerate(visible):
                             objects.append({
                                 "bbox": item["bbox"],
-                                "label": snapshot_card.object_label(item.get("object_class")),
+                                "label": snapshot_card.object_label(
+                                    item.get("object_class")),
+                                "focus": idx == focus_at,
                             })
                         return card_snapshot(snapshot_b64, objects, lines, (1, 1))
                     objects = []
@@ -2272,7 +2320,7 @@ async def main():
                     if snapshot_b64:
                         ev["snapshot_jpeg"] = decorated(
                             ev.get("bbox"), snapshot_card.object_caption(ev),
-                            by_shot=True)
+                            by_shot=True, object_class=ev.get("object_class"))
                     if snapshot_source:
                         # Источник снимка виден в событии: по нему проверяется
                         # на живом стенде, что откат на кадр детекции работает.
