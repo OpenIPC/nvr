@@ -207,20 +207,42 @@ database.
 
 ![Device block](docs/screenshots/21-camera-device.png)
 
-### Audio
+### Audio: events, speech, stop words and voices
 
 The camera delivers sound in G.711, which browsers do not play directly.
 go2rtc transcodes it to Opus on the fly — only for whoever listens, and inside
 the main stream, so no separate audio track is needed. The panel shows
-the camera codec, whether transcoding is running and whether sound events are
-being recognised.
+the camera codec, whether transcoding is running and whether sound events and
+speech are being recognised.
 
 ![Audio settings](docs/screenshots/05-camera-audio.png)
 
-Sound events from YAMNet: gunshot, scream, broken glass, dog barking and
-others. Filters by class and highlighting of alarming events.
+**Sound events** from YAMNet: gunshot, scream, broken glass, dog barking,
+siren and others — with class filters, highlighting of alarming events and an
+audio clip you can play right in the journal.
 
-![Sound events](docs/screenshots/08-audio-events.png)
+**Speech to text** (faster-whisper) — for cameras where the microphone is next
+to the speaker: door panel, entrance, kitchen. Each phrase shows its text,
+duration, confidence and the phrase audio itself.
+
+**Who said it**: a voice print directory (CAM++). A voice is enrolled from a
+speech event or uploaded as a file (a messenger voice message, a phone
+recording) and linked to a server user — so a phrase gets “said by Katya ·
+similarity 68 %”.
+
+**Stop words and speech scenarios**: “heard ‘help’ → alarm”, “Katya said ‘Ivan
+go to bed’ → send the video of that moment to Telegram”. Words are compared by
+stems (“rabbit” matches “rabbits”), and a scenario can require a known voice
+and the owner’s face in frame.
+
+![Sound events](docs/screenshots/43-audio-events.png)
+
+**Search by spoken words** — in the archive (“by words” and “by meaning”) and
+in the AI assistant: “find rabbit” finds the phrase and sends the video of
+that moment.
+
+Details, measurements and limitations — [docs/AUDIO.md](docs/AUDIO.md).
+Demo with sound — [docs/video/nvr-audio.mp4](docs/video/nvr-audio.mp4).
 
 ### Object detection
 
@@ -743,6 +765,7 @@ sudo ./scripts/install-service.sh --uninstall   # remove autostart
 | [docs/INTEGRATION-OPENIPC-VIEWER.md](docs/INTEGRATION-OPENIPC-VIEWER.md) | Integration with the OpenIPC Viewer desktop client: API keys, `?streams=1`, mDNS, full event stream contract |
 | [docs/API.md](docs/API.md) | Full description of the REST API with examples |
 | [docs/DETECTION-QUALITY.md](docs/DETECTION-QUALITY.md) | Tuning detection accuracy: how to remove false positives and get an object back into a recording |
+| [docs/AUDIO.md](docs/AUDIO.md) | Audio: sound events, speech to text, voice print directory, stop words and speech scenarios, notifications with audio and video |
 | [docs/PLANS.md](docs/PLANS.md) | Floor plans: layouts, equipment placement, device state |
 | [docs/SWITCHES.md](docs/SWITCHES.md) | PoE switches: discovery, port monitoring, rebooting cameras by power, differences between models |
 | [docs/CAMERA-VENDORS.md](docs/CAMERA-VENDORS.md) | Cameras of other manufacturers: the common ONVIF layer, the Hikvision adapter, authorisation, verified capabilities |

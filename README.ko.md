@@ -126,7 +126,7 @@ flowchart TB
 | **스트림** | go2rtc를 통한 RTSP 수신, 브라우저용 MSE/WebRTC, WebRTC, 주 스트림과 보조 스트림, JWT 인증을 붙인 백엔드 프록시 |
 | **외부 RTSP 접근** | 외부 시스템(영상벽, 녹화기, 분석 장비)에 스트림 제공. 주소는 `/cameras/{N}/streaming/{main\|sub}`, 별도 포트 9784. 채널 번호는 자동으로 지정되고, **외부 접근** 페이지에서 바로 쓸 수 있는 링크를 보여 줍니다. 트랜스코딩 없이 전달하므로 카메라 부하가 늘지 않습니다 |
 | **서드파티 클라이언트** | 호환 규칙이 있는 REST API v1: 추가는 언제든 가능, 필드 삭제·이름 변경은 `/api/v2`에서만. 상시 실행 클라이언트를 위한 **접근 키** `nvr_…`(비밀번호 저장·매일 재로그인 불필요), `GET /api/v1/cameras?streams=1`로 바로 받는 RTSP 주소, 로컬 네트워크 자동 검색(mDNS `_nvr._tcp`). 데스크톱 클라이언트 [OpenIPC Viewer](https://github.com/OpenIPC/viewer)가 수정 없이 연결됩니다 — [docs/API-CONTRACT.md](docs/API-CONTRACT.md) |
-| **카메라 소리** | 플레이어에서 청취: 소리는 주 스트림 안으로 들어가고, go2rtc가 듣는 사람을 위해 G.711을 Opus로 변환합니다. ONVIF Profile T 카메라에서 양방향 소리(브라우저 마이크 → 카메라 스피커) |
+| **카메라 소리** | 플레이어에서 청취: 소리는 주 스트림 안으로 들어가고, go2rtc가 듣는 사람을 위해 G.711을 Opus로 변환합니다. ONVIF Profile T 카메라에서 양방향 소리(브라우저 마이크 → 카메라 스피커). **소리 이벤트**(YAMNet: 총성·비명·유리·개 짖는 소리·사이렌)와 **음성 인식**(Whisper: 구절 텍스트, 길이, 소리 클립), **목소리 목록**(CAM++: 누가 말했는지, 사용자 연결), **금지어와 음성 시나리오** — [docs/AUDIO.md](docs/AUDIO.md) |
 | **객체 감지** | 추적 기능이 있는 YOLOv8. 정확도 필터: 신뢰도 임계값, 객체 최소·최대 크기, 박스 종횡비, 정지 객체 제외. 카메라별로 설정 — [docs/DETECTION-QUALITY.md](docs/DETECTION-QUALITY.md) |
 | **얼굴 인식** | InsightFace(ArcFace): 임베딩, 등록된 얼굴 목록, «등록됨» / «미등록» / «차단» 표시 |
 | **번호판 인식** | 번호판 영역 검출, OCR, 설정 가능한 탐색 영역(카메라의 OSD 메뉴를 잡지 않도록), 지역별 형식 검증 |
