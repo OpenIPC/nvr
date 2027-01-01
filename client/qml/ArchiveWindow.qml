@@ -41,6 +41,8 @@ Window {
     property string notice: ""
     /** Открыт ввод текста: горячие клавиши окна на это время не работают. */
     readonly property bool typing: searchField.activeFocus || teleportField.activeFocus
+                                    || bookmarkField.activeFocus || clipFromField.activeFocus
+                                    || clipToField.activeFocus || clipNameField.activeFocus
 
     readonly property var monthNames: [
         qsTr("Январь"), qsTr("Февраль"), qsTr("Март"), qsTr("Апрель"),
@@ -428,6 +430,49 @@ Window {
         noticeTimer.restart()
     }
 
+    /** Ставит закладку на текущий момент показа. */
+    function addBookmark(text) {
+        if (!archive.item) {
+            return
+        }
+        var absMs = archive.item.startMs + player.positionMs
+        Api.addArchiveBookmark(archive.cameraId, absMs, text)
+    }
+
+    /** Готовит окно выгрузки: границы по умолчанию — полминуты до текущего места. */
+    function prepareClipPopup() {
+        if (!archive.item) {
+            return
+        }
+        var position = player.positionMs / 1000
+        var from = Math.max(0, position - 30)
+        clipFromField.text = from.toFixed(1)
+        clipToField.text = Math.max(position, from + 1).toFixed(1)
+        clipNameField.text = ""
+    }
+
+    /** Просит сервер вырезать фрагмент и сохранить его файлом. */
+    function downloadClip() {
+        if (!archive.item) {
+            return
+        }
+        var from = parseFloat(clipFromField.text.replace(",", "."))
+        var to = parseFloat(clipToField.text.replace(",", "."))
+        if (isNaN(from) || isNaN(to) || to <= from || from < 0) {
+            archive.showNotice(qsTr("Границы фрагмента указаны неверно"))
+            return
+        }
+        // Имя по умолчанию — камера и время начала фрагмента: так файл
+        // потом узнаётся среди других выгрузок.
+        var name = clipNameField.text.trim()
+        if (name.length === 0) {
+            name = "nvr_" + archive.dateText + "_"
+                    + archive.clockText(archive.item.startMs + from * 1000).replace(/:/g, "")
+        }
+        Api.downloadClip(archive.cameraId, archive.item.path, from, to,
+                         Wall.downloadDirectory(), name)
+    }
+
     /** Подпись строки поиска или события: то, по чему оператор её узнаёт. */
     function eventLabel(record) {
         if (record.plateText && record.plateText.length > 0) {
@@ -536,6 +581,14 @@ Window {
     // Календарь перерисовываем, когда пришли дни месяца.
     Connections {
         target: Api
+        function onClipChanged() {
+            if (Api.clipPath.length > 0) {
+                clipPopup.close()
+                archive.showNotice(qsTr("Фрагмент сохранён: %1").arg(Api.clipPath))
+            } else if (Api.clipError.length > 0) {
+                archive.showNotice(qsTr("Фрагмент не выгружен: %1").arg(Api.clipError))
+            }
+        }
         function onArchiveDaysChanged() {
             archive.rebuildMonth()
         }
@@ -551,6 +604,9 @@ Window {
             // время и класс, а оператору нужно слово.
             Api.loadArchiveEvents(archive.cameraId, Api.archiveDayStartMs,
                                   Api.archiveDayEndMs)
+            // Закладки оператора — отдельной дорожкой на шкале.
+            Api.loadArchiveBookmarks(archive.cameraId, Api.archiveDayStartMs,
+                                     Api.archiveDayEndMs)
             if (archive.pendingJumpMs > 0) {
                 // Переход из поиска или списка событий: открываем именно
                 // тот момент, а не начало суток.
@@ -665,6 +721,122 @@ Window {
         }
     }
 
+    // Закладка: пояснение к моменту. Текст необязателен — метка времени
+    // полезна и без слов.
+    Popup {
+        id: bookmarkPopup
+        x: Math.round((archive.width - width) / 2)
+        y: Math.round(archive.height * 0.3)
+        modal: true
+        padding: 16
+
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Label {
+                text: qsTr("Закладка на %1").arg(archive.item
+                      ? archive.clockText(archive.item.startMs + player.positionMs)
+                      : "--:--:--")
+                color: "#ffffff"
+            }
+            TextField {
+                id: bookmarkField
+                Layout.preferredWidth: 320
+                placeholderText: qsTr("Что здесь: «машина выехала»")
+                selectByMouse: true
+                onAccepted: {
+                    archive.addBookmark(bookmarkField.text)
+                    bookmarkPopup.close()
+                }
+            }
+            RowLayout {
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("Отмена")
+                    onClicked: bookmarkPopup.close()
+                }
+                Button {
+                    text: qsTr("Поставить")
+                    onClicked: {
+                        archive.addBookmark(bookmarkField.text)
+                        bookmarkPopup.close()
+                    }
+                }
+            }
+        }
+    }
+
+    // Выгрузка фрагмента: границы в секундах от начала файла и имя файла.
+    // По умолчанию — полминуты до текущего места: чаще всего нужно именно
+    // «то, что было перед этим».
+    Popup {
+        id: clipPopup
+        x: Math.round((archive.width - width) / 2)
+        y: Math.round(archive.height * 0.3)
+        modal: true
+        padding: 16
+
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Label {
+                text: qsTr("Выгрузить фрагмент записи")
+                color: "#ffffff"
+            }
+            Label {
+                Layout.preferredWidth: 360
+                wrapMode: Text.WordWrap
+                color: "#8e8e93"
+                font.pixelSize: 11
+                text: archive.item ? qsTr("Файл: %1").arg(archive.item.path) : ""
+            }
+            RowLayout {
+                spacing: 8
+                Label { text: qsTr("С, с"); color: "#8e8e93" }
+                TextField {
+                    id: clipFromField
+                    Layout.preferredWidth: 90
+                    selectByMouse: true
+                }
+                Label { text: qsTr("по, с"); color: "#8e8e93" }
+                TextField {
+                    id: clipToField
+                    Layout.preferredWidth: 90
+                    selectByMouse: true
+                }
+            }
+            TextField {
+                id: clipNameField
+                Layout.preferredWidth: 360
+                placeholderText: qsTr("Имя файла (без него — по камере и времени)")
+                selectByMouse: true
+            }
+            Label {
+                Layout.preferredWidth: 360
+                wrapMode: Text.WordWrap
+                color: Api.clipError.length > 0 ? "#ff8a80" : "#8e8e93"
+                font.pixelSize: 11
+                text: Api.clipError.length > 0
+                      ? Api.clipError
+                      : qsTr("Фрагмент вырезает сервер; файл сохраняется в папку «Загрузки/NVR».")
+            }
+            RowLayout {
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("Отмена")
+                    onClicked: clipPopup.close()
+                }
+                Button {
+                    text: Api.clipBusy ? qsTr("Выгрузка…") : qsTr("Выгрузить")
+                    enabled: !Api.clipBusy
+                    onClicked: archive.downloadClip()
+                }
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -764,6 +936,7 @@ Window {
                         TabButton { text: qsTr("Календарь") }
                         TabButton { text: qsTr("Поиск") }
                         TabButton { text: qsTr("События") }
+                        TabButton { text: qsTr("Закладки") }
                     }
 
                     StackLayout {
@@ -1021,6 +1194,72 @@ Window {
                                                       : qsTr("За эти сутки событий нет")
                             }
                         }
+
+                        // Закладки суток: метка времени, пояснение и автор.
+                        ColumnLayout {
+                            spacing: 6
+
+                            ListView {
+                                id: bookmarkList
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                spacing: 2
+                                model: Api.archiveBookmarks
+
+                                delegate: Rectangle {
+                                    width: bookmarkList.width
+                                    height: bookmarkRow.implicitHeight + 12
+                                    radius: 4
+                                    color: bookmarkMouse.containsMouse ? "#26262b" : "transparent"
+
+                                    RowLayout {
+                                        id: bookmarkRow
+                                        anchors.fill: parent
+                                        anchors.margins: 6
+                                        spacing: 6
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.WordWrap
+                                            color: "#d1d1d6"
+                                            font.pixelSize: 12
+                                            text: archive.clockText(modelData.timeMs)
+                                                  + (modelData.comment.length > 0
+                                                     ? "  " + modelData.comment : "")
+                                        }
+
+                                        ToolButton {
+                                            text: "×"
+                                            onClicked: Api.removeArchiveBookmark(modelData.id)
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: qsTr("Убрать закладку")
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: bookmarkMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        // Кнопка крестика забирает нажатие
+                                        // себе, поэтому переход по метке
+                                        // срабатывает только по остальной
+                                        // части строки.
+                                        onClicked: archive.seekToAbs(modelData.timeMs)
+                                    }
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: "#6e6e73"
+                                font.pixelSize: 11
+                                visible: Api.archiveBookmarks.length === 0
+                                text: qsTr("Закладка ставится кнопкой «Закладка» внизу: "
+                                           + "она отмечает момент, к которому нужно вернуться.")
+                            }
+                        }
                     }
                 }
             }
@@ -1096,6 +1335,7 @@ Window {
                         anchors.fill: parent
                         items: Api.archiveItems
                         marks: Api.archiveMarks
+                        bookmarks: Api.archiveBookmarks
                         dayStartMs: Api.archiveDayStartMs
                         dayEndMs: Api.archiveDayEndMs
                         tzOffsetSec: Api.archiveTzOffsetSec
@@ -1211,6 +1451,27 @@ Window {
                             text: qsTr("Снимок")
                             enabled: player.active
                             onClicked: archive.saveSnapshot()
+                        }
+
+                        // Закладка на текущий момент: оператор отметил
+                        // место, к которому вернётся.
+                        Button {
+                            text: qsTr("Закладка")
+                            enabled: archive.item !== null
+                            onClicked: {
+                                bookmarkField.text = ""
+                                bookmarkPopup.open()
+                                bookmarkField.forceActiveFocus()
+                            }
+                        }
+
+                        Button {
+                            text: qsTr("Фрагмент…")
+                            enabled: archive.item !== null
+                            onClicked: {
+                                archive.prepareClipPopup()
+                                clipPopup.open()
+                            }
                         }
 
                         Label {

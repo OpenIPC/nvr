@@ -17,6 +17,13 @@ Item {
     property var items: []
     /** Отметки обнаружений: { startRatio, endRatio, class, kind }. */
     property var marks: []
+    /**
+     * Закладки оператора: { timeMs, comment }.
+     *
+     * Приходят временем, а не долей: закладка хранится моментом времени,
+     * а доля суток зависит от пояса, в котором шкалу показывают.
+     */
+    property var bookmarks: []
     /** Начало суток в миллисекундах эпохи. */
     property real dayStartMs: 0
     property real dayEndMs: 0
@@ -112,6 +119,7 @@ Item {
 
     onItemsChanged: repaint()
     onMarksChanged: repaint()
+    onBookmarksChanged: repaint()
     onCursorRatioChanged: repaint()
     onFromRatioChanged: repaint()
     onToRatioChanged: repaint()
@@ -194,6 +202,38 @@ Item {
                 }
                 ctx.fillStyle = mark.kind === "plate" ? "#ff9f0a" : "#0a84ff"
                 ctx.fillRect(mx1, markY, Math.max(mx2 - mx1, 2), 6)
+            }
+
+            // Закладки оператора: флажок у верхнего края и тонкая черта
+            // вниз. Отдельно от отметок событий (те внизу) — закладка
+            // поставлена человеком, а не детектором.
+            var daySpan = timeline.dayEndMs - timeline.dayStartMs
+            if (daySpan > 0) {
+                for (var b = 0; b < timeline.bookmarks.length; ++b) {
+                    var mark = timeline.bookmarks[b]
+                    var ratio = (mark.timeMs - timeline.dayStartMs) / daySpan
+                    if (ratio < timeline.fromRatio || ratio > timeline.toRatio) {
+                        continue
+                    }
+                    var bmx = timeline.xOf(ratio)
+
+                    ctx.strokeStyle = "rgba(255, 214, 10, 0.55)"
+                    ctx.lineWidth = 1
+                    ctx.beginPath()
+                    ctx.moveTo(bmx, 8)
+                    ctx.lineTo(bmx, h - 18)
+                    ctx.stroke()
+
+                    ctx.fillStyle = "#ffd60a"
+                    ctx.beginPath()
+                    ctx.moveTo(bmx - 4, 0)
+                    ctx.lineTo(bmx + 4, 0)
+                    ctx.lineTo(bmx + 4, 6)
+                    ctx.lineTo(bmx, 10)
+                    ctx.lineTo(bmx - 4, 6)
+                    ctx.closePath()
+                    ctx.fill()
+                }
             }
 
             // Текущая позиция воспроизведения.

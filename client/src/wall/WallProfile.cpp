@@ -218,6 +218,24 @@ QString WallProfile::snapshotDirectory()
     return path;
 }
 
+QString WallProfile::downloadDirectory()
+{
+    QSettings settings;
+    QString path = settings.value(QStringLiteral("clip/dir")).toString();
+    if (path.isEmpty()) {
+        path = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    }
+    if (path.isEmpty()) {
+        path = QDir::homePath();
+    }
+    path += QStringLiteral("/NVR");
+
+    if (!QDir().mkpath(path)) {
+        qWarning("Не удалось создать папку для фрагментов %s", qPrintable(path));
+    }
+    return path;
+}
+
 void WallProfile::setShowTracks(bool value)
 {
     if (m_showTracks == value) {

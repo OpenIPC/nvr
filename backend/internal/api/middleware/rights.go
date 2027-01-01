@@ -105,6 +105,9 @@ var routeRules = []Rule{
 	// без этого правила REST открывал бы больше, чем MCP-инструмент с тем
 	// же смыслом и тем же правом.
 	{Prefix: "/api/v1/archive/search", Method: http.MethodGet, Perm: domain.PermArchiveView},
+	// Закладки архива — заметки оператора к записи: их ставит тот, кто её
+	// смотрит, поэтому право то же, что на просмотр архива.
+	{Prefix: "/api/v1/archive/bookmarks", Perm: domain.PermArchiveView},
 
 	// События и распознавание.
 	{Prefix: "/api/v1/events", Method: http.MethodGet, Perm: domain.PermEventsView},

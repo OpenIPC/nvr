@@ -471,6 +471,44 @@ public:
     Q_INVOKABLE void loadArchiveEvents(const QString &cameraId, qint64 fromMs, qint64 toMs);
     Q_PROPERTY(QVariantList archiveDayEvents READ archiveDayEvents NOTIFY archiveDayEventsChanged)
     QVariantList archiveDayEvents() const { return m_archiveDayEvents; }
+
+    /**
+     * Закладки в архиве: моменты, к которым оператор возвращается.
+     *
+     * Поля элемента: id, timeMs, comment, author. Момент хранится как
+     * время, а не доля суток: закладка остаётся на своём месте и при
+     * другом поясе на рабочем месте.
+     */
+    Q_PROPERTY(QVariantList archiveBookmarks READ archiveBookmarks NOTIFY archiveBookmarksChanged)
+    QVariantList archiveBookmarks() const { return m_archiveBookmarks; }
+
+    /** Читает закладки камеры за отрезок времени (обычно — за сутки). */
+    Q_INVOKABLE void loadArchiveBookmarks(const QString &cameraKey, qint64 fromMs, qint64 toMs);
+    /** Ставит закладку на момент времени с пояснением. */
+    Q_INVOKABLE void addArchiveBookmark(const QString &cameraKey, qint64 absMs,
+                                        const QString &comment);
+    /** Убирает закладку. */
+    Q_INVOKABLE void removeArchiveBookmark(const QString &id);
+
+    /**
+     * Скачивает вырезанный фрагмент записи в файл.
+     *
+     * Вырезку делает сервер (ffmpeg): только он знает, где лежит запись
+     * и умеет читать её из хранилища. Клиент лишь просит границы в
+     * секундах от начала файла и сохраняет готовый mp4.
+     */
+    Q_INVOKABLE void downloadClip(const QString &cameraKey, const QString &filePath,
+                                  double fromSec, double toSec,
+                                  const QString &directory, const QString &name);
+    Q_PROPERTY(bool clipBusy READ clipBusy NOTIFY clipChanged)
+    Q_PROPERTY(QString clipError READ clipError NOTIFY clipChanged)
+    /** Путь сохранённого фрагмента: показывается оператору. */
+    Q_PROPERTY(QString clipPath READ clipPath NOTIFY clipChanged)
+
+    bool clipBusy() const { return m_clipBusy; }
+    QString clipError() const { return m_clipError; }
+    QString clipPath() const { return m_clipPath; }
+
 signals:
     void busyChanged();
     void authenticatedChanged();
@@ -493,6 +531,10 @@ signals:
     void detectionBusyChanged();
     /** Изменились настройки авто-возврата и слежения камеры. */
     void ptzSettingsChanged();
+    /** Изменились закладки архива. */
+    void archiveBookmarksChanged();
+    /** Изменилось состояние выгрузки фрагмента записи. */
+    void clipChanged();
     /** Изменился календарь архива за месяц. */
     void archiveDaysChanged();
     /** Изменились записи и отметки выбранных суток. */
@@ -667,4 +709,8 @@ private:
     int m_archiveSearchTotal = 0;
     QString m_archiveSearchError;
     QVariantList m_archiveDayEvents;
+    QVariantList m_archiveBookmarks;
+    bool m_clipBusy = false;
+    QString m_clipError;
+    QString m_clipPath;
 };

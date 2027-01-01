@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -205,6 +206,61 @@ func (h *RecordingHandler) File(w http.ResponseWriter, r *http.Request) {
 // а не запись целиком: для целой записи есть скачивание файла.
 const maxClipSeconds = 600
 
+// Ошибки подготовки файла к вырезке: по ним обработчик выбирает код ответа.
+var (
+	errRecordingBadPath   = errors.New("invalid recording path")
+	errRecordingNotFound  = errors.New("recording file not found")
+	errStorageUnavailable = errors.New("storage unavailable")
+)
+
+// materializeRecording готовит локальную копию записи для ffmpeg.
+//
+// Локальный файл отдаётся как есть, объект хранилища скачивается во
+// временный файл. Читать объект по сети напрямую ffmpeg умеет, но вырезка
+// проходит по файлу несколько раз (поиск ключевого кадра, декодирование),
+// и на сетевом чтении это даёт то заметные задержки, то обрыв по таймауту:
+// копия во временном файле надёжнее. Возвращённая функция убирает копию.
+func (h *RecordingHandler) materializeRecording(ctx context.Context, path string) (string, func(), error) {
+	if strings.HasPrefix(path, "local:") {
+		full, err := service.LocalRecordingPath(path)
+		if err != nil {
+			return "", nil, errRecordingBadPath
+		}
+		if _, err := os.Stat(full); err != nil {
+			return "", nil, errRecordingNotFound
+		}
+		return full, func() {}, nil
+	}
+
+	if h.videoRepo == nil {
+		return "", nil, errStorageUnavailable
+	}
+
+	obj, err := h.videoRepo.OpenRange(ctx, strings.TrimPrefix(path, "minio:"), 0)
+	if err != nil {
+		return "", nil, errRecordingNotFound
+	}
+	defer obj.Close()
+
+	tmp, err := os.CreateTemp("", "nvr-clip-src-*.mp4")
+	if err != nil {
+		return "", nil, errStorageUnavailable
+	}
+	name := tmp.Name()
+	cleanup := func() { os.Remove(name) }
+
+	if _, err := io.Copy(tmp, obj); err != nil {
+		tmp.Close()
+		cleanup()
+		return "", nil, errStorageUnavailable
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return "", nil, errStorageUnavailable
+	}
+	return name, cleanup, nil
+}
+
 // Clip вырезает фрагмент записи между двумя кадрами и отдаёт его файлом.
 // GET /api/v1/recordings/clip?path=local%3A...&from=12.480&to=18.320&name=...
 //
@@ -254,20 +310,22 @@ func (h *RecordingHandler) Clip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !strings.HasPrefix(path, "local:") {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{
-			"error": "вырезка фрагмента из хранилища MinIO пока не поддерживается"})
-		return
-	}
-	full, err := service.LocalRecordingPath(path)
+	// Запись может лежать и в локальном хранилище, и в объектном (minio:):
+	// вырезка работает с обоими — объект хранилища сначала скачивается во
+	// временный файл (см. materializeRecording).
+	full, cleanup, err := h.materializeRecording(r.Context(), path)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid path"})
+		switch {
+		case errors.Is(err, errRecordingBadPath):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid path"})
+		case errors.Is(err, errRecordingNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "recording file not found"})
+		default:
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "storage unavailable"})
+		}
 		return
 	}
-	if _, err := os.Stat(full); err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "recording file not found"})
-		return
-	}
+	defer cleanup()
 
 	tmp, err := os.CreateTemp("", "nvr-clip-*.mp4")
 	if err != nil {

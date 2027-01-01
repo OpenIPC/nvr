@@ -422,6 +422,8 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	archiveH := handlers.NewArchiveSearchHandler(cfg.DB, cfg.Embedder).WithLLM(cfg.LLM)
 	// Сохранённые поиски: критерии и уведомления о совпадениях.
 	savedH := handlers.NewSavedSearchHandler(cfg.SavedSearchSvc)
+	// Закладки архива: моменты, к которым оператор возвращается.
+	bookmarkH := handlers.NewArchiveBookmarkHandler(cfg.DB)
 	// Задачи наблюдения: адресные подписки на события, создаваемые словами.
 	watchH := handlers.NewWatchTaskHandler(cfg.WatchSvc)
 	// Озвучка фраз на динамике камеры: текст → речь → обратный канал.
@@ -465,6 +467,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	}
 	snapH = snapH.WithGuard(accessGuard)
 	archiveH = archiveH.WithGuard(accessGuard)
+	bookmarkH = bookmarkH.WithGuard(accessGuard)
 	if camSDH != nil {
 		camSDH = camSDH.WithGuard(accessGuard)
 	}
@@ -1167,6 +1170,14 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// Поиск по описанию: «красная машина», «человек с сумкой».
 			// Векторы событий считает детектор, сравнение — здесь.
 			r.Get("/archive/search", archiveH.Search)
+
+			// Закладки архива: момент времени и короткое пояснение.
+			// Право — то же, что на просмотр архива: метка в записи
+			// это заметка оператора, а не настройка.
+			r.Get("/archive/bookmarks", bookmarkH.List)
+			r.Post("/archive/bookmarks", bookmarkH.Create)
+			r.Patch("/archive/bookmarks/{id}", bookmarkH.Update)
+			r.Delete("/archive/bookmarks/{id}", bookmarkH.Delete)
 
 			// Сохранённые поиски: «сообщи, если появится красная машина».
 			r.Get("/archive/saved-searches", savedH.List)

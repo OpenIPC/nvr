@@ -9,6 +9,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSettings>
 #include <QUuid>
 #include <QUrl>
@@ -2068,4 +2069,211 @@ void ApiClient::savePtzTrack(const QString &cameraKey, const QVariantMap &settin
                     m_ptzSettingsError = message;
                     emit ptzSettingsChanged();
                 });
+}
+
+void ApiClient::loadArchiveBookmarks(const QString &cameraKey, qint64 fromMs, qint64 toMs)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    if (cameraKey.isEmpty() || fromMs <= 0 || toMs <= fromMs || !c || c->token.isEmpty()
+            || c->url.isEmpty()) {
+        return;
+    }
+    const QString cameraId = cameraOfKey(cameraKey);
+
+    const QString url = c->url
+            + QStringLiteral("/api/v1/archive/bookmarks?camera_id=")
+            + QString::fromLatin1(QUrl::toPercentEncoding(cameraId))
+            + QStringLiteral("&from=")
+            + QString::fromLatin1(QUrl::toPercentEncoding(serverTimeText(fromMs)))
+            + QStringLiteral("&to=")
+            + QString::fromLatin1(QUrl::toPercentEncoding(serverTimeText(toMs)));
+
+    QNetworkRequest request{QUrl(url)};
+    request.setRawHeader("Authorization", "Bearer " + c->token.toUtf8());
+
+    QNetworkReply *reply = m_net.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            // Закладки — подсказка на шкале, а не основа архива: без них
+            // окно работает, поэтому причину пишем в журнал.
+            qWarning("Архив: закладки не получены: %s", qPrintable(reply->errorString()));
+            m_archiveBookmarks.clear();
+            emit archiveBookmarksChanged();
+            return;
+        }
+
+        const QJsonArray list = QJsonDocument::fromJson(reply->readAll())
+                                    .object().value(QStringLiteral("bookmarks")).toArray();
+        m_archiveBookmarks.clear();
+        for (const QJsonValue &value : list) {
+            const QJsonObject bookmark = value.toObject();
+            QVariantMap item;
+            item.insert(QStringLiteral("id"), bookmark.value(QStringLiteral("id")).toString());
+            item.insert(QStringLiteral("timeMs"),
+                        serverTimeMs(bookmark.value(QStringLiteral("timestamp")).toString()));
+            item.insert(QStringLiteral("comment"),
+                        bookmark.value(QStringLiteral("comment")).toString());
+            item.insert(QStringLiteral("author"),
+                        bookmark.value(QStringLiteral("author")).toString());
+            m_archiveBookmarks.append(item);
+        }
+        emit archiveBookmarksChanged();
+    });
+}
+
+void ApiClient::addArchiveBookmark(const QString &cameraKey, qint64 absMs, const QString &comment)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    if (cameraKey.isEmpty() || absMs <= 0 || !c || c->token.isEmpty() || c->url.isEmpty()) {
+        return;
+    }
+
+    QNetworkRequest request(QUrl(c->url + QStringLiteral("/api/v1/archive/bookmarks")));
+    request.setRawHeader("Authorization", "Bearer " + c->token.toUtf8());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+
+    QJsonObject body;
+    body.insert(QStringLiteral("camera_id"), cameraOfKey(cameraKey));
+    // Момент — строкой RFC3339 с миллисекундами: кадр это 1/25 секунды,
+    // и округление до целой секунды вернуло бы оператора не к тому кадру.
+    body.insert(QStringLiteral("timestamp"), serverTimeText(absMs));
+    body.insert(QStringLiteral("comment"), comment.trimmed());
+
+    QNetworkReply *reply = m_net.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cameraKey]() {
+        reply->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            const QJsonObject object = QJsonDocument::fromJson(reply->readAll()).object();
+            const QString message = object.value(QStringLiteral("error")).toString();
+            qWarning("Архив: закладка не сохранена: %s",
+                     qPrintable(message.isEmpty() ? reply->errorString() : message));
+            return;
+        }
+
+        const QJsonObject bookmark = QJsonDocument::fromJson(reply->readAll()).object();
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), bookmark.value(QStringLiteral("id")).toString());
+        item.insert(QStringLiteral("timeMs"),
+                    serverTimeMs(bookmark.value(QStringLiteral("timestamp")).toString()));
+        item.insert(QStringLiteral("comment"),
+                    bookmark.value(QStringLiteral("comment")).toString());
+        item.insert(QStringLiteral("author"),
+                    bookmark.value(QStringLiteral("author")).toString());
+
+        // Дописываем в список сами: перезапрос всех закладок суток ради
+        // одной метки гонял бы лишний запрос.
+        m_archiveBookmarks.append(item);
+        emit archiveBookmarksChanged();
+    });
+}
+
+void ApiClient::removeArchiveBookmark(const QString &id)
+{
+    if (id.isEmpty() || !active().authenticated()) {
+        return;
+    }
+
+    // Закладка могла быть с любого подключения: ищем, где она есть.
+    for (const Connection &c : m_connections) {
+        if (!c.authenticated() || c.url.isEmpty()) {
+            continue;
+        }
+        QNetworkRequest request(QUrl(c.url + QStringLiteral("/api/v1/archive/bookmarks/") + id));
+        request.setRawHeader("Authorization", "Bearer " + c.token.toUtf8());
+
+        QNetworkReply *reply = m_net.deleteResource(request);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, id]() {
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError) {
+                // 404 — закладки уже нет (убрали на другом месте): это не
+                // ошибка, просто убираем её из списка.
+                const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                if (status != 404) {
+                    qWarning("Архив: закладка не удалена: %s",
+                             qPrintable(reply->errorString()));
+                    return;
+                }
+            }
+            for (int i = 0; i < m_archiveBookmarks.size(); ++i) {
+                if (m_archiveBookmarks.at(i).toMap().value(QStringLiteral("id")).toString() == id) {
+                    m_archiveBookmarks.removeAt(i);
+                    break;
+                }
+            }
+            emit archiveBookmarksChanged();
+        });
+    }
+}
+
+void ApiClient::downloadClip(const QString &cameraKey, const QString &filePath,
+                             double fromSec, double toSec,
+                             const QString &directory, const QString &name)
+{
+    const Connection *c = connectionOfKey(cameraKey);
+    if (cameraKey.isEmpty() || filePath.isEmpty() || !c || c->token.isEmpty()
+            || c->url.isEmpty()) {
+        return;
+    }
+
+    m_clipError.clear();
+    m_clipPath.clear();
+    m_clipBusy = true;
+    emit clipChanged();
+
+    // Токен — параметром: маршрут вырезки живёт там же, где отдача файла
+    // записи, и читает токен из строки запроса.
+    const QString url = c->url
+            + QStringLiteral("/api/v1/recordings/clip?path=")
+            + QString::fromLatin1(QUrl::toPercentEncoding(filePath))
+            + QStringLiteral("&from=") + QString::number(fromSec, 'f', 3)
+            + QStringLiteral("&to=") + QString::number(toSec, 'f', 3)
+            + QStringLiteral("&jwt=") + c->token;
+
+    QNetworkRequest request{QUrl(url)};
+    QNetworkReply *reply = m_net.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, directory, name]() {
+        reply->deleteLater();
+
+        m_clipBusy = false;
+
+        if (reply->error() != QNetworkReply::NoError) {
+            const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+            QString message = doc.object().value(QStringLiteral("error")).toString();
+            if (message.isEmpty()) {
+                message = reply->errorString();
+            }
+            m_clipError = message;
+            emit clipChanged();
+            return;
+        }
+
+        // Имя файла — то, что предложил оператор; без него — по времени.
+        QString fileName = name.trimmed();
+        if (fileName.isEmpty()) {
+            fileName = QStringLiteral("clip");
+        }
+        if (!fileName.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive)) {
+            fileName += QStringLiteral(".mp4");
+        }
+        const QString path = directory + QLatin1Char('/') + fileName;
+
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) {
+            m_clipError = tr("Не удалось создать файл %1").arg(path);
+            emit clipChanged();
+            return;
+        }
+        file.write(reply->readAll());
+        if (!file.commit()) {
+            m_clipError = tr("Не удалось записать файл %1").arg(path);
+            emit clipChanged();
+            return;
+        }
+
+        m_clipPath = path;
+        emit clipChanged();
+    });
 }
