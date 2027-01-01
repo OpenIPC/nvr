@@ -1,5 +1,6 @@
 #include "video/VideoItem.h"
 
+#include <QDebug>
 #include <QPainter>
 #include <QPointF>
 #include <QSizeF>
@@ -46,6 +47,26 @@ void VideoItem::clearFrame()
         emit frameSizeChanged();
     }
     QMetaObject::invokeMethod(this, "update", Qt::QueuedConnection);
+}
+
+bool VideoItem::saveFrame(const QString &path) const
+{
+    QImage frame;
+    {
+        QMutexLocker locker(&m_mutex);
+        frame = m_image;
+    }
+    if (frame.isNull()) {
+        return false;
+    }
+
+    // Формат по расширению файла: PNG — без потерь, JPEG — когда снимок
+    // пересылают или прикладывают к отчёту.
+    const bool saved = frame.save(path);
+    if (!saved) {
+        qWarning("Не удалось сохранить снимок кадра в %s", qPrintable(path));
+    }
+    return saved;
 }
 
 int VideoItem::frameWidth() const

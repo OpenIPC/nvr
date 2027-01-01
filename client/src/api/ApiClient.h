@@ -346,6 +346,37 @@ public:
      */
     Q_INVOKABLE QString archiveFileUrl(const QString &filePath) const;
 
+    /**
+     * Поиск по архиву: описание кадра, номер или имя.
+     *
+     * Ищет по всем камерам, к которым есть доступ: оператор обычно помнит
+     * «когда и что», а не «на какой камере». Период задаётся датами
+     * включительно — в сутки такой поиск почти никогда не укладывается.
+     */
+    Q_INVOKABLE void searchArchive(const QString &query, const QString &fromDate,
+                                   const QString &toDate);
+    /** Найденные события поиска: время, камера, подпись и что совпало. */
+    Q_PROPERTY(QVariantList archiveSearchResults READ archiveSearchResults NOTIFY archiveSearchChanged)
+    Q_PROPERTY(bool archiveSearchBusy READ archiveSearchBusy NOTIFY archiveSearchBusyChanged)
+    /** Всего найдено (выдача приходит частями) и причина отказа. */
+    Q_PROPERTY(int archiveSearchTotal READ archiveSearchTotal NOTIFY archiveSearchChanged)
+    Q_PROPERTY(QString archiveSearchError READ archiveSearchError NOTIFY archiveSearchChanged)
+
+    QVariantList archiveSearchResults() const { return m_archiveSearchResults; }
+    bool archiveSearchBusy() const { return m_archiveSearchBusy; }
+    int archiveSearchTotal() const { return m_archiveSearchTotal; }
+    QString archiveSearchError() const { return m_archiveSearchError; }
+
+    /**
+     * События одних суток одной камеры.
+     *
+     * Отдельно от шкалы: шкала знает только время и класс, а оператору
+     * нужно слово — что это было и с каким номером.
+     */
+    Q_INVOKABLE void loadArchiveEvents(const QString &cameraId, qint64 fromMs, qint64 toMs);
+    Q_PROPERTY(QVariantList archiveDayEvents READ archiveDayEvents NOTIFY archiveDayEventsChanged)
+    QVariantList archiveDayEvents() const { return m_archiveDayEvents; }
+
 signals:
     void busyChanged();
     void authenticatedChanged();
@@ -366,6 +397,11 @@ signals:
     /** Изменились записи и отметки выбранных суток. */
     void archiveDayChanged();
     void archiveBusyChanged();
+    /** Пришла выдача поиска по архиву. */
+    void archiveSearchChanged();
+    void archiveSearchBusyChanged();
+    /** Пришёл список событий суток. */
+    void archiveDayEventsChanged();
 
 private:
     void setBusy(bool value);
@@ -449,6 +485,11 @@ private:
     int m_archiveTzOffsetSec = 0;
     bool m_archiveBusy = false;
     QString m_archiveError;
+    QVariantList m_archiveSearchResults;
+    bool m_archiveSearchBusy = false;
+    int m_archiveSearchTotal = 0;
+    QString m_archiveSearchError;
+    QVariantList m_archiveDayEvents;
     // Тексты отказов по камерам: идентификатор → причина.
     QHash<QString, QString> m_cameraErrors;
 };

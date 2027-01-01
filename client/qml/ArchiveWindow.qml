@@ -30,6 +30,17 @@ Window {
     property real speed: 1.0
     /** Куда перейти внутри открываемой записи (мс), -1 — не переходить. */
     property real pendingSeekMs: -1
+    /**
+     * Куда перейти после загрузки суток (мс), -1 — не переходить.
+     *
+     * Нужно поиску и списку событий: там момент задан временем, а шкалу
+     * этого дня ещё надо получить с сервера.
+     */
+    property real pendingJumpMs: -1
+    /** Короткое сообщение оператору (сохранённый снимок, ошибка). */
+    property string notice: ""
+    /** Открыт ввод текста: горячие клавиши окна на это время не работают. */
+    readonly property bool typing: searchField.activeFocus || teleportField.activeFocus
 
     readonly property var monthNames: [
         qsTr("Январь"), qsTr("Февраль"), qsTr("Март"), qsTr("Апрель"),
@@ -71,18 +82,32 @@ Window {
         return value < 10 ? "0" + value : "" + value
     }
 
-    /** Сегодняшние сутки в поясе сервера: по ним открывается архив. */
+    /** Сегодняшние сутки в поясе камеры: по ним открывается архив. */
     function todayText() {
-        var d = new Date(Date.now() + Live.serverOffsetMs + Live.serverTzOffsetSec * 1000)
+        var d = new Date(Date.now() + Live.serverOffsetMs + archive.tzOffsetSec() * 1000)
         return d.getUTCFullYear() + "-" + archive.pad2(d.getUTCMonth() + 1)
                 + "-" + archive.pad2(d.getUTCDate())
     }
 
     /** Время суток камеры для миллисекунд эпохи: «ЧЧ:ММ:СС». */
     function clockText(absMs) {
-        var d = new Date(absMs + Live.serverTzOffsetSec * 1000)
+        var d = new Date(absMs + archive.tzOffsetSec() * 1000)
         return archive.pad2(d.getUTCHours()) + ":" + archive.pad2(d.getUTCMinutes())
                 + ":" + archive.pad2(d.getUTCSeconds())
+    }
+
+    /** Пояс камеры для перевода времени в сутки шкалы. */
+    function tzOffsetSec() {
+        // Пояс приходит вместе со шкалой; до первой загрузки — пояс сервера.
+        return Api.archiveDayEndMs > Api.archiveDayStartMs
+                ? Api.archiveTzOffsetSec : Live.serverTzOffsetSec
+    }
+
+    /** Сутки, к которым относится момент времени: «ГГГГ-ММ-ДД». */
+    function dateTextOf(absMs) {
+        var d = new Date(absMs + archive.tzOffsetSec() * 1000)
+        return d.getUTCFullYear() + "-" + archive.pad2(d.getUTCMonth() + 1)
+                + "-" + archive.pad2(d.getUTCDate())
     }
 
     /** Открывает архив камеры. */
@@ -251,12 +276,16 @@ Window {
         if (Api.archiveDayEndMs <= Api.archiveDayStartMs) {
             return
         }
+        archive.seekToAbs(Api.archiveDayStartMs
+                          + ratio * (Api.archiveDayEndMs - Api.archiveDayStartMs))
+    }
+
+    /** Переход на момент времени внутри выбранных суток. */
+    function seekToAbs(absMs) {
         var items = Api.archiveItems
         if (items.length === 0) {
             return
         }
-        var absMs = Api.archiveDayStartMs
-                + ratio * (Api.archiveDayEndMs - Api.archiveDayStartMs)
         var found = -1
         for (var i = 0; i < items.length; ++i) {
             if (absMs >= items[i].startMs && absMs < items[i].endMs) {
@@ -280,6 +309,169 @@ Window {
         } else {
             archive.playItem(found, offset)
         }
+    }
+
+    /**
+     * Переход в архив на момент времени из поиска или списка событий.
+     *
+     * Камера и сутки могут не совпадать с открытыми: тогда сначала
+     * загружаются нужные, а переход выполняется, когда шкала придёт
+     * (см. pendingJumpMs).
+     */
+    function jumpTo(cameraIdValue, absMs) {
+        if (!(absMs > 0)) {
+            return
+        }
+
+        var cameraChanged = cameraIdValue.length > 0 && cameraIdValue !== archive.cameraId
+        if (cameraChanged) {
+            archive.cameraId = cameraIdValue
+            archive.cameraName = Api.cameraName(cameraIdValue)
+            archive.syncCameraCombo()
+        }
+
+        var date = archive.dateTextOf(absMs)
+        var dateChanged = date !== archive.dateText
+        archive.pendingJumpMs = absMs
+
+        // Шкалу перечитываем и при смене камеры на те же сутки: записи
+        // у другой камеры свои, и переход считался бы по чужой шкале.
+        if (cameraChanged || dateChanged) {
+            if (dateChanged) {
+                archive.dateText = date
+                var parts = date.split("-")
+                archive.loadMonth(parseInt(parts[0], 10), parseInt(parts[1], 10))
+            }
+            archive.currentIndex = -1
+            Api.loadArchiveDay(archive.cameraId, archive.dateText)
+        } else {
+            archive.applyPendingJump()
+        }
+
+        if (archive.visibility !== Window.FullScreen) {
+            archive.visibility = Window.FullScreen
+        }
+    }
+
+    /** Выполняет отложенный переход, когда шкала суток уже загружена. */
+    function applyPendingJump() {
+        if (!(archive.pendingJumpMs > 0)) {
+            return
+        }
+        var absMs = archive.pendingJumpMs
+        archive.pendingJumpMs = -1
+        archive.seekToAbs(absMs)
+    }
+
+    /**
+     * Переход ко времени, введённому руками: «ЧЧ:ММ» или «ЧЧ:ММ:СС».
+     * Возвращает false, если строку разобрать не удалось.
+     */
+    function teleportTo(text) {
+        var parts = text.replace(",", ":").replace(".", ":").split(":")
+        if (parts.length < 2) {
+            return false
+        }
+        var hours = parseInt(parts[0], 10)
+        var minutes = parseInt(parts[1], 10)
+        var seconds = parts.length > 2 ? parseInt(parts[2], 10) : 0
+        if (isNaN(hours) || isNaN(minutes) || isNaN(seconds)
+                || hours < 0 || hours > 23 || minutes < 0 || minutes > 59
+                || seconds < 0 || seconds > 59) {
+            return false
+        }
+        var offset = (hours * 3600 + minutes * 60 + seconds) * 1000
+        if (Api.archiveDayStartMs <= 0) {
+            return false
+        }
+        archive.seekToAbs(Api.archiveDayStartMs + offset)
+        return true
+    }
+
+    /** Шаг по кадру: у записей частота 25 кадров в секунду. */
+    function stepFrames(direction) {
+        if (!archive.item) {
+            return
+        }
+        archive.stepSeconds(direction / 25)
+    }
+
+    /**
+     * Сохраняет текущий кадр в файл.
+     *
+     * Снимок нужен, чтобы приложить его к отчёту или переслать: кадр уже
+     * есть в памяти элемента отрисовки, из записи его второй раз не берём.
+     */
+    function saveSnapshot() {
+        if (!archive.item) {
+            return
+        }
+        var absMs = archive.item.startMs + player.positionMs
+        var camera = archive.cameraName.length > 0 ? archive.cameraName : qsTr("камера")
+        // Имя файла без пробелов и косых черт: оно же попадает в проводник
+        // и в письмо, и путь должен читаться без сюрпризов.
+        camera = camera.replace(/[^0-9A-Za-z\u0400-\u04FF-]+/g, "_")
+        var name = "nvr_" + camera + "_" + archive.dateText + "_"
+                + archive.clockText(absMs).replace(/:/g, "") + ".jpg"
+        var path = Wall.snapshotDirectory() + "/" + name
+        if (video.saveFrame(path)) {
+            archive.showNotice(qsTr("Кадр сохранён: %1").arg(path))
+        } else {
+            archive.showNotice(qsTr("Не удалось сохранить кадр"))
+        }
+    }
+
+    /** Короткое сообщение в углу — само исчезает через несколько секунд. */
+    function showNotice(text) {
+        archive.notice = text
+        noticeTimer.restart()
+    }
+
+    /** Подпись строки поиска или события: то, по чему оператор её узнаёт. */
+    function eventLabel(record) {
+        if (record.plateText && record.plateText.length > 0) {
+            return record.plateMatch === "fuzzy"
+                    ? record.plateText + " " + qsTr("(похожий номер)")
+                    : record.plateText
+        }
+        if (record.matchedName && record.matchedName.length > 0) {
+            return record.matchedName
+        }
+        if (record.caption && record.caption.length > 0) {
+            return record.caption
+        }
+        return record.objectClass
+    }
+
+    /** Запускает поиск по архиву за выбранный период. */
+    function runSearch() {
+        var query = searchField.text.trim()
+        if (query.length === 0) {
+            return
+        }
+        // Период считается от выбранных суток: оператор уже смотрит
+        // на нужный день, и искать в другом было бы неожиданностью.
+        var toDate = archive.dateText
+        var fromDate = archive.shiftDateText(toDate, -archive.periodDays())
+        Api.searchArchive(query, fromDate, toDate)
+    }
+
+    /** Сколько суток назад смотреть при поиске. */
+    function periodDays() {
+        return periodCombo.currentIndex === 0 ? 0 : (periodCombo.currentIndex === 1 ? 6 : 29)
+    }
+
+    /** Дата со сдвигом в сутках от строки «ГГГГ-ММ-ДД». */
+    function shiftDateText(text, days) {
+        var parts = text.split("-")
+        if (parts.length !== 3) {
+            return text
+        }
+        var d = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1,
+                                  parseInt(parts[2], 10)))
+        d.setUTCDate(d.getUTCDate() + days)
+        return d.getUTCFullYear() + "-" + archive.pad2(d.getUTCMonth() + 1)
+                + "-" + archive.pad2(d.getUTCDate())
     }
 
     /** Шаг по времени внутри записи. */
@@ -351,6 +543,17 @@ Window {
             if (Api.archiveItems.length === 0) {
                 player.stop()
                 video.clearFrame()
+                archive.pendingJumpMs = -1
+                return
+            }
+            // События суток нужны вкладке «События»: шкала знает только
+            // время и класс, а оператору нужно слово.
+            Api.loadArchiveEvents(archive.cameraId, Api.archiveDayStartMs,
+                                  Api.archiveDayEndMs)
+            if (archive.pendingJumpMs > 0) {
+                // Переход из поиска или списка событий: открываем именно
+                // тот момент, а не начало суток.
+                archive.applyPendingJump()
                 return
             }
             // За сегодняшние сутки показываем последнюю запись: оператор
@@ -378,14 +581,88 @@ Window {
 
     // Горячие клавиши: разбор записи — работа с временем, и мышь для
     // покадрового просмотра не годится.
-    Shortcut { sequence: "Space"; onActivated: archive.togglePlay() }
-    Shortcut { sequence: "Left"; onActivated: archive.stepSeconds(-1) }
-    Shortcut { sequence: "Right"; onActivated: archive.stepSeconds(1) }
-    Shortcut { sequence: "Shift+Left"; onActivated: archive.stepSeconds(-10) }
-    Shortcut { sequence: "Shift+Right"; onActivated: archive.stepSeconds(10) }
-    Shortcut { sequence: "Up"; onActivated: archive.prevItem() }
-    Shortcut { sequence: "Down"; onActivated: archive.nextItem() }
-    Shortcut { sequence: "Escape"; onActivated: archive.dismiss() }
+    //
+    // Пока открыт ввод текста (поиск, телепорт), клавиши не перехватываем:
+    // иначе пробел и буквы не попадали бы в поле.
+    Shortcut { enabled: !archive.typing; sequence: "Space"; onActivated: archive.togglePlay() }
+    Shortcut { enabled: !archive.typing; sequence: "Left"; onActivated: archive.stepSeconds(-1) }
+    Shortcut { enabled: !archive.typing; sequence: "Right"; onActivated: archive.stepSeconds(1) }
+    Shortcut { enabled: !archive.typing; sequence: "Shift+Left"; onActivated: archive.stepSeconds(-10) }
+    Shortcut { enabled: !archive.typing; sequence: "Shift+Right"; onActivated: archive.stepSeconds(10) }
+    Shortcut { enabled: !archive.typing; sequence: "PgUp"; onActivated: archive.stepSeconds(-300) }
+    Shortcut { enabled: !archive.typing; sequence: "PgDown"; onActivated: archive.stepSeconds(300) }
+    Shortcut { enabled: !archive.typing; sequence: "Shift+PgUp"; onActivated: archive.stepSeconds(-1800) }
+    Shortcut { enabled: !archive.typing; sequence: "Shift+PgDown"; onActivated: archive.stepSeconds(1800) }
+    Shortcut { enabled: !archive.typing; sequence: ","; onActivated: archive.stepFrames(-1) }
+    Shortcut { enabled: !archive.typing; sequence: "."; onActivated: archive.stepFrames(1) }
+    Shortcut { enabled: !archive.typing; sequence: "Up"; onActivated: archive.prevItem() }
+    Shortcut { enabled: !archive.typing; sequence: "Down"; onActivated: archive.nextItem() }
+    Shortcut { enabled: !archive.typing; sequence: "S"; onActivated: archive.saveSnapshot() }
+    Shortcut { enabled: !archive.typing; sequence: "Escape"; onActivated: archive.dismiss() }
+
+    // Сообщение оператору гаснет само: его не надо закрывать.
+    Timer {
+        id: noticeTimer
+        interval: 4000
+        onTriggered: archive.notice = ""
+    }
+
+    // Переход ко времени, введённому руками.
+    //
+    // Нужен, когда время известно точно (из заявки, из звонка), а искать
+    // его мышью по шкале — лишняя работа.
+    Popup {
+        id: teleportPopup
+        x: Math.round((archive.width - width) / 2)
+        y: Math.round(archive.height * 0.3)
+        modal: true
+        padding: 16
+
+        contentItem: ColumnLayout {
+            spacing: 10
+
+            Label {
+                text: qsTr("Перейти ко времени этих суток")
+                color: "#ffffff"
+            }
+            Label {
+                text: archive.dateText
+                color: "#8e8e93"
+                font.pixelSize: 12
+            }
+            TextField {
+                id: teleportField
+                Layout.preferredWidth: 180
+                placeholderText: qsTr("ЧЧ:ММ:СС")
+                selectByMouse: true
+                onAccepted: {
+                    if (archive.teleportTo(teleportField.text)) {
+                        teleportPopup.close()
+                    } else {
+                        archive.showNotice(qsTr("Время не разобрано: нужно ЧЧ:ММ или ЧЧ:ММ:СС"))
+                    }
+                }
+            }
+            RowLayout {
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("Отмена")
+                    onClicked: teleportPopup.close()
+                }
+                Button {
+                    text: qsTr("Перейти")
+                    onClicked: {
+                        if (archive.teleportTo(teleportField.text)) {
+                            teleportPopup.close()
+                        } else {
+                            archive.showNotice(qsTr("Время не разобрано: нужно ЧЧ:ММ или ЧЧ:ММ:СС"))
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -462,104 +739,283 @@ Window {
             Layout.fillHeight: true
             spacing: 0
 
-            // Календарь месяца.
+            // Левая панель: календарь, поиск по архиву и события суток.
+            //
+            // Вкладки, а не три отдельных окна: всё это способы выбрать
+            // время, и держать их в одном месте удобнее, чем в разных.
             Rectangle {
-                Layout.preferredWidth: 280
+                Layout.preferredWidth: 300
                 Layout.fillHeight: true
                 color: "#141416"
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 10
-                    spacing: 8
+                    anchors.margins: 8
+                    spacing: 6
 
-                    RowLayout {
+                    TabBar {
+                        id: sideTabs
                         Layout.fillWidth: true
-                        ToolButton {
-                            text: "‹"
-                            onClicked: archive.shiftMonth(-1)
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            horizontalAlignment: Text.AlignHCenter
-                            text: archive.monthNames[archive.viewMonth - 1] + " "
-                                  + archive.viewYear
-                            color: "#ffffff"
-                        }
-                        ToolButton {
-                            text: "›"
-                            onClicked: archive.shiftMonth(1)
-                        }
+                        TabButton { text: qsTr("Календарь") }
+                        TabButton { text: qsTr("Поиск") }
+                        TabButton { text: qsTr("События") }
                     }
 
-                    // Дни недели.
-                    RowLayout {
+                    StackLayout {
                         Layout.fillWidth: true
-                        spacing: 0
-                        Repeater {
-                            model: [qsTr("Пн"), qsTr("Вт"), qsTr("Ср"), qsTr("Чт"),
-                                qsTr("Пт"), qsTr("Сб"), qsTr("Вс")]
-                            delegate: Label {
+                        Layout.fillHeight: true
+                        currentIndex: sideTabs.currentIndex
+
+                        // Календарь месяца.
+                        ColumnLayout {
+                            spacing: 8
+
+                            RowLayout {
                                 Layout.fillWidth: true
-                                horizontalAlignment: Text.AlignHCenter
-                                text: modelData
-                                color: "#6e6e73"
+                                ToolButton {
+                                    text: "‹"
+                                    onClicked: archive.shiftMonth(-1)
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: archive.monthNames[archive.viewMonth - 1] + " "
+                                          + archive.viewYear
+                                    color: "#ffffff"
+                                }
+                                ToolButton {
+                                    text: "›"
+                                    onClicked: archive.shiftMonth(1)
+                                }
+                            }
+
+                            // Дни недели.
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 0
+                                Repeater {
+                                    model: [qsTr("Пн"), qsTr("Вт"), qsTr("Ср"), qsTr("Чт"),
+                                        qsTr("Пт"), qsTr("Сб"), qsTr("Вс")]
+                                    delegate: Label {
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: modelData
+                                        color: "#6e6e73"
+                                        font.pixelSize: 11
+                                    }
+                                }
+                            }
+
+                            Grid {
+                                Layout.fillWidth: true
+                                columns: 7
+                                rowSpacing: 4
+                                columnSpacing: 4
+
+                                Repeater {
+                                    model: archive.monthCells
+                                    delegate: Rectangle {
+                                        readonly property bool active: modelData.date.length > 0
+                                        readonly property bool hasRecords: modelData.count > 0
+                                        readonly property bool selected: modelData.date === archive.dateText
+
+                                        width: 34
+                                        height: 28
+                                        radius: 4
+                                        color: selected ? "#0a84ff"
+                                                        : (hasRecords ? "#22332a" : "transparent")
+                                        border.width: active && !selected ? 1 : 0
+                                        border.color: hasRecords ? "#2f7d55" : "#222226"
+
+                                        Label {
+                                            anchors.centerIn: parent
+                                            text: modelData.day > 0 ? modelData.day : ""
+                                            color: !active ? "#3a3a3f"
+                                                    : (selected ? "#ffffff"
+                                                       : (hasRecords ? "#d1d1d6" : "#6e6e73"))
+                                            font.pixelSize: 12
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            enabled: parent.active
+                                            onClicked: archive.setDay(modelData.date)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item { Layout.fillHeight: true }
+
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: "#8e8e93"
                                 font.pixelSize: 11
+                                text: Api.archiveBusy
+                                      ? qsTr("Загрузка…")
+                                      : qsTr("Записей: %1\nСобытий: %2")
+                                            .arg(Api.archiveItems.length)
+                                            .arg(Api.archiveMarks.length)
                             }
                         }
-                    }
 
-                    Grid {
-                        Layout.fillWidth: true
-                        columns: 7
-                        rowSpacing: 4
-                        columnSpacing: 4
+                        // Поиск по описанию кадра, номеру или имени.
+                        ColumnLayout {
+                            spacing: 6
 
-                        Repeater {
-                            model: archive.monthCells
-                            delegate: Rectangle {
-                                readonly property bool active: modelData.date.length > 0
-                                readonly property bool hasRecords: modelData.count > 0
-                                readonly property bool selected: modelData.date === archive.dateText
+                            TextField {
+                                id: searchField
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("«красная машина», номер, имя…")
+                                selectByMouse: true
+                                onAccepted: archive.runSearch()
+                            }
 
-                                width: 32
-                                height: 28
-                                radius: 4
-                                color: selected ? "#0a84ff"
-                                                : (hasRecords ? "#22332a" : "transparent")
-                                border.width: active && !selected ? 1 : 0
-                                border.color: hasRecords ? "#2f7d55" : "#222226"
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
 
                                 Label {
-                                    anchors.centerIn: parent
-                                    text: modelData.day > 0 ? modelData.day : ""
-                                    color: !active ? "#3a3a3f"
-                                            : (selected ? "#ffffff"
-                                               : (hasRecords ? "#d1d1d6" : "#6e6e73"))
-                                    font.pixelSize: 12
+                                    text: qsTr("Период")
+                                    color: "#8e8e93"
                                 }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    enabled: parent.active
-                                    onClicked: archive.setDay(modelData.date)
+                                ComboBox {
+                                    id: periodCombo
+                                    Layout.fillWidth: true
+                                    model: [qsTr("Эти сутки"), qsTr("7 суток"), qsTr("30 суток")]
+                                    currentIndex: 1
                                 }
                             }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Button {
+                                    text: qsTr("Найти")
+                                    enabled: searchField.text.trim().length > 0
+                                             && !Api.archiveSearchBusy
+                                    onClicked: archive.runSearch()
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    color: Api.archiveSearchError.length > 0 ? "#ff453a"
+                                                                              : "#8e8e93"
+                                    font.pixelSize: 11
+                                    text: {
+                                        if (Api.archiveSearchError.length > 0) {
+                                            return Api.archiveSearchError
+                                        }
+                                        if (Api.archiveSearchBusy) {
+                                            return qsTr("Ищу…")
+                                        }
+                                        if (Api.archiveSearchResults.length === 0) {
+                                            return ""
+                                        }
+                                        return qsTr("Найдено: %1").arg(Api.archiveSearchTotal)
+                                    }
+                                }
+                            }
+
+                            ListView {
+                                id: searchList
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                spacing: 2
+                                model: Api.archiveSearchResults
+
+                                delegate: Rectangle {
+                                    width: searchList.width
+                                    height: searchText.implicitHeight + 12
+                                    radius: 4
+                                    color: searchMouse.containsMouse ? "#26262b" : "transparent"
+
+                                    Label {
+                                        id: searchText
+                                        anchors.fill: parent
+                                        anchors.margins: 6
+                                        wrapMode: Text.WordWrap
+                                        color: "#d1d1d6"
+                                        font.pixelSize: 12
+                                        text: archive.clockText(modelData.timeMs) + "  "
+                                              + (modelData.cameraName.length > 0
+                                                 ? modelData.cameraName : modelData.cameraId)
+                                              + "\n" + archive.eventLabel(modelData)
+                                    }
+
+                                    MouseArea {
+                                        id: searchMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        onClicked: archive.jumpTo(modelData.cameraId,
+                                                                  modelData.timeMs)
+                                    }
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: "#6e6e73"
+                                font.pixelSize: 11
+                                visible: !Api.archiveSearchBusy
+                                         && Api.archiveSearchResults.length === 0
+                                text: qsTr("Ищите по описанию кадра, номеру машины или имени из справочника. "
+                                           + "Найденное открывается в архиве на нужном моменте.")
+                            }
                         }
-                    }
 
-                    Item { Layout.fillHeight: true }
+                        // События выбранных суток.
+                        ColumnLayout {
+                            spacing: 6
 
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        color: "#8e8e93"
-                        font.pixelSize: 11
-                        text: Api.archiveBusy
-                              ? qsTr("Загрузка…")
-                              : qsTr("Записей: %1\nСобытий: %2")
-                                    .arg(Api.archiveItems.length)
-                                    .arg(Api.archiveMarks.length)
+                            ListView {
+                                id: eventsList
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                spacing: 2
+                                model: Api.archiveDayEvents
+
+                                delegate: Rectangle {
+                                    width: eventsList.width
+                                    height: eventText.implicitHeight + 12
+                                    radius: 4
+                                    color: eventMouse.containsMouse ? "#26262b" : "transparent"
+
+                                    Label {
+                                        id: eventText
+                                        anchors.fill: parent
+                                        anchors.margins: 6
+                                        wrapMode: Text.WordWrap
+                                        color: "#d1d1d6"
+                                        font.pixelSize: 12
+                                        text: archive.clockText(modelData.timeMs) + "  "
+                                              + archive.eventLabel(modelData)
+                                    }
+
+                                    MouseArea {
+                                        id: eventMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        onClicked: archive.seekToAbs(modelData.timeMs)
+                                    }
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: "#6e6e73"
+                                font.pixelSize: 11
+                                visible: Api.archiveDayEvents.length === 0
+                                text: Api.archiveBusy ? qsTr("Загрузка…")
+                                                      : qsTr("За эти сутки событий нет")
+                            }
+                        }
                     }
                 }
             }
@@ -578,6 +1034,22 @@ Window {
                         id: video
                         anchors.fill: parent
                         visible: player.active
+                    }
+
+                    // Сообщение о сохранённом снимке и об отказе: в углу,
+                    // чтобы не закрывать картинку.
+                    Label {
+                        anchors.left: parent.left
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 12
+                        visible: archive.notice.length > 0
+                        text: archive.notice
+                        color: "#ffffff"
+                        padding: 8
+                        background: Rectangle {
+                            color: "#1c1c1e"
+                            radius: 4
+                        }
                     }
 
                     Label {
@@ -640,7 +1112,7 @@ Window {
                         anchors.fill: parent
                         anchors.leftMargin: 12
                         anchors.rightMargin: 12
-                        spacing: 8
+                        spacing: 6
 
                         ToolButton {
                             text: "⏮"
@@ -678,10 +1150,62 @@ Window {
                             onClicked: archive.stepSeconds(10)
                         }
 
+                        // Крупные шаги и кадры: при разборе записи сначала
+                        // идут минутами, а у самого момента — по кадрам.
+                        ToolButton {
+                            text: "-5м"
+                            enabled: archive.item !== null
+                            onClicked: archive.stepSeconds(-300)
+                        }
+                        ToolButton {
+                            text: "+5м"
+                            enabled: archive.item !== null
+                            onClicked: archive.stepSeconds(300)
+                        }
+                        ToolButton {
+                            text: "-30м"
+                            enabled: archive.item !== null
+                            onClicked: archive.stepSeconds(-1800)
+                        }
+                        ToolButton {
+                            text: "+30м"
+                            enabled: archive.item !== null
+                            onClicked: archive.stepSeconds(1800)
+                        }
+                        ToolButton {
+                            text: "◂кадр"
+                            enabled: player.active
+                            onClicked: archive.stepFrames(-1)
+                        }
+                        ToolButton {
+                            text: "кадр▸"
+                            enabled: player.active
+                            onClicked: archive.stepFrames(1)
+                        }
+
                         Button {
                             text: archive.speed + "×"
                             enabled: player.active
                             onClicked: archive.cycleSpeed()
+                        }
+
+                        Button {
+                            text: qsTr("Перейти…")
+                            enabled: archive.item !== null
+                            onClicked: {
+                                teleportField.text = archive.item
+                                        ? archive.clockText(archive.item.startMs
+                                                          + player.positionMs) : ""
+                                teleportPopup.open()
+                                teleportField.forceActiveFocus()
+                                teleportField.selectAll()
+                            }
+                        }
+
+                        Button {
+                            text: qsTr("Снимок")
+                            enabled: player.active
+                            onClicked: archive.saveSnapshot()
                         }
 
                         Label {

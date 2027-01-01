@@ -2,11 +2,14 @@
 
 #include "wall/WallScreen.h"
 
+#include <QDebug>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QSettings>
+#include <QStandardPaths>
 
 #include <algorithm>
 
@@ -190,4 +193,24 @@ void WallProfile::store()
     QSettings settings;
     settings.setValue(QString::fromLatin1(kScreensKey),
                       QJsonDocument(array).toJson(QJsonDocument::Compact));
+}
+
+QString WallProfile::snapshotDirectory()
+{
+    QSettings settings;
+    QString path = settings.value(QStringLiteral("snapshot/dir")).toString();
+    if (path.isEmpty()) {
+        // Картинки в профиле пользователя: снимок кадра — обычный файл,
+        // который открывают просмотрщиком, а не внутренний файл программы.
+        path = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    }
+    if (path.isEmpty()) {
+        path = QDir::homePath();
+    }
+    path += QStringLiteral("/NVR");
+
+    if (!QDir().mkpath(path)) {
+        qWarning("Не удалось создать папку для снимков %s", qPrintable(path));
+    }
+    return path;
 }

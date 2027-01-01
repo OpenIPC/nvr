@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QUrl>
 
@@ -956,11 +957,29 @@ void ApiClient::refreshPtzPresets(const QString &cameraId)
 
 namespace {
 
-/** Время сервера (RFC3339 с поясом) в миллисекундах эпохи. */
+/**
+ * Время сервера (RFC3339 с поясом) в миллисекундах эпохи.
+ *
+ * События приходят с микросекундами («…38.471909+03:00»), а Qt читает
+ * доли секунды только до миллисекунд и на лишних знаках возвращает
+ * недопустимое время. Отрезаем лишние знаки: точности до миллисекунды
+ * оператору всё равно хватает.
+ */
 qint64 serverTimeMs(const QString &text)
 {
-    const QDateTime parsed = QDateTime::fromString(text, Qt::ISODate);
+    QDateTime parsed = QDateTime::fromString(text, Qt::ISODate);
+    if (!parsed.isValid()) {
+        static const QRegularExpression micros(QStringLiteral("(\\.\\d{3})\\d+"));
+        parsed = QDateTime::fromString(QString(text).replace(micros, QStringLiteral("\\1")),
+                                       Qt::ISODate);
+    }
     return parsed.isValid() ? parsed.toMSecsSinceEpoch() : 0;
+}
+
+/** Время в виде, который понимает сервер: RFC3339 по UTC. */
+QString serverTimeText(qint64 ms)
+{
+    return QDateTime::fromMSecsSinceEpoch(ms).toUTC().toString(Qt::ISODate);
 }
 
 } // namespace
@@ -1122,4 +1141,156 @@ QString ApiClient::archiveFileUrl(const QString &filePath) const
         .arg(m_serverUrl,
              QString::fromLatin1(QUrl::toPercentEncoding(filePath)),
              m_token);
+}
+
+void ApiClient::searchArchive(const QString &query, const QString &fromDate,
+                              const QString &toDate)
+{
+    if (query.trimmed().isEmpty() || m_token.isEmpty() || m_serverUrl.isEmpty()) {
+        return;
+    }
+
+    if (!m_archiveSearchBusy) {
+        m_archiveSearchBusy = true;
+        emit archiveSearchBusyChanged();
+    }
+
+    // Период передаём датами включительно: сервер сам разворачивает их
+    // в границы суток по своему поясу, и оператору не надо думать о том,
+    // в каком поясе живёт камера.
+    QString url = m_serverUrl + QStringLiteral("/api/v1/archive/search?q=")
+            + QString::fromLatin1(QUrl::toPercentEncoding(query.trimmed()));
+    if (!fromDate.isEmpty()) {
+        url += QStringLiteral("&from_date=") + fromDate;
+    }
+    if (!toDate.isEmpty()) {
+        url += QStringLiteral("&to_date=") + toDate;
+    }
+    // Больше полусотни строк оператор всё равно не просматривает, а каждая
+    // находка — это событие с подписью; остальное доступно сужением периода.
+    url += QStringLiteral("&limit=50");
+
+    QNetworkRequest request{QUrl(url)};
+    request.setRawHeader("Authorization", "Bearer " + m_token.toUtf8());
+
+    QNetworkReply *reply = m_net.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+
+        m_archiveSearchBusy = false;
+        emit archiveSearchBusyChanged();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            const QJsonDocument failed = QJsonDocument::fromJson(reply->readAll());
+            const QString serverError = failed.object().value(QStringLiteral("error")).toString();
+            m_archiveSearchError = serverError.isEmpty() ? reply->errorString() : serverError;
+            m_archiveSearchResults.clear();
+            m_archiveSearchTotal = 0;
+            emit archiveSearchChanged();
+            return;
+        }
+
+        const QJsonObject doc = QJsonDocument::fromJson(reply->readAll()).object();
+
+        m_archiveSearchError.clear();
+        m_archiveSearchTotal = doc.value(QStringLiteral("total")).toInt();
+        m_archiveSearchResults.clear();
+
+        const QJsonArray results = doc.value(QStringLiteral("results")).toArray();
+        for (const QJsonValue &value : results) {
+            const QJsonObject hit = value.toObject();
+            QVariantMap item;
+            item.insert(QStringLiteral("eventId"),
+                        hit.value(QStringLiteral("event_id")).toString());
+            item.insert(QStringLiteral("cameraId"),
+                        hit.value(QStringLiteral("camera_id")).toString());
+            item.insert(QStringLiteral("cameraName"),
+                        hit.value(QStringLiteral("camera_name")).toString());
+            item.insert(QStringLiteral("timeMs"),
+                        serverTimeMs(hit.value(QStringLiteral("timestamp")).toString()));
+            item.insert(QStringLiteral("objectClass"),
+                        hit.value(QStringLiteral("object_class")).toString());
+            // Номер и подпись — то, по чему оператор и выбирает строку.
+            item.insert(QStringLiteral("plateText"),
+                        hit.value(QStringLiteral("plate_text")).toString());
+            item.insert(QStringLiteral("plateMatch"),
+                        hit.value(QStringLiteral("plate_match")).toString());
+            item.insert(QStringLiteral("caption"),
+                        hit.value(QStringLiteral("caption")).toString());
+            item.insert(QStringLiteral("matchedName"),
+                        hit.value(QStringLiteral("matched_name")).toString());
+            // Признак «нашлось только по описанию кадра»: подпись может
+            // ошибиться, и оператор должен это видеть.
+            item.insert(QStringLiteral("byCaption"),
+                        hit.value(QStringLiteral("by_caption")).toBool(false));
+            m_archiveSearchResults.append(item);
+        }
+
+        emit archiveSearchChanged();
+    });
+}
+
+void ApiClient::loadArchiveEvents(const QString &cameraId, qint64 fromMs, qint64 toMs)
+{
+    if (cameraId.isEmpty() || fromMs <= 0 || toMs <= fromMs || m_token.isEmpty()
+            || m_serverUrl.isEmpty()) {
+        return;
+    }
+
+    // Время — по UTC: границы суток уже посчитаны сервером и пришли
+    // вместе со шкалой, поэтому пояс тут ни при чём.
+    const QString url = m_serverUrl
+            + QStringLiteral("/api/v1/events?camera_id=")
+            + QString::fromLatin1(QUrl::toPercentEncoding(cameraId))
+            + QStringLiteral("&from=")
+            + QString::fromLatin1(QUrl::toPercentEncoding(serverTimeText(fromMs)))
+            + QStringLiteral("&to=")
+            + QString::fromLatin1(QUrl::toPercentEncoding(serverTimeText(toMs)))
+            + QStringLiteral("&page_size=100");
+
+    QNetworkRequest request{QUrl(url)};
+    request.setRawHeader("Authorization", "Bearer " + m_token.toUtf8());
+
+    QNetworkReply *reply = m_net.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            // Список событий — подсказка, а не основа окна: без него архив
+            // работает, поэтому причину пишем в журнал, а не на экран.
+            qWarning("Архив: список событий суток не получен: %s",
+                     qPrintable(reply->errorString()));
+            m_archiveDayEvents.clear();
+            emit archiveDayEventsChanged();
+            return;
+        }
+
+        const QJsonArray events = QJsonDocument::fromJson(reply->readAll())
+                                      .object()
+                                      .value(QStringLiteral("events"))
+                                      .toArray();
+        m_archiveDayEvents.clear();
+        for (const QJsonValue &value : events) {
+            const QJsonObject event = value.toObject();
+            QVariantMap item;
+            item.insert(QStringLiteral("id"), event.value(QStringLiteral("id")).toString());
+            item.insert(QStringLiteral("timeMs"),
+                        serverTimeMs(event.value(QStringLiteral("timestamp")).toString()));
+            item.insert(QStringLiteral("objectClass"),
+                        event.value(QStringLiteral("object_class")).toString());
+            item.insert(QStringLiteral("kind"),
+                        event.value(QStringLiteral("event_kind")).toString());
+            // Номер лежит в метаданных события: отдельного поля у списка нет.
+            const QJsonObject metadata = event.value(QStringLiteral("metadata")).toObject();
+            item.insert(QStringLiteral("plateText"),
+                        metadata.value(QStringLiteral("plate_text")).toString());
+            item.insert(QStringLiteral("caption"),
+                        event.value(QStringLiteral("caption")).toString());
+            item.insert(QStringLiteral("matchedName"),
+                        event.value(QStringLiteral("matched_name")).toString());
+            m_archiveDayEvents.append(item);
+        }
+
+        emit archiveDayEventsChanged();
+    });
 }
