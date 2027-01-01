@@ -220,6 +220,20 @@ class SpeedEstimator:
             self.prune(timestamp)
 
         if state is None or abs(timestamp - state.timestamp) > self.MAX_GAP:
+            # Трек потерян: если один рубеж он уже прошёл, а второй так и не
+            # пересёк — замера не будет. Это самая частая причина «рубежи
+            # нарисованы, а скорости нет»: машина теряется между ними.
+            if state is not None and (state.cross_a is not None
+                                      or state.cross_b is not None):
+                passed = []
+                if state.cross_a is not None:
+                    passed.append("A")
+                if state.cross_b is not None:
+                    passed.append("B")
+                logger.info(
+                    f"[{camera_id[:8]}] скорость: трек {track_id} потерян "
+                    f"между рубежами (прошёл {', '.join(passed)}, "
+                    f"прошло {abs(timestamp - state.timestamp):.1f} с)")
             self._tracks[key] = _TrackState(timestamp, dist_a, dist_b)
             return None
 
@@ -227,9 +241,13 @@ class SpeedEstimator:
         if state.dist_a * dist_a < 0:
             cross_a = self._crossing_time(state.timestamp, state.dist_a,
                                           timestamp, dist_a)
+            logger.info(f"[{camera_id[:8]}] скорость: трек {track_id} "
+                        f"пересёк рубеж A")
         if state.dist_b * dist_b < 0:
             cross_b = self._crossing_time(state.timestamp, state.dist_b,
                                           timestamp, dist_b)
+            logger.info(f"[{camera_id[:8]}] скорость: трек {track_id} "
+                        f"пересёк рубеж B")
         frames = state.frames
         # Кадр между рубежами: знаки расстояний до них различаются.
         if dist_a * dist_b < 0:
@@ -254,8 +272,8 @@ class SpeedEstimator:
 
         seconds = abs(cross_b - cross_a)
         if seconds < self.MIN_SECONDS:
-            logger.debug(f"[{camera_id[:8]}] скорость: дребезг на рубеже "
-                         f"(dt={seconds:.3f} с), замер отброшен")
+            logger.info(f"[{camera_id[:8]}] скорость: дребезг на рубеже "
+                        f"(dt={seconds:.3f} с, трек {track_id}), замер отброшен")
             return None
 
         speed = cfg.distance_m / seconds * 3.6
