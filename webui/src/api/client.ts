@@ -2477,6 +2477,46 @@ export interface TTSVoice {
   lang?: string
 }
 
+/** Площадка трансляции: куда можно отправить поток камеры. */
+export interface BroadcastPlatform {
+  id: string
+  title: string
+  /** Адрес приёма по умолчанию, без ключа потока. */
+  server: string
+  /** Подсказка, где взять ключ потока. */
+  hint: string
+}
+
+/** Состояние трансляции камеры на внешнюю площадку. */
+export interface BroadcastState {
+  camera_id: string
+  platform: string
+  server: string
+  /** Ключ потока: маска, если он задан, иначе пусто. */
+  key: string
+  running: boolean
+  started_at?: string
+  /** Причина, по которой трансляция не идёт. */
+  error?: string
+  platforms: BroadcastPlatform[]
+}
+
+/**
+ * Трансляция камеры на внешние площадки: YouTube, VK Видео, Rutube.
+ *
+ * Публикует сервер (ffmpeg из go2rtc), поэтому трансляция идёт и с закрытым
+ * браузером. Ключ потока — пароль от канала, наружу приходит только маской:
+ * если оператор оставил маску как есть, сервер использует сохранённый ключ.
+ */
+export const broadcastAPI = {
+  state: (cameraId: string) =>
+    api.get<BroadcastState>(`/cameras/${cameraId}/broadcast`),
+  start: (cameraId: string, data: { platform: string; server: string; key: string }) =>
+    api.post<BroadcastState>(`/cameras/${cameraId}/broadcast/start`, data),
+  stop: (cameraId: string) =>
+    api.post<BroadcastState>(`/cameras/${cameraId}/broadcast/stop`, {}),
+}
+
 /**
  * Озвучка: система произносит текст на динамике камеры.
  *

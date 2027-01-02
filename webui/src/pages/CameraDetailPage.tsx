@@ -18,6 +18,7 @@ import CameraMcpPanel from '../components/CameraMcpPanel'
 import RecordingSettingsPanel from '../components/RecordingSettingsPanel'
 import DetectionOverlay from '../components/DetectionOverlay'
 import AudioSettingsPanel from '../components/AudioSettingsPanel'
+import BroadcastPanel from '../components/BroadcastPanel'
 import CameraSettingsPanel from '../components/CameraSettingsPanel'
 import CameraFirmwarePanel from '../components/CameraFirmwarePanel'
 import CameraSDPanel from '../components/CameraSDPanel'
@@ -31,7 +32,7 @@ import {
   ArrowLeft, RefreshCw, Wifi, WifiOff, Radio, Info,
   Eye, Settings, AlertTriangle, Pencil, RotateCw, Power, PowerOff, Loader2, Crosshair, Volume2, Sliders,
   Clock, ScrollText, Activity, Layers, Video, MessageCircle, ShieldCheck, PhoneCall,
-  HardDrive,
+  HardDrive, Tv,
 } from 'lucide-react'
 
 /**
@@ -58,7 +59,19 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
   // Вкладки показываем по правам: настройки камеры, детекция и звук —
   // разные права, и у диспетчера из них есть только просмотр.
   const { can } = usePermissions()
-  const [tab, setTab] = useState<'live' | 'events' | 'ask' | 'detection' | 'recording' | 'audio' | 'settings' | 'sdcard' | 'firmware' | 'advanced'>('live')
+  const [tab, setTab] = useState<
+    | 'live'
+    | 'events'
+    | 'ask'
+    | 'detection'
+    | 'recording'
+    | 'audio'
+    | 'broadcast'
+    | 'settings'
+    | 'sdcard'
+    | 'firmware'
+    | 'advanced'
+  >('live')
   // Команда разговора от оболочки настольного приложения. undefined —
   // обычный браузер, где панель разговора живёт сама по себе.
   const [talkWanted, setTalkWanted] = useState<boolean | undefined>(undefined)
@@ -669,6 +682,17 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
                 <Volume2 size={14} />
                 {t('cameraPage.tabAudio')}
               </button>
+              {/* Трансляция на внешние площадки: YouTube, VK Видео, Rutube.
+                  Только с правом управления камерами — это действие, а не
+                  просмотр: поток уходит в интернет от имени владельца канала. */}
+              <button
+                className={`btn ${tab === 'broadcast' ? 'btn-primary' : 'btn-outline'} btn-sm`}
+                onClick={() => setTab('broadcast')}
+                hidden={!can('cameras.manage')}
+              >
+                <Tv size={14} />
+                {t('cameraPage.tabBroadcast')}
+              </button>
               <button
                 className={`btn ${tab === 'settings' ? 'btn-primary' : 'btn-outline'} btn-sm`}
                 onClick={() => setTab('settings')}
@@ -840,6 +864,8 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
             {tab === 'audio' && (
               <AudioSettingsPanel cameraId={camera.id} talkWanted={talkWanted} />
             )}
+
+            {tab === 'broadcast' && <BroadcastPanel cameraId={camera.id} />}
 
             {tab === 'settings' && <CameraSettingsPanel cameraId={camera.id} />}
 

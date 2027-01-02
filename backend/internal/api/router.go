@@ -111,6 +111,9 @@ type RouterConfig struct {
 	// CameraMCPSvc — MCP-сервер внутри камеры OpenIPC: включение и токен из
 	// карточки камеры, вызовы инструментов через наш /mcp.
 	CameraMCPSvc *service.CameraMCPService
+	// BroadcastSvc — трансляция камеры на внешние площадки (YouTube,
+	// VK Видео, Rutube, свой RTMP-приёмник): публикует ffmpeg сервера.
+	BroadcastSvc *service.BroadcastService
 	FirmwareSvc  *service.FirmwareService
 	UserRepo     *postgres.UserRepo
 	JWTSecret    string
@@ -389,6 +392,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	if cfg.CameraMCPSvc != nil {
 		camMcpH = handlers.NewCameraMCPHandler(cfg.CameraMCPSvc)
 	}
+	// Трансляция камеры на внешние площадки: состояние, пуск и остановка.
+	var broadcastH *handlers.BroadcastHandler
+	if cfg.BroadcastSvc != nil {
+		broadcastH = handlers.NewBroadcastHandler(cfg.BroadcastSvc)
+	}
 	// Карта памяти камеры: состояние карты, запись на неё и клипы на карте.
 	var camSDH *handlers.CameraSDHandler
 	if cfg.CameraSDSvc != nil {
@@ -451,6 +459,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	camEventsH = camEventsH.WithAccess(cfg.CameraAccessSvc)
 	if camMcpH != nil {
 		camMcpH = camMcpH.WithAccess(cfg.CameraAccessSvc)
+	}
+	if broadcastH != nil {
+		broadcastH = broadcastH.WithAccess(cfg.CameraAccessSvc)
 	}
 	streamH = streamH.WithGuard(accessGuard)
 	webrtcH = webrtcH.WithGuard(accessGuard)
@@ -829,6 +840,15 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 				r.Get("/cameras/{id}/mcp", camMcpH.Get)
 				r.Post("/cameras/{id}/mcp/enable", camMcpH.Enable)
 				r.Delete("/cameras/{id}/mcp", camMcpH.Disable)
+			}
+
+			// Трансляция камеры на внешние площадки: YouTube, VK Видео,
+			// Rutube и свой RTMP-приёмник. Публикует серверный ffmpeg,
+			// поэтому трансляция идёт и без открытого браузера.
+			if broadcastH != nil {
+				r.Get("/cameras/{id}/broadcast", broadcastH.Get)
+				r.Post("/cameras/{id}/broadcast/start", broadcastH.Start)
+				r.Post("/cameras/{id}/broadcast/stop", broadcastH.Stop)
 			}
 
 			r.Get("/cameras/{id}", cameraH.Get)

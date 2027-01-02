@@ -47,6 +47,31 @@ export default {
   noRightsHint:
     '이 계정에는 이 작업을 할 권한이 없습니다. 서버 관리자에게 문의하십시오.',
 
+  broadcastPanel: {
+    title: '플랫폼으로 방송',
+    hint:
+      '카메라를 YouTube, VK Видео, Rutube 또는 자체 RTMP 수신기로 송출합니다. 서버가 송출하므로 브라우저를 닫아도 방송이 계속됩니다. 플랫폼은 H.264와 AAC만 받으므로 변환은 피할 수 없습니다.',
+    loading: '방송 상태를 불러오는 중…',
+    loadFailed: '방송 상태를 확인하지 못했습니다',
+    editOnly: '카메라 관리 권한이 있는 사용자만 방송을 시작하고 중지할 수 있습니다.',
+    platform: '플랫폼',
+    server: 'RTMP 주소',
+    key: '스트림 키',
+    keySaved: '키가 저장되어 있습니다 — 바꾸지 않으려면 그대로 두십시오',
+    keyPlaceholder: '플랫폼 계정의 스트림 키',
+    start: '방송 시작',
+    restart: '적용하고 다시 시작',
+    stop: '중지',
+    running: '방송 중',
+    runningSince: '{{time}}부터 방송 중',
+    stopped: '방송 중이 아님',
+    refresh: '새로 고침',
+    startedToast: '방송을 시작했습니다',
+    stoppedToast: '방송을 중지했습니다',
+    startFailed: '방송을 시작하지 못했습니다',
+    stopFailed: '방송을 중지하지 못했습니다',
+  },
+
   cameraMcpPanel: {
     title: 'AI 어시스턴트용 MCP',
     hint:
@@ -743,6 +768,7 @@ export default {
     tabDetection: '감지',
     tabRecording: '녹화',
     tabAudio: '소리',
+    tabBroadcast: '방송',
     tabSettings: '설정',
     tabFirmware: '펌웨어',
     tabUpdate: '펌웨어 업데이트',

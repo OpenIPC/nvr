@@ -592,9 +592,22 @@ func main() {
 		}
 	}()
 
+	// Трансляция камеры на внешние площадки (YouTube, VK Видео, Rutube):
+	// серверный ffmpeg берёт поток из go2rtc и публикует его по RTMP.
+	broadcastSvc := service.NewBroadcastService(cameraRepo, cfg.Go2rtcRTSP)
+
 	// Восстанавливаем потоки камер: go2rtc хранит их в файле конфигурации,
 	// но после смены адреса камеры в базе поток нужно перерегистрировать.
 	cameraSvc.RestoreStreams(context.Background())
+
+	// Трансляции на внешние площадки, которые шли до перезапуска: оператор
+	// включал их не для того, чтобы ночью их снял перезапуск контейнера.
+	// Пауза нужна, как и звуку: пути камер в go2rtc регистрируются
+	// асинхронно, и до этого момента ffmpeg получил бы «поток не найден».
+	go func() {
+		time.Sleep(20 * time.Second)
+		broadcastSvc.RestoreAll(context.Background())
+	}()
 
 	// Монитор доступности камер: обновляет status в БД и восстанавливает
 	// потерянные потоки.
@@ -1275,6 +1288,7 @@ func main() {
 		CameraSIPSvc:      cameraSIPSvc,
 		CameraSDSvc:       cameraSDSvc,
 		CameraMCPSvc:      cameraMCPSvc,
+		BroadcastSvc:      broadcastSvc,
 		CameraBackupSvc:   cameraBackupSvc,
 		FirmwareBaseURL:   cfg.FirmwareBaseURL,
 		FirmwareSvc:       firmwareSvc,

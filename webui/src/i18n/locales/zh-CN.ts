@@ -42,6 +42,31 @@ export default {
 
   noRightsHint: '您的账户没有执行此操作的权限。请联系服务器管理员。',
 
+  broadcastPanel: {
+    title: '推流到平台',
+    hint:
+      '将摄像机推流到 YouTube、VK Видео、Rutube 或自建 RTMP 接收端。由服务器推流，因此浏览器关闭后直播仍会继续。平台只接受 H.264 和 AAC，转码不可避免。',
+    loading: '正在读取推流状态…',
+    loadFailed: '无法获取推流状态',
+    editOnly: '只有具有摄像机管理权限的用户才能开始和停止推流。',
+    platform: '平台',
+    server: 'RTMP 地址',
+    key: '推流密钥',
+    keySaved: '密钥已保存——保持不变即可',
+    keyPlaceholder: '平台账号中的推流密钥',
+    start: '开始推流',
+    restart: '应用并重新开始',
+    stop: '停止',
+    running: '正在推流',
+    runningSince: '自 {{time}} 起正在推流',
+    stopped: '未推流',
+    refresh: '刷新',
+    startedToast: '推流已开始',
+    stoppedToast: '推流已停止',
+    startFailed: '无法开始推流',
+    stopFailed: '无法停止推流',
+  },
+
   cameraMcpPanel: {
     title: '供 AI 助手使用的 MCP',
     hint:
@@ -731,6 +756,7 @@ export default {
     tabDetection: '侦测',
     tabRecording: '录像',
     tabAudio: '声音',
+    tabBroadcast: '推流',
     tabSettings: '设置',
     tabFirmware: '固件',
     tabUpdate: '固件更新',

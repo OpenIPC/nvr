@@ -44,6 +44,31 @@ export default {
   noRightsHint:
     'Your account does not have the right to do this. Please contact the server administrator.',
 
+  broadcastPanel: {
+    title: 'Broadcast to a platform',
+    hint:
+      'The camera is published to YouTube, VK Video, Rutube or your own RTMP receiver. The server publishes it, so the broadcast keeps running even with the browser closed. Transcoding is unavoidable: platforms accept only H.264 and AAC, while cameras deliver their own profiles and Opus or G.711.',
+    loading: 'Loading the broadcast state…',
+    loadFailed: 'Could not read the broadcast state',
+    editOnly: 'Only a user with camera management rights can start and stop a broadcast.',
+    platform: 'Platform',
+    server: 'RTMP address',
+    key: 'Stream key',
+    keySaved: 'Key is saved — leave as is to keep it unchanged',
+    keyPlaceholder: 'Stream key from the platform account',
+    start: 'Start broadcast',
+    restart: 'Apply and restart',
+    stop: 'Stop',
+    running: 'Broadcast is running',
+    runningSince: 'Broadcast is running since {{time}}',
+    stopped: 'Broadcast is not running',
+    refresh: 'Refresh',
+    startedToast: 'Broadcast started',
+    stoppedToast: 'Broadcast stopped',
+    startFailed: 'Could not start the broadcast',
+    stopFailed: 'Could not stop the broadcast',
+  },
+
   cameraMcpPanel: {
     title: 'MCP for an AI assistant',
     hint:
@@ -851,6 +876,7 @@ export default {
     tabDetection: 'Detection',
     tabRecording: 'Recording',
     tabAudio: 'Audio',
+    tabBroadcast: 'Broadcast',
     tabSettings: 'Settings',
     tabFirmware: 'Firmware',
     tabUpdate: 'Firmware update',
