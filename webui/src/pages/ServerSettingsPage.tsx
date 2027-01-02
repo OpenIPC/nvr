@@ -7,10 +7,11 @@ import UpdatesPanel from '../components/UpdatesPanel'
 import ConfigTransferPanel from '../components/ConfigTransferPanel'
 import ModelsPanel from '../components/ModelsPanel'
 import DiscoveryPanel from '../components/DiscoveryPanel'
+import CityGatewaySettingsPanel from '../components/CityGatewaySettingsPanel'
 import {
   Clock, Network, Server, Loader2, Save, RefreshCw, CheckCircle2, XCircle,
   AlertTriangle, Wifi, Globe, Info, ShieldAlert, Timer, Download, ArrowLeftRight,
-  Boxes,
+  Boxes, Building2,
 } from 'lucide-react'
 
 const cardStyle: React.CSSProperties = {
@@ -90,7 +91,7 @@ export default function ServerSettingsPage() {
   const [status, setStatus] = useState<HostStatus | null>(null)
   const [loading, setLoading] = useState(true)
   // Какая вкладка открыта: общие настройки, обновления или перенос.
-  const [tab, setTab] = useState<'general' | 'updates' | 'models' | 'transfer'>('general')
+  const [tab, setTab] = useState<'general' | 'updates' | 'models' | 'transfer' | 'city'>('general')
   const [zones, setZones] = useState<string[]>([])
   const [savingTime, setSavingTime] = useState(false)
   const [savingNet, setSavingNet] = useState(false)
@@ -322,6 +323,16 @@ export default function ServerSettingsPage() {
           <ArrowLeftRight size={15} />
           {t('serverPage.tabTransfer')}
         </button>
+        {/* Городской шлюз: раздача потоков в ЕЦХД и ГМЦ. Отдельная вкладка:
+            это настройка внешней системы, а не ежедневные параметры сервера. */}
+        <button
+          onClick={() => setTab('city')}
+          className={tab === 'city' ? 'btn btn-primary' : 'btn'}
+          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+        >
+          <Building2 size={15} />
+          {t('serverPage.tabCity')}
+        </button>
       </div>
 
       {tab === 'updates' ? (
@@ -330,6 +341,8 @@ export default function ServerSettingsPage() {
         <ModelsPanel />
       ) : tab === 'transfer' ? (
         <ConfigTransferPanel />
+      ) : tab === 'city' ? (
+        <CityGatewaySettingsPanel />
       ) : (
         <>
       {!available && (

@@ -150,6 +150,13 @@ var routeRules = []Rule{
 	{Prefix: "/api/v1/notifications", Perm: domain.PermSettingsManage},
 	{Prefix: "/api/v1/webhooks", Perm: domain.PermSettingsManage},
 	{Prefix: "/api/v1/rtsp", Perm: domain.PermSettingsManage},
+	// Городской шлюз (ЕЦХД, ГМЦ): смотреть состав и состояние — кому доступны
+	// камеры, а менять настройки, белый список и состав — кому доверено
+	// управление камерами. Вебхук авторизации mediaMTX лежит вне группы входа
+	// и проверяет петлю сам, в таблице он только для полноты картины.
+	{Prefix: "/api/v1/city-gateway/auth", Perm: ""},
+	{Prefix: "/api/v1/city-gateway", Method: http.MethodGet, Perm: domain.PermCamerasView},
+	{Prefix: "/api/v1/city-gateway", Perm: domain.PermCamerasManage},
 	{Prefix: "/api/v1/switches", Perm: domain.PermSwitchesManage},
 	// Регистраторы: карточка устройства, его каналы и диск. Как и у
 	// коммутаторов, право своё: это чужое устройство в сети, а не камера.

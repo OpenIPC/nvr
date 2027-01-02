@@ -114,11 +114,14 @@ type RouterConfig struct {
 	// BroadcastSvc — трансляция камеры на внешние площадки (YouTube,
 	// VK Видео, Rutube, свой RTMP-приёмник): публикует ffmpeg сервера.
 	BroadcastSvc *service.BroadcastService
-	FirmwareSvc  *service.FirmwareService
-	UserRepo     *postgres.UserRepo
-	JWTSecret    string
-	WGManager    *tunnel.WireGuardManager
-	DB           *pgxpool.Pool
+	// CityGatewaySvc — раздача потоков камер в городские системы (ЕЦХД
+	// Москвы, ГМЦ Санкт-Петербурга): поток забирает сам центр по RTSP.
+	CityGatewaySvc *service.CityGatewayService
+	FirmwareSvc    *service.FirmwareService
+	UserRepo       *postgres.UserRepo
+	JWTSecret      string
+	WGManager      *tunnel.WireGuardManager
+	DB             *pgxpool.Pool
 	// Go2rtcAPI — адрес API медиасервера со схемой: через него бэкенд
 	// проксирует HLS-запросы браузера.
 	Go2rtcAPI string
@@ -397,6 +400,12 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	if cfg.BroadcastSvc != nil {
 		broadcastH = handlers.NewBroadcastHandler(cfg.BroadcastSvc)
 	}
+	// Городской шлюз: настройки, состав камер и вебхук авторизации для
+	// mediaMTX (тот спрашивает у нас, кому можно забирать поток).
+	var cityH *handlers.CityGatewayHandler
+	if cfg.CityGatewaySvc != nil {
+		cityH = handlers.NewCityGatewayHandler(cfg.CityGatewaySvc)
+	}
 	// Карта памяти камеры: состояние карты, запись на неё и клипы на карте.
 	var camSDH *handlers.CameraSDHandler
 	if cfg.CameraSDSvc != nil {
@@ -462,6 +471,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	}
 	if broadcastH != nil {
 		broadcastH = broadcastH.WithAccess(cfg.CameraAccessSvc)
+	}
+	if cityH != nil {
+		cityH = cityH.WithAccess(cfg.CameraAccessSvc)
 	}
 	streamH = streamH.WithGuard(accessGuard)
 	webrtcH = webrtcH.WithGuard(accessGuard)
@@ -670,6 +682,14 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 		// JWT и опознаётся по IP отправителя.
 		r.Post("/acs/z5r/webjson", acsH.Z5RWebJSON)
 
+		// Авторизация городского шлюза: mediaMTX при каждом подключении
+		// спрашивает, кому можно публиковать и кто может забирать поток.
+		// Вне JWT-группы: шлюз не умеет токенов, он ходит по петле, а
+		// адреса и учётки проверяет сам обработчик.
+		if cityH != nil {
+			r.Post("/city-gateway/auth", cityH.Authorize)
+		}
+
 		// HLS-прокси: вне JWT-группы, т.к. hls.js/нативные плееры
 		// не могут передавать Authorization-заголовок для сегментов.
 		// Авторизация проверяется внутри ProxyHLS по ?token= query-параметру.
@@ -849,6 +869,18 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 				r.Get("/cameras/{id}/broadcast", broadcastH.Get)
 				r.Post("/cameras/{id}/broadcast/start", broadcastH.Start)
 				r.Post("/cameras/{id}/broadcast/stop", broadcastH.Stop)
+			}
+
+			// Городской шлюз (ЕЦХД Москвы, ГМЦ Санкт-Петербурга):
+			// нормированный поток H.264 Baseline отдаётся центру по RTSP
+			// с нашего публичного адреса, а забирать его можно только с
+			// адресов из белого списка.
+			if cityH != nil {
+				r.Get("/city-gateway", cityH.State)
+				r.Put("/city-gateway", cityH.Save)
+				r.Get("/cameras/{id}/city", cityH.CameraGet)
+				r.Post("/cameras/{id}/city/start", cityH.CameraStart)
+				r.Post("/cameras/{id}/city/stop", cityH.CameraStop)
 			}
 
 			r.Get("/cameras/{id}", cameraH.Get)

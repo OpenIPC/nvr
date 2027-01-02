@@ -19,6 +19,7 @@ import RecordingSettingsPanel from '../components/RecordingSettingsPanel'
 import DetectionOverlay from '../components/DetectionOverlay'
 import AudioSettingsPanel from '../components/AudioSettingsPanel'
 import BroadcastPanel from '../components/BroadcastPanel'
+import CityPanel from '../components/CityPanel'
 import CameraSettingsPanel from '../components/CameraSettingsPanel'
 import CameraFirmwarePanel from '../components/CameraFirmwarePanel'
 import CameraSDPanel from '../components/CameraSDPanel'
@@ -32,7 +33,7 @@ import {
   ArrowLeft, RefreshCw, Wifi, WifiOff, Radio, Info,
   Eye, Settings, AlertTriangle, Pencil, RotateCw, Power, PowerOff, Loader2, Crosshair, Volume2, Sliders,
   Clock, ScrollText, Activity, Layers, Video, MessageCircle, ShieldCheck, PhoneCall,
-  HardDrive, Tv,
+  HardDrive, Tv, Building2,
 } from 'lucide-react'
 
 /**
@@ -67,6 +68,7 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
     | 'recording'
     | 'audio'
     | 'broadcast'
+    | 'city'
     | 'settings'
     | 'sdcard'
     | 'firmware'
@@ -693,6 +695,16 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
                 <Tv size={14} />
                 {t('cameraPage.tabBroadcast')}
               </button>
+              {/* Раздача в городскую систему: поток забирает центр, а не мы
+                  его отправляем, поэтому вкладка отдельная от «Трансляции». */}
+              <button
+                className={`btn ${tab === 'city' ? 'btn-primary' : 'btn-outline'} btn-sm`}
+                onClick={() => setTab('city')}
+                hidden={!can('cameras.manage')}
+              >
+                <Building2 size={14} />
+                {t('cameraPage.tabCity')}
+              </button>
               <button
                 className={`btn ${tab === 'settings' ? 'btn-primary' : 'btn-outline'} btn-sm`}
                 onClick={() => setTab('settings')}
@@ -866,6 +878,8 @@ export default function CameraDetailPage() {  const { id } = useParams<{ id: str
             )}
 
             {tab === 'broadcast' && <BroadcastPanel cameraId={camera.id} />}
+
+            {tab === 'city' && <CityPanel cameraId={camera.id} />}
 
             {tab === 'settings' && <CameraSettingsPanel cameraId={camera.id} />}
 

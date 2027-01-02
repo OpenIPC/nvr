@@ -596,6 +596,11 @@ func main() {
 	// серверный ffmpeg берёт поток из go2rtc и публикует его по RTMP.
 	broadcastSvc := service.NewBroadcastService(cameraRepo, cfg.Go2rtcRTSP)
 
+	// Городской шлюз (ЕЦХД Москвы, ГМЦ Санкт-Петербурга): нормированный
+	// поток (H.264 Baseline) уходит в mediaMTX на 9785, а центр забирает
+	// его оттуда по RTSP с нашего публичного адреса.
+	cityGatewaySvc := service.NewCityGatewayService(cameraRepo, db, cfg.Go2rtcRTSP)
+
 	// Восстанавливаем потоки камер: go2rtc хранит их в файле конфигурации,
 	// но после смены адреса камеры в базе поток нужно перерегистрировать.
 	cameraSvc.RestoreStreams(context.Background())
@@ -607,6 +612,13 @@ func main() {
 	go func() {
 		time.Sleep(20 * time.Second)
 		broadcastSvc.RestoreAll(context.Background())
+	}()
+
+	// Раздача в город после перезапуска: камеры, включённые оператором в
+	// городской шлюз, должны продолжить отдаваться центру сами.
+	go func() {
+		time.Sleep(25 * time.Second)
+		cityGatewaySvc.RestoreAll(context.Background())
 	}()
 
 	// Монитор доступности камер: обновляет status в БД и восстанавливает
@@ -1289,6 +1301,7 @@ func main() {
 		CameraSDSvc:       cameraSDSvc,
 		CameraMCPSvc:      cameraMCPSvc,
 		BroadcastSvc:      broadcastSvc,
+		CityGatewaySvc:    cityGatewaySvc,
 		CameraBackupSvc:   cameraBackupSvc,
 		FirmwareBaseURL:   cfg.FirmwareBaseURL,
 		FirmwareSvc:       firmwareSvc,

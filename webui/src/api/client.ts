@@ -2517,6 +2517,95 @@ export const broadcastAPI = {
     api.post<BroadcastState>(`/cameras/${cameraId}/broadcast/stop`, {}),
 }
 
+/** Профиль нормированного потока для городской системы (ЕЦХД, ГМЦ). */
+export interface CityProfile {
+  id: string
+  title: string
+  width: number
+  height: number
+  fps: number
+  bitrate_kbps: number
+}
+
+/** Участие камеры в городской раздаче (ЕЦХД, ГМЦ). */
+export interface CityCameraState {
+  camera_id: string
+  name?: string
+  enabled: boolean
+  /** transcode — перекодировать в H.264 Baseline, copy — копировать поток камеры. */
+  mode: string
+  profile: string
+  running: boolean
+  started_at?: string
+  /** Причина, по которой поток не уходит в город. */
+  error?: string
+  /** Имя потока в шлюзе: city/<id камеры>. */
+  path: string
+  /** Готовый адрес для центра; пароль — маской. */
+  url?: string
+  readers: number
+  reader_addrs?: string[]
+  bytes_sent: number
+  /** Готовые строки для формы подключения к ЕЦХД. */
+  form_text?: string
+  profiles?: CityProfile[]
+  /** Общие настройки шлюза — по ним интерфейс объясняет, почему нельзя включить. */
+  gateway_enabled: boolean
+  has_password: boolean
+  allow_empty: boolean
+}
+
+/** Одна попытка подключения к шлюзу: успешная или отклонённая. */
+export interface CityAuthEvent {
+  at: string
+  action: string
+  user: string
+  ip: string
+  path: string
+  allowed: boolean
+  reason?: string
+}
+
+/** Состояние городского шлюза: настройки, участвующие камеры, журнал. */
+export interface CityGatewayState {
+  enabled: boolean
+  /** Публичный адрес сервера (домен или IP) — его вписывают в форму подключения. */
+  addr: string
+  port: number
+  /** Белый список адресов центра: IP и сети (CIDR). */
+  allow: string[]
+  user: string
+  /** Маска пароля, если он задан. */
+  password?: string
+  has_password: boolean
+  cameras: CityCameraState[]
+  journal: CityAuthEvent[]
+}
+
+/**
+ * Городской шлюз: раздача потоков в ГИС «ЕЦХД» Москвы и ГМЦ Санкт-Петербурга.
+ *
+ * Центр забирает поток сам — по RTSP с нашего публичного адреса и порта 9785.
+ * Шлюз пускает только адреса из белого списка (их даёт сам центр) и только с
+ * верным паролем; поток для города нормируется: H.264 Baseline, не меньше
+ * 1280×720, 15 к/с и 1 Мбит/с.
+ */
+export const cityGatewayAPI = {
+  state: () => api.get<CityGatewayState>('/city-gateway'),
+  save: (data: {
+    enabled: boolean
+    addr: string
+    allow: string[]
+    user: string
+    password: string
+  }) => api.put<CityGatewayState>('/city-gateway', data),
+  camera: (cameraId: string) => api.get<CityCameraState>(`/cameras/${cameraId}/city`),
+  cameraStart: (cameraId: string, data: { mode: string; profile: string }) =>
+    api.post<CityCameraState>(`/cameras/${cameraId}/city/start`, data),
+  cameraStop: (cameraId: string) =>
+    api.post<CityCameraState>(`/cameras/${cameraId}/city/stop`, {}),
+}
+
 /**
  * Озвучка: система произносит текст на динамике камеры.
  *
